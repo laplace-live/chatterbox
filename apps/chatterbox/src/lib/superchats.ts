@@ -8,6 +8,7 @@ import {
   type LiveEventMarks,
   type LiveEventScope,
   type LiveEventStore,
+  mergeCaptured,
   type StoredSuperChat,
 } from './live-event-db'
 import { onLiveMessage } from './live-messages'
@@ -32,8 +33,10 @@ export const superChatStorageError = signal<string | null>(null)
 /** Ids being relayed right now. */
 export const superChatsSending = signal<ReadonlySet<string>>(new Set())
 
-/** Unread 醒目留言 in the current room. */
-export const superChatUnreadCount = computed(() => superChats.value.filter(sc => !sc.read).length)
+/** Unread 醒目留言 in the current room, newest first. */
+export const unreadSuperChats = computed(() => superChats.value.filter(sc => !sc.read))
+/** How many 醒目留言 in the current room are unread. */
+export const superChatUnreadCount = computed(() => unreadSuperChats.value.length)
 
 function superChatId(roomId: number, scId: number): string {
   return `superchat:${roomId}:${scId}`
@@ -51,11 +54,7 @@ type SuperChatPayload = Pick<SuperChatMessage, 'roomid' | 'send_time'> & {
 }
 
 /** Map B站's message to a stored record; null when there's no room to file it under. */
-export function superChatFromMessage(
-  msg: SuperChatPayload,
-  fallbackRoomId: number | null,
-  now = Date.now()
-): StoredSuperChat | null {
+export function superChatFromMessage(msg: SuperChatPayload, fallbackRoomId: number | null): StoredSuperChat | null {
   const roomId = positive(msg.roomid) ?? fallbackRoomId
   if (roomId === null) return null
   const { data } = msg
@@ -71,7 +70,7 @@ export function superChatFromMessage(
     message: typeof data.message === 'string' ? data.message : '',
     price: positive(data.price) ?? 0,
     // `send_time` is in ms; `start_time` and `ts` are seconds.
-    timestamp: positive(msg.send_time) ?? (startSeconds === null ? now : startSeconds * 1000),
+    timestamp: positive(msg.send_time) ?? (startSeconds === null ? Date.now() : startSeconds * 1000),
     read: false,
     sentAt: null,
     deleted: false,
@@ -115,9 +114,8 @@ function upsertMemory(event: StoredSuperChat): void {
     superChats.value = [event, ...list].sort(newestFirst)
     return
   }
-  const current = list[index]
   const next = list.slice()
-  next[index] = { ...event, read: current.read, sentAt: current.sentAt, deleted: current.deleted || event.deleted }
+  next[index] = mergeCaptured(list[index], event)
   superChats.value = next
 }
 
@@ -153,11 +151,7 @@ async function load(room: number): Promise<void> {
 }
 
 function notifyPeers(room: number | null): void {
-  try {
-    channel?.postMessage({ roomId: room })
-  } catch {
-    // A closed channel only costs other tabs their refresh.
-  }
+  channel?.postMessage({ roomId: room })
 }
 
 function onPeerMessage(event: MessageEvent): void {
@@ -285,7 +279,6 @@ export function startSuperChats(): void {
       void load(room)
     })
   )
-  void ensureRoomId().catch(() => {})
 }
 
 export function stopSuperChats(): void {

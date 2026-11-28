@@ -17,10 +17,12 @@ import {
   superChatsLoaded,
   superChatsSending,
   toggleSuperChatRead,
+  unreadSuperChats,
 } from '../lib/superchats'
 import { showConfirm } from './ui/alert-dialog'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
+import { Label } from './ui/label'
 import { NativeSelect } from './ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { ScrollArea } from './ui/scroll-area'
@@ -45,8 +47,9 @@ function tierTint(price: number): string {
 const pad = (n: number) => String(n).padStart(2, '0')
 
 /** `HH:mm` today, `MM-DD HH:mm` this year, else with the year. */
-function formatTime(ts: number, now = new Date()): string {
+function formatTime(ts: number): string {
   const d = new Date(ts)
+  const now = new Date()
   const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
   if (d.toDateString() === now.toDateString()) return time
   const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -105,27 +108,24 @@ function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }
 }
 
 const PURGE_AGES = [
-  { value: 'any', label: '全部时间', days: null },
-  { value: '3', label: '3 天前的', days: 3 },
-  { value: '7', label: '7 天前的', days: 7 },
-  { value: '30', label: '30 天前的', days: 30 },
+  { days: 0, label: '全部时间' },
+  { days: 3, label: '3 天前的' },
+  { days: 7, label: '7 天前的' },
+  { days: 30, label: '30 天前的' },
 ] as const
 
 function SuperChatCleanup() {
   const open = useSignal(false)
   const allRooms = useSignal(false)
-  const age = useSignal<string>('any')
+  const ageDays = useSignal(0)
   const count = useSignal<number | null>(null)
   const busy = useSignal(false)
   const room = cachedRoomId.value
 
   const scope = (): LiveEventScope | null => {
-    if (!allRooms.value && room === null) return null
-    const days = PURGE_AGES.find(option => option.value === age.value)?.days ?? null
-    return {
-      roomId: allRooms.value || room === null ? undefined : room,
-      before: days === null ? undefined : Date.now() - days * DAY_MS,
-    }
+    const before = ageDays.value > 0 ? Date.now() - ageDays.value * DAY_MS : undefined
+    if (allRooms.value) return { before }
+    return room === null ? null : { roomId: room, before }
   }
 
   // Recount whenever the scope or the list changes while open.
@@ -146,7 +146,7 @@ function SuperChatCleanup() {
     return () => {
       stale = true
     }
-  }, [open.value, allRooms.value, age.value, room, superChats.value])
+  }, [open.value, allRooms.value, ageDays.value, room, superChats.value])
 
   const purge = async () => {
     const target = scope()
@@ -177,8 +177,8 @@ function SuperChatCleanup() {
       <PopoverContent side='bottom' align='end' className='flex w-56 flex-col gap-2 p-2 text-[13px]'>
         <div class='font-bold'>清理醒目留言记录</div>
         <div class='text-[11px] text-ga6'>记录只保存在本浏览器，删除后无法恢复</div>
-        <label htmlFor='superChatPurgeRooms' class='flex items-center justify-between gap-2'>
-          范围
+        <div class='flex items-center justify-between gap-2'>
+          <Label htmlFor='superChatPurgeRooms'>范围</Label>
           <NativeSelect
             id='superChatPurgeRooms'
             value={allRooms.value ? 'all' : 'room'}
@@ -189,23 +189,23 @@ function SuperChatCleanup() {
             <option value='room'>当前直播间</option>
             <option value='all'>所有直播间</option>
           </NativeSelect>
-        </label>
-        <label htmlFor='superChatPurgeAge' class='flex items-center justify-between gap-2'>
-          时间
+        </div>
+        <div class='flex items-center justify-between gap-2'>
+          <Label htmlFor='superChatPurgeAge'>时间</Label>
           <NativeSelect
             id='superChatPurgeAge'
-            value={age.value}
+            value={ageDays.value}
             onChange={e => {
-              age.value = e.currentTarget.value
+              ageDays.value = Number(e.currentTarget.value)
             }}
           >
             {PURGE_AGES.map(option => (
-              <option key={option.value} value={option.value}>
+              <option key={option.days} value={option.days}>
                 {option.label}
               </option>
             ))}
           </NativeSelect>
-        </label>
+        </div>
         <Button variant='destructive' disabled={busy.value || !count.value} onClick={() => void purge()}>
           {busy.value ? '删除中…' : count.value === null ? '统计中…' : `删除 ${nf.format(count.value)} 条`}
         </Button>
@@ -231,9 +231,9 @@ export function GiftTab() {
   // The list polls layout every frame, so it only mounts while someone can see it.
   const visible = dialogOpen.value && activeTab.value === 'gift'
   const all = superChats.value
+  const unread = unreadSuperChats.value
   const hideRead = superChatHideRead.value
-  const shown = hideRead ? all.filter(sc => !sc.read) : all
-  const unreadIds = all.filter(sc => !sc.read).map(sc => sc.id)
+  const shown = hideRead ? unread : all
   const totalPrice = all.reduce((sum, sc) => sum + (sc.deleted ? 0 : sc.price), 0)
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
@@ -244,7 +244,7 @@ export function GiftTab() {
       <div class='flex flex-wrap items-center gap-x-2 gap-y-1'>
         <span class='font-bold'>醒目留言</span>
         <span class='text-[11px] text-ga6 tabular-nums'>
-          {all.length} 条 · 未读 {unreadIds.length} · ¥{nf.format(totalPrice)}
+          {all.length} 条 · 未读 {unread.length} · ¥{nf.format(totalPrice)}
         </span>
         <div class='ml-auto flex items-center gap-1.5'>
           <Checkbox
@@ -258,9 +258,12 @@ export function GiftTab() {
           <Button
             size='sm'
             variant='outline'
-            disabled={unreadIds.length === 0}
+            disabled={unread.length === 0}
             title='把本直播间的醒目留言全部标为已读'
-            onClick={() => markSuperChats(unreadIds, { read: true })}
+            onClick={() => {
+              const ids = unread.map(sc => sc.id)
+              markSuperChats(ids, { read: true })
+            }}
           >
             全部已读
           </Button>

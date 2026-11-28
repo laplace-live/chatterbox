@@ -5,7 +5,7 @@ import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 import type { RelayTextOptions, RelayTextResult } from './relay-send'
 
 import { loadWithMocks } from '../testing/load-with-mocks'
-import { createLiveEventStore, type LiveEventStore } from './live-event-db'
+import { createLiveEventStore, type LiveEventStore, mergeCaptured } from './live-event-db'
 import * as utils from './utils'
 
 const ROOM = 1001
@@ -84,7 +84,7 @@ async function loadSuperChats({ store = newStore(), roomId = ROOM, csrf = 'csrf'
   const superchats = await loadWithMocks<typeof import('./superchats')>(new URL('./superchats.ts', import.meta.url), {
     '@preact/signals': { computed, effect, signal },
     './api': { ensureRoomId: async () => cachedRoomId.peek() ?? ROOM, getCsrfToken: () => csrf },
-    './live-event-db': { getLiveEventStore: () => store },
+    './live-event-db': { getLiveEventStore: () => store, mergeCaptured },
     './live-messages': liveMessages,
     './log': {
       appendLog: (message: unknown) => {

@@ -42,9 +42,10 @@ describe('createLiveEventStore', () => {
     const store = newStore()
     await store.putCaptured(superChat(1))
     await store.mark(['superchat:1001:1'], { read: true, sentAt: 5, deleted: true })
-    const stored = await store.putCaptured(superChat(1, { message: '更新后的内容' }))
-    expect(stored).toMatchObject({ message: '更新后的内容', read: true, sentAt: 5, deleted: true })
-    expect(await store.listRoom(ROOM)).toEqual([stored])
+    await store.putCaptured(superChat(1, { message: '更新后的内容' }))
+    expect(await store.listRoom(ROOM)).toEqual([
+      superChat(1, { message: '更新后的内容', read: true, sentAt: 5, deleted: true }),
+    ])
   })
 
   test('marks never bring back a purged event', async () => {
@@ -81,14 +82,6 @@ describe('createLiveEventStore', () => {
     expect(await store.count({})).toBe(1)
     expect(await store.purge({})).toBe(1)
     expect(await store.count({})).toBe(0)
-  })
-
-  test('stores opened on separate databases stay apart', async () => {
-    const factory = new IDBFactory()
-    const a = createLiveEventStore(factory, IDBKeyRange, 'a')
-    const b = createLiveEventStore(factory, IDBKeyRange, 'b')
-    await a.putCaptured(superChat(1))
-    expect(await b.listRoom(ROOM)).toEqual([])
   })
 })
 

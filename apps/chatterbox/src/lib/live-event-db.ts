@@ -36,8 +36,8 @@ export interface LiveEventScope {
 }
 
 export interface LiveEventStore {
-  /** Store a captured event, keeping the marks of a copy already stored; resolves with what was stored. */
-  putCaptured: (event: StoredLiveEvent) => Promise<StoredLiveEvent>
+  /** Store a captured event, keeping the marks of a copy already stored. */
+  putCaptured: (event: StoredLiveEvent) => Promise<void>
   /** Apply `marks` to the events still stored, so a purged one stays gone. */
   mark: (ids: readonly string[], marks: Partial<LiveEventMarks>) => Promise<void>
   /** A room's events, oldest first. */
@@ -76,21 +76,20 @@ export function isStoredLiveEvent(value: unknown): value is StoredLiveEvent {
 }
 
 /** A redelivered event keeps the viewer's marks and stays deleted once B站 deleted it. */
-function mergeCaptured(stored: StoredLiveEvent, incoming: StoredLiveEvent): StoredLiveEvent {
+export function mergeCaptured(stored: StoredLiveEvent, incoming: StoredLiveEvent): StoredLiveEvent {
   return { ...incoming, read: stored.read, sentAt: stored.sentAt, deleted: stored.deleted || incoming.deleted }
 }
 
-/** IndexedDB-backed {@link LiveEventStore}; `name` lets tests open isolated databases. */
+/** IndexedDB-backed {@link LiveEventStore}. */
 export function createLiveEventStore(
   factory: IDBFactory,
-  keyRange: Pick<typeof IDBKeyRange, 'bound' | 'upperBound'>,
-  name = DB_NAME
+  keyRange: Pick<typeof IDBKeyRange, 'bound' | 'upperBound'>
 ): LiveEventStore {
   let opening: Promise<IDBDatabase> | null = null
 
   const open = () => {
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-      const request = factory.open(name, DB_VERSION)
+      const request = factory.open(DB_NAME, DB_VERSION)
       request.onupgradeneeded = () => {
         const db = request.result
         if (db.objectStoreNames.contains(EVENTS)) return
@@ -142,14 +141,12 @@ export function createLiveEventStore(
   return {
     putCaptured: event =>
       transact('readwrite', events => {
-        let stored = event
         const existing = events.get(event.id)
         existing.onsuccess = () => {
           const value: unknown = existing.result
-          if (isStoredLiveEvent(value)) stored = mergeCaptured(value, event)
-          events.put(stored)
+          events.put(isStoredLiveEvent(value) ? mergeCaptured(value, event) : event)
         }
-        return () => stored
+        return () => undefined
       }),
 
     mark: (ids, marks) =>
@@ -189,13 +186,10 @@ export function createLiveEventStore(
       transact('readwrite', events => {
         let deleted = 0
         const { source, range } = scoped(events, scope)
-        const request = source.openCursor(range)
+        const request = source.getAllKeys(range)
         request.onsuccess = () => {
-          const cursor = request.result
-          if (!cursor) return
-          cursor.delete()
-          deleted++
-          cursor.continue()
+          deleted = request.result.length
+          for (const key of request.result) events.delete(key)
         }
         return () => deleted
       }),
