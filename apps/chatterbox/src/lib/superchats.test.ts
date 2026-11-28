@@ -392,7 +392,10 @@ describe('across tabs', () => {
       b.superchats.markSuperChats(['superchat:1001:2'], { read: true })
       await waitFor(() => a.superchats.superChats.value.find(sc => sc.scId === 2)?.read)
       expect(a.ids()).toEqual([2, 1])
-      await a.superchats.purgeSuperChats({ roomId: ROOM })
+      // Counts include it, even for a scope where it is the only match (#1 is older than #2).
+      expect(await a.superchats.countSuperChats({ roomId: ROOM, before: SENT_AT + 1500 })).toBe(1)
+      expect(await a.superchats.countSuperChats({ roomId: ROOM })).toBe(2)
+      expect(await a.superchats.purgeSuperChats({ roomId: ROOM })).toBe(2)
       expect(a.ids()).toEqual([])
     } finally {
       consoleError.mockRestore()

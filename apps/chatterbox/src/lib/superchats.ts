@@ -310,15 +310,21 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
 
 /** How many stored 醒目留言 `scope` covers. */
 export async function countSuperChats(scope: LiveEventScope): Promise<number> {
-  if (store) return store.count(scope)
+  if (store) return (await store.count(scope)) + unsavedIn(scope).length
   return superChats.peek().filter(sc => inScope(sc, scope)).length
+}
+
+/** In-memory 醒目留言 in `scope` that storage lacks, so storage's own counts miss them. */
+function unsavedIn(scope: LiveEventScope): StoredSuperChat[] {
+  return superChats.peek().filter(sc => unsavedIds.has(sc.id) && inScope(sc, scope))
 }
 
 /** Delete stored 醒目留言 in `scope` from every tab; resolves with how many went. */
 export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
   let removed: number
   if (store) {
-    removed = await store.purge(scope)
+    const unsaved = unsavedIn(scope).length
+    removed = (await store.purge(scope)) + unsaved
     forgetUnsavedIn(scope)
     if (roomId !== null) await load(roomId)
     notifyPeers(scope.roomId ?? null, scope)
