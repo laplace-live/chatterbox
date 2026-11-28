@@ -466,6 +466,29 @@ describe('across tabs', () => {
     }
   })
 
+  test('counts a 醒目留言 once after another tab saves the copy this tab could not', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      const store: LiveEventStore = {
+        ...inner,
+        putCaptured: async () => {
+          throw new Error('quota exceeded')
+        },
+      }
+      const a = await openTab({ store })
+      const b = await openTab({ store: inner })
+      a.deliver(scMessage(1))
+      await waitFor(() => a.ids().length === 1 && a.superchats.superChatStorageError.value)
+      b.deliver(scMessage(1))
+      await waitFor(async () => (await inner.listRoom(ROOM)).length === 1)
+      expect(await a.superchats.countSuperChats({ roomId: ROOM })).toBe(1)
+      expect(await a.superchats.purgeSuperChats({ roomId: ROOM })).toBe(1)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   test('a purge in another tab drops a 醒目留言 this tab failed to save', async () => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => {})
     try {

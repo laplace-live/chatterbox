@@ -310,12 +310,16 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
 
 /** How many stored 醒目留言 `scope` covers. */
 export async function countSuperChats(scope: LiveEventScope): Promise<number> {
-  if (store) return (await store.count(scope)) + unsavedIn(scope).length
-  return superChats.peek().filter(sc => inScope(sc, scope)).length
+  if (!store) return superChats.peek().filter(sc => inScope(sc, scope)).length
+  const unsaved = await unsavedIn(store, scope)
+  return (await store.count(scope)) + unsaved.length
 }
 
-/** In-memory 醒目留言 in `scope` that storage lacks, so storage's own counts miss them. */
-function unsavedIn(scope: LiveEventScope): StoredSuperChat[] {
+/** In-memory 醒目留言 in `scope` that storage still lacks, which storage's own counts miss. */
+async function unsavedIn(from: LiveEventStore, scope: LiveEventScope): Promise<StoredSuperChat[]> {
+  if (unsavedIds.size === 0 || roomId === null) return []
+  // Another tab may have saved some since this one failed to, and storage counts those already.
+  for (const sc of await from.listRoom(roomId)) unsavedIds.delete(sc.id)
   return superChats.peek().filter(sc => unsavedIds.has(sc.id) && inScope(sc, scope))
 }
 
@@ -323,7 +327,7 @@ function unsavedIn(scope: LiveEventScope): StoredSuperChat[] {
 export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
   let removed: number
   if (store) {
-    const unsaved = unsavedIn(scope).length
+    const unsaved = (await unsavedIn(store, scope)).length
     removed = (await store.purge(scope)) + unsaved
     forgetUnsavedIn(scope)
     if (roomId !== null) await load(roomId)
