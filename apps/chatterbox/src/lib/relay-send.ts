@@ -27,8 +27,17 @@ export interface RelayTextResult {
   error?: string
 }
 
+// One relay at a time across features, so two split relays never interleave their segments.
+let queue: Promise<unknown> = Promise.resolve()
+
 /** Send `text` the way 常规发送 would: replacement rules, split at the room cap (【】 reserved), AI evasion on rejection. */
-export async function relayText(text: string, options: RelayTextOptions): Promise<RelayTextResult> {
+export function relayText(text: string, options: RelayTextOptions): Promise<RelayTextResult> {
+  const run = queue.then(() => relayNow(text, options))
+  queue = run.catch(() => {})
+  return run
+}
+
+async function relayNow(text: string, options: RelayTextOptions): Promise<RelayTextResult> {
   const { roomId, csrfToken, label, source, wrapBrackets, guard, onProgress } = options
   const replaced = applyReplacements(text.trim()).trim()
   if (!replaced) return { status: 'failed', sent: 0, total: 0, error: '替换规则处理后内容为空' }
