@@ -17,6 +17,8 @@ export interface RelayTextOptions {
   guard?: () => boolean
   /** Runs before each segment with how many have posted so far. */
   onProgress?: (sent: number, total: number) => void
+  /** Runs each time B站 accepts a post, AI-evasion retries included. */
+  onPosted?: () => void
 }
 
 export interface RelayTextResult {
@@ -38,7 +40,7 @@ export function relayText(text: string, options: RelayTextOptions): Promise<Rela
 }
 
 async function relayNow(text: string, options: RelayTextOptions): Promise<RelayTextResult> {
-  const { roomId, csrfToken, label, source, wrapBrackets, guard, onProgress } = options
+  const { roomId, csrfToken, label, source, wrapBrackets, guard, onProgress, onPosted } = options
   const replaced = applyReplacements(text.trim()).trim()
   if (!replaced) return { status: 'failed', sent: 0, total: 0, error: '替换规则处理后内容为空' }
 
@@ -47,6 +49,7 @@ async function relayNow(text: string, options: RelayTextOptions): Promise<RelayT
   )
   const total = segments.length
   let sent = 0
+  let partial = false
   let error: string | undefined
   for (const [i, segment] of segments.entries()) {
     onProgress?.(sent, total)
@@ -55,14 +58,21 @@ async function relayNow(text: string, options: RelayTextOptions): Promise<RelayT
     appendLog(result, segmentLabel, segment)
     if (result.success) {
       sent++
+      onPosted?.()
       continue
     }
     // Checked before evasion too, so a stopped relay never sends the segment to the audit endpoint.
     if (result.cancelled || (guard && !guard())) return { status: 'cancelled', sent, total }
     const evaded = await tryAiEvasion(segment, roomId, csrfToken, segmentLabel, source, guard)
+    const evadedPosted = (evaded.posted ?? 0) > 0
+    if (evadedPosted) onPosted?.()
     if (evaded.cancelled) return { status: 'cancelled', sent, total }
-    if (evaded.success) sent++
-    else error ??= formatDanmakuError(result.error)
+    if (evaded.success) {
+      sent++
+      continue
+    }
+    partial ||= evadedPosted
+    error ??= formatDanmakuError(result.error)
   }
-  return { status: sent === total ? 'sent' : sent > 0 ? 'partial' : 'failed', sent, total, error }
+  return { status: sent === total ? 'sent' : sent > 0 || partial ? 'partial' : 'failed', sent, total, error }
 }

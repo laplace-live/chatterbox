@@ -1,8 +1,15 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, setSystemTime, test } from 'bun:test'
 
 import type { DanmakuEvent } from './danmaku-stream'
 
-import { createDomFallbackGate, danmakuFromMessage, isEmoteDanmaku, isValidDanmakuClassList } from './danmaku-stream'
+import {
+  createDomFallbackGate,
+  danmakuFromMessage,
+  findRecentDanmaku,
+  isEmoteDanmaku,
+  isValidDanmakuClassList,
+  subscribeDanmaku,
+} from './danmaku-stream'
 import { installLiveMessageTap, onLiveMessage } from './live-messages'
 
 /** B站 marks emote danmaku `data-type="1"`; text danmaku stay `"0"` even when made of inline emoji. */
@@ -183,5 +190,64 @@ describe('isValidDanmakuClassList', () => {
     expect(isValidDanmakuClassList(['chat-item', 'gift-item'])).toBe(false)
     expect(isValidDanmakuClassList(['chat-item', 'danmaku-item', 'cny2026-star'])).toBe(false)
     expect(isValidDanmakuClassList(['chat-item', 'danmaku-item', 'chat-colorful-bubble'])).toBe(false)
+  })
+})
+
+/** The player's right-click menu names a danmaku by its text alone. */
+describe('findRecentDanmaku', () => {
+  // No chat list here, so the stream reads the socket alone.
+  function withStream(run: () => void): void {
+    Reflect.set(globalThis, 'document', { querySelector: () => null })
+    const stop = subscribeDanmaku({})
+    try {
+      run()
+    } finally {
+      stop()
+      setSystemTime()
+      Reflect.deleteProperty(globalThis, 'document')
+    }
+  }
+
+  const emote = { emoticon_unique: 'room_42_8', bulge_display: 1 }
+
+  test('names the danmaku with that text', () => {
+    withStream(() => {
+      socketDanmaku({ text: '应援', dmType: 1, emote, ct: 'E1' })
+      expect(findRecentDanmaku('应援')?.emoticonUnique).toBe('room_42_8')
+    })
+  })
+
+  test('the same danmaku sent by several viewers stays one answer', () => {
+    withStream(() => {
+      socketDanmaku({ text: '应援', dmType: 1, emote, ct: 'E1', uid: 1 })
+      socketDanmaku({ text: '应援', dmType: 1, emote, ct: 'E2', uid: 2 })
+      expect(findRecentDanmaku('应援')?.emoticonUnique).toBe('room_42_8')
+    })
+  })
+
+  test('an emote and its name typed out, both on screen, read as plain text', () => {
+    withStream(() => {
+      socketDanmaku({ text: '应援', ct: 'T1' })
+      socketDanmaku({ text: '应援', dmType: 1, emote, ct: 'E1' })
+      expect(findRecentDanmaku('应援')).toBeNull()
+    })
+  })
+
+  test('a reply and a plain message with the same text read as plain text', () => {
+    withStream(() => {
+      socketDanmaku({ text: '你好', ct: 'P1' })
+      socketDanmaku({ text: '你好', extra: { reply_mid: 99, reply_uname: '被回复的人' }, ct: 'R1' })
+      expect(findRecentDanmaku('你好')).toBeNull()
+    })
+  })
+
+  test('a match that has left the screen no longer competes', () => {
+    withStream(() => {
+      setSystemTime(new Date(0))
+      socketDanmaku({ text: '应援', ct: 'T1' })
+      setSystemTime(new Date(60_000))
+      socketDanmaku({ text: '应援', dmType: 1, emote, ct: 'E1' })
+      expect(findRecentDanmaku('应援')?.emoticonUnique).toBe('room_42_8')
+    })
   })
 })

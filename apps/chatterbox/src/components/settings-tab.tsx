@@ -11,6 +11,7 @@ import { isRegexEntry, validateRegexEntry } from '../lib/message-blacklist'
 import { applySettingsFile, exportSettings, parseSettingsFile } from '../lib/settings-io'
 import {
   activeLlmProvider,
+  activeTab,
   addLlmProvider,
   autoBlendMessageBlacklist,
   autoBlendUserBlacklist,
@@ -24,6 +25,7 @@ import {
   danmakuDirectAlwaysShow,
   danmakuDirectConfirm,
   danmakuDirectMode,
+  dialogOpen,
   floatingInputEnabled,
   forceScrollDanmaku,
   hideUidWatermark,
@@ -1819,9 +1821,9 @@ export function SettingsTab() {
         className={ACCORDION_ITEM_CLASS}
       >
         <AccordionTrigger>调试</AccordionTrigger>
-        {/* <details> keeps closed content mounted; render only while open so the readout stops polling. */}
+        {/* Closed <details> and hidden tabs stay mounted; render only while visible so the readout stops polling. */}
         <AccordionContent className={ACCORDION_CONTENT_CLASS}>
-          {settingsDebugOpen.value && <LiveMessageDebug />}
+          {settingsDebugOpen.value && dialogOpen.value && activeTab.value === 'settings' && <LiveMessageDebug />}
         </AccordionContent>
       </AccordionItem>
     </Accordion>

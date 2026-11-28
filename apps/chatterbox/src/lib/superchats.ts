@@ -95,10 +95,19 @@ let pendingOps: (() => void)[] = []
 let channel: BroadcastChannel | null = null
 let peerReloadTimer: ReturnType<typeof setTimeout> | null = null
 const disposers: (() => void)[] = []
+// Records whose write failed: storage lags memory for them until a purge, so re-reads keep the memory copy.
+const unsavedIds = new Set<string>()
 
 function reportStorageError(err: unknown): void {
   if (superChatStorageError.peek() === null) console.error('[LAPLACE Chatterbox] superchat storage failed:', err)
   superChatStorageError.value = err instanceof Error ? err.message : String(err)
+}
+
+function keepUnsaved(ids: readonly string[]): (err: unknown) => void {
+  return err => {
+    for (const id of ids) unsavedIds.add(id)
+    reportStorageError(err)
+  }
 }
 
 function applyToMemory(op: () => void): void {
@@ -134,23 +143,22 @@ async function load(room: number): Promise<void> {
   const seq = ++loadSeq
   roomId = room
   loaded = false
-  let rows: StoredSuperChat[] = []
-  let readFailed = false
+  let rows: StoredSuperChat[] | null = null
   try {
     if (store) rows = await store.listRoom(room)
   } catch (err) {
-    readFailed = true
     reportStorageError(err)
   }
   if (seq !== loadSeq) return
   const previous = superChats.peek()
-  // A failed re-read keeps what memory already holds for this room.
-  if (readFailed) rows = previous.slice()
-  rows.sort(newestFirst)
-  superChats.value = rows
+  // Storage only has what it saved: memory wins when it can't be read, and for records whose write failed.
+  const kept = previous.filter(sc => rows === null || unsavedIds.has(sc.id))
+  const keptIds = new Set(kept.map(sc => sc.id))
+  const next = [...(rows ?? []).filter(sc => !keptIds.has(sc.id)), ...kept].sort(newestFirst)
+  superChats.value = next
   loaded = true
   superChatsLoaded.value = true
-  if (rows.length !== previous.length || rows.some((sc, i) => sc.id !== previous[i].id)) superChatListVersion.value++
+  if (next.length !== previous.length || next.some((sc, i) => sc.id !== previous[i].id)) superChatListVersion.value++
   for (const op of pendingOps.splice(0)) op()
 }
 
@@ -175,7 +183,7 @@ function captureSuperChat(msg: SuperChatMessage): void {
   const event = superChatFromMessage(msg, cachedRoomId.peek())
   if (!event) return
   queueMicrotask(() => {
-    store?.putCaptured(event).catch(reportStorageError)
+    store?.putCaptured(event).catch(keepUnsaved([event.id]))
     if (event.roomId === roomId) applyToMemory(() => upsertMemory(event))
   })
 }
@@ -186,7 +194,7 @@ function captureSuperChatDelete(msg: LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE']
   const ids = msg.data.ids.flatMap(scId => (typeof scId === 'number' ? [superChatId(room, scId)] : []))
   if (ids.length === 0) return
   queueMicrotask(() => {
-    store?.mark(ids, { deleted: true }).catch(reportStorageError)
+    store?.mark(ids, { deleted: true }).catch(keepUnsaved(ids))
     if (room === roomId) applyToMemory(() => markMemory(ids, { deleted: true }))
   })
 }
@@ -197,7 +205,7 @@ export function markSuperChats(ids: readonly string[], marks: Partial<LiveEventM
   markMemory(ids, marks)
   if (!loaded) pendingOps.push(() => markMemory(ids, marks))
   const room = roomId
-  store?.mark(ids, marks).then(() => notifyPeers(room), reportStorageError)
+  store?.mark(ids, marks).then(() => notifyPeers(room), keepUnsaved(ids))
 }
 
 export function toggleSuperChatRead(id: string): void {
@@ -212,7 +220,7 @@ function setSending(id: string, sending: boolean): void {
   superChatsSending.value = next
 }
 
-/** Send a 醒目留言's text as 【】-wrapped danmaku (split when long) and mark it sent once a segment posts. */
+/** Send a 醒目留言's text as 【】-wrapped danmaku (split when long), marking it sent as soon as anything posts. */
 export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
   if (superChatsSending.peek().has(sc.id)) return
   const csrfToken = getCsrfToken()
@@ -221,6 +229,7 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
     return
   }
   setSending(sc.id, true)
+  let marked = false
   try {
     const room = await ensureRoomId()
     const result = await relayText(sc.message, {
@@ -229,9 +238,14 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
       label: LOG_LABEL,
       source: 'superchat',
       wrapBrackets: true,
+      // Right away, so a page closed mid-relay can't offer it again as unsent.
+      onPosted: () => {
+        if (marked) return
+        marked = true
+        markSuperChats([sc.id], { sentAt: Date.now() })
+      },
     })
-    if (result.sent > 0) markSuperChats([sc.id], { sentAt: Date.now() })
-    else if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
+    if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
   } catch (err) {
     appendLog(`🔴 ${LOG_LABEL}发送出错：${err instanceof Error ? err.message : String(err)}`)
   } finally {
@@ -250,6 +264,7 @@ export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
   let removed: number
   if (store) {
     removed = await store.purge(scope)
+    for (const sc of superChats.peek()) if (inScope(sc, scope)) unsavedIds.delete(sc.id)
     if (roomId !== null) await load(roomId)
     notifyPeers(scope.roomId ?? null)
   } else {
@@ -280,6 +295,7 @@ export function startSuperChats(): void {
       superChats.value = []
       superChatsLoaded.value = false
       pendingOps = []
+      unsavedIds.clear()
       void load(room)
     })
   )
@@ -297,6 +313,7 @@ export function stopSuperChats(): void {
   roomId = null
   loaded = false
   pendingOps = []
+  unsavedIds.clear()
   superChats.value = []
   superChatsLoaded.value = false
 }

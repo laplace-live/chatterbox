@@ -426,7 +426,7 @@ export function ViewportList<T>({
             compare: (element, index) => {
               if (index === nextStartIndex) return true
               const height = element.getBoundingClientRect().height
-              if (height !== estimatedItemHeight) cacheRef.current[index] = height
+              if (withCache && height !== estimatedItemHeight) cacheRef.current[index] = height
               return false
             },
           })

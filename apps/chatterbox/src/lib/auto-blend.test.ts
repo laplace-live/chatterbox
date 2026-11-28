@@ -395,6 +395,7 @@ describe('automatic blend decision gate', () => {
 
   test('an emote blacklisted by its display name stays blocked', async () => {
     const h = await createHarness()
+    h.emotes.set('room_42_8', '应援')
     h.settings.autoBlendMessageBlacklist.value = { 应援: '' }
     const emote = { isEmote: true, emoticonUnique: 'room_42_8' }
     h.message('应援', 'viewer-1', emote)

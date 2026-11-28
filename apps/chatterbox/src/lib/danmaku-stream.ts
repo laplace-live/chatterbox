@@ -173,10 +173,12 @@ export function createDomFallbackGate(now: () => number = Date.now): DomFallback
 
 // Rows render shortly after their parse, so a few hundred recent messages cover any render backlog.
 const RECENT_LIMIT = 500
+// How long a danmaku can still be on the player overlay, so its right-click menu can name it.
+const ON_SCREEN_MS = 20_000
 
 const subscriptions = new Set<DanmakuSubscription>()
 const rowSubscriptions = new Set<DanmakuRowSubscription>()
-const recentByCt = new Map<string, DanmakuEvent>()
+const recentByCt = new Map<string, { event: DanmakuEvent; at: number }>()
 const gate = createDomFallbackGate()
 let fallbackLogged = false
 const counts = { socketDanmaku: 0, rowsFromSocket: 0, rowsFromDom: 0, fallbackEvents: 0 }
@@ -211,7 +213,7 @@ function handleSocketDanmaku(msg: LiveMessageMap['DANMU_MSG']): void {
   if (event.ct) {
     // Only another hook throwing inside JSON.parse makes B站 parse the same message twice.
     if (recentByCt.has(event.ct)) return
-    recentByCt.set(event.ct, event)
+    recentByCt.set(event.ct, { event, at: Date.now() })
     if (recentByCt.size > RECENT_LIMIT) {
       const oldest = recentByCt.keys().next()
       if (!oldest.done) recentByCt.delete(oldest.value)
@@ -225,7 +227,7 @@ function handleSocketDanmaku(msg: LiveMessageMap['DANMU_MSG']): void {
 /** The row's danmaku and whether the socket already delivered it. */
 function resolveRow(node: HTMLElement): { event: DanmakuEvent; fromSocket: boolean } | null {
   const ct = node.dataset.ct
-  const fromSocket = ct ? recentByCt.get(ct) : undefined
+  const fromSocket = ct ? recentByCt.get(ct)?.event : undefined
   if (fromSocket) return { event: fromSocket, fromSocket: true }
   const event = extractDanmakuInfo(node)
   return event ? { event, fromSocket: false } : null
@@ -336,11 +338,31 @@ export function getDanmakuContainer(): HTMLElement | null {
   return attached
 }
 
-/** Newest danmaku whose text is `text` (socket first, then chat rows), for UI that only knows a danmaku by its text. */
+/** Whether +1 would post both the same way: the same emote, or the same text to the same reply target. */
+function repeatsAlike(a: DanmakuEvent, b: DanmakuEvent): boolean {
+  return (
+    a.isEmote === b.isEmote &&
+    a.emoticonUnique === b.emoticonUnique &&
+    a.isReply === b.isReply &&
+    a.replyUname === b.replyUname
+  )
+}
+
+/**
+ * The danmaku a label naming only its text refers to (the player menu's): the newest match, socket first, then chat
+ * rows. Null when danmaku on screen share the text but would repeat differently, such as an emote and its name typed
+ * out, or a reply and a plain message: the caller then treats the label as plain text.
+ */
 export function findRecentDanmaku(text: string): DanmakuEvent | null {
-  const events = Array.from(recentByCt.values())
-  for (let i = events.length - 1; i >= 0; i--) {
-    if (events[i].text.trim() === text) return events[i]
+  const matches = Array.from(recentByCt.values())
+    .filter(({ event }) => event.text.trim() === text)
+    .reverse()
+  if (matches.length > 0) {
+    const now = Date.now()
+    const onScreen = matches.filter(({ at }) => now - at <= ON_SCREEN_MS)
+    if (onScreen.length === 0) return matches[0].event
+    const [newest, ...rest] = onScreen
+    return rest.every(({ event }) => repeatsAlike(event, newest.event)) ? newest.event : null
   }
   // History rows, evicted entries, or a blind tap: without this an emote's display name would pass as plain text.
   const rows = attached ? Array.from(attached.querySelectorAll<HTMLElement>('.chat-item.danmaku-item')) : []

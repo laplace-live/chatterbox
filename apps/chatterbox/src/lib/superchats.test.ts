@@ -77,10 +77,11 @@ async function loadSuperChats({ store = newStore(), roomId = ROOM, csrf = 'csrf'
   liveMessages.installLiveMessageTap(json)
   const cachedRoomId = signal<number | null>(roomId)
   const logs: string[] = []
-  const relayText = mock(
-    async (text: string, options: RelayTextOptions): Promise<RelayTextResult> =>
-      relay?.(text, options) ?? { status: 'sent', sent: 1, total: 1 }
-  )
+  const relayText = mock(async (text: string, options: RelayTextOptions): Promise<RelayTextResult> => {
+    if (relay) return relay(text, options)
+    options.onPosted?.()
+    return { status: 'sent', sent: 1, total: 1 }
+  })
   const superchats = await loadWithMocks<typeof import('./superchats')>(new URL('./superchats.ts', import.meta.url), {
     '@preact/signals': { computed, effect, signal },
     './api': { ensureRoomId: async () => cachedRoomId.peek() ?? ROOM, getCsrfToken: () => csrf },
@@ -273,13 +274,31 @@ describe('relaySuperChat', () => {
     const [sc] = await waitFor(() => tab.ids().length === 1 && tab.superchats.superChats.value)
     await tab.superchats.relaySuperChat(sc)
     expect(tab.relayText).toHaveBeenCalledTimes(1)
-    expect(tab.relayText.mock.calls[0]).toEqual([
-      '主播加油',
-      { roomId: ROOM, csrfToken: 'csrf', label: '醒目留言', source: 'superchat', wrapBrackets: true },
-    ])
+    const [text, options] = tab.relayText.mock.calls[0]
+    expect(text).toBe('主播加油')
+    expect(options).toMatchObject({
+      roomId: ROOM,
+      csrfToken: 'csrf',
+      label: '醒目留言',
+      source: 'superchat',
+      wrapBrackets: true,
+    })
     expect(tab.superchats.superChats.value[0].sentAt).toBeNumber()
     await waitFor(async () => (await store.listRoom(ROOM))[0].sentAt !== null)
     expect(tab.superchats.superChatsSending.value.size).toBe(0)
+  })
+
+  test('marks it sent once anything posts, even when the relay ends without full success', async () => {
+    const tab = await openTab({
+      relay: (_text, options) => {
+        options.onPosted?.()
+        return { status: 'partial', sent: 0, total: 1, error: '内容违规' }
+      },
+    })
+    tab.deliver(scMessage(1))
+    const [sc] = await waitFor(() => tab.ids().length === 1 && tab.superchats.superChats.value)
+    await tab.superchats.relaySuperChat(sc)
+    expect(tab.superchats.superChats.value[0].sentAt).toBeNumber()
   })
 
   test('a relay that posted nothing leaves it unsent', async () => {
@@ -347,6 +366,34 @@ describe('across tabs', () => {
       await waitFor(() => a.superchats.superChatStorageError.value)
       expect(a.ids()).toEqual([1])
       expect(consoleError).toHaveBeenCalledTimes(1)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  test('a re-read keeps a 醒目留言 that failed to save, until a purge covers it', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      const store: LiveEventStore = {
+        ...inner,
+        putCaptured: async event => {
+          if (event.scId === 1) throw new Error('quota exceeded')
+          return inner.putCaptured(event)
+        },
+      }
+      const a = await openTab({ store })
+      const b = await openTab({ store: inner })
+      a.deliver(scMessage(1))
+      a.deliver(scMessage(2))
+      b.deliver(scMessage(2))
+      await waitFor(() => a.ids().length === 2 && b.ids().length === 1 && a.superchats.superChatStorageError.value)
+      // The other tab's mark makes this one re-read storage, which never got #1.
+      b.superchats.markSuperChats(['superchat:1001:2'], { read: true })
+      await waitFor(() => a.superchats.superChats.value.find(sc => sc.scId === 2)?.read)
+      expect(a.ids()).toEqual([2, 1])
+      await a.superchats.purgeSuperChats({ roomId: ROOM })
+      expect(a.ids()).toEqual([])
     } finally {
       consoleError.mockRestore()
     }
