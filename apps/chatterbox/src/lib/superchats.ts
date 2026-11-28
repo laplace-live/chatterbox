@@ -98,6 +98,9 @@ const disposers: (() => void)[] = []
 // Captured records storage lacks because their write failed; re-reads keep these from memory until storage has
 // them or a purge, here or in another tab, covers them.
 const unsavedIds = new Set<string>()
+// Marks whose write failed, by record id; re-reads lay them over storage until a later write saves each field.
+const unsavedMarks = new Map<string, Partial<LiveEventMarks>>()
+const MARK_FIELDS = ['read', 'sentAt', 'deleted'] as const
 
 function reportStorageError(err: unknown): void {
   if (superChatStorageError.peek() === null) console.error('[LAPLACE Chatterbox] superchat storage failed:', err)
@@ -105,7 +108,32 @@ function reportStorageError(err: unknown): void {
 }
 
 function forgetUnsavedIn(scope: LiveEventScope): void {
-  for (const sc of superChats.peek()) if (inScope(sc, scope)) unsavedIds.delete(sc.id)
+  for (const sc of superChats.peek()) {
+    if (!inScope(sc, scope)) continue
+    unsavedIds.delete(sc.id)
+    unsavedMarks.delete(sc.id)
+  }
+}
+
+/** Write marks to storage; a failed write keeps them for re-reads, a successful one retires the fields it saved. */
+function saveMarks(ids: readonly string[], marks: Partial<LiveEventMarks>): Promise<boolean> {
+  if (!store) return Promise.resolve(false)
+  return store.mark(ids, marks).then(
+    () => {
+      for (const id of ids) {
+        const pending = unsavedMarks.get(id)
+        if (!pending) continue
+        for (const field of MARK_FIELDS) if (field in marks) delete pending[field]
+        if (Object.keys(pending).length === 0) unsavedMarks.delete(id)
+      }
+      return true
+    },
+    err => {
+      for (const id of ids) unsavedMarks.set(id, { ...unsavedMarks.get(id), ...marks })
+      reportStorageError(err)
+      return false
+    }
+  )
 }
 
 function applyToMemory(op: () => void): void {
@@ -153,9 +181,12 @@ async function load(room: number): Promise<void> {
   if (rows === null) {
     next = previous.slice()
   } else {
-    // Storage wins wherever it has a record; memory only fills in captures whose write failed.
+    // Storage wins wherever it has a record; memory only fills in captures and marks whose write failed.
     for (const sc of rows) unsavedIds.delete(sc.id)
-    next = [...rows, ...previous.filter(sc => unsavedIds.has(sc.id))]
+    next = [...rows, ...previous.filter(sc => unsavedIds.has(sc.id))].map(sc => {
+      const pending = unsavedMarks.get(sc.id)
+      return pending ? { ...sc, ...pending } : sc
+    })
   }
   next.sort(newestFirst)
   superChats.value = next
@@ -214,7 +245,7 @@ function captureSuperChatDelete(msg: LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE']
   const ids = msg.data.ids.flatMap(scId => (typeof scId === 'number' ? [superChatId(room, scId)] : []))
   if (ids.length === 0) return
   queueMicrotask(() => {
-    store?.mark(ids, { deleted: true }).catch(reportStorageError)
+    void saveMarks(ids, { deleted: true })
     if (room === roomId) applyToMemory(() => markMemory(ids, { deleted: true }))
   })
 }
@@ -225,7 +256,9 @@ export function markSuperChats(ids: readonly string[], marks: Partial<LiveEventM
   markMemory(ids, marks)
   if (!loaded) pendingOps.push(() => markMemory(ids, marks))
   const room = roomId
-  store?.mark(ids, marks).then(() => notifyPeers(room), reportStorageError)
+  void saveMarks(ids, marks).then(saved => {
+    if (saved) notifyPeers(room)
+  })
 }
 
 export function toggleSuperChatRead(id: string): void {
@@ -316,6 +349,7 @@ export function startSuperChats(): void {
       superChatsLoaded.value = false
       pendingOps = []
       unsavedIds.clear()
+      unsavedMarks.clear()
       void load(room)
     })
   )
@@ -334,6 +368,7 @@ export function stopSuperChats(): void {
   loaded = false
   pendingOps = []
   unsavedIds.clear()
+  unsavedMarks.clear()
   superChats.value = []
   superChatsLoaded.value = false
 }

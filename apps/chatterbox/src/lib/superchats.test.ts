@@ -399,6 +399,44 @@ describe('across tabs', () => {
     }
   })
 
+  test('a mark that failed to save survives re-reads until a later write saves it', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      let failMarks = true
+      const store: LiveEventStore = {
+        ...inner,
+        mark: async (ids, marks) => {
+          if (failMarks) throw new Error('quota exceeded')
+          return inner.mark(ids, marks)
+        },
+      }
+      const a = await openTab({ store })
+      const b = await openTab({ store: inner })
+      for (const tab of [a, b]) {
+        tab.deliver(scMessage(1))
+        tab.deliver(scMessage(2))
+      }
+      await waitFor(() => a.ids().length === 2 && b.ids().length === 2)
+      const readOf = (scId: number) => a.superchats.superChats.value.find(sc => sc.scId === scId)?.read
+      a.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      await waitFor(() => a.superchats.superChatStorageError.value)
+      // The other tab's mark makes this one re-read storage, which never got the read mark on #1.
+      b.superchats.markSuperChats(['superchat:1001:2'], { read: true })
+      await waitFor(() => readOf(2))
+      expect(readOf(1)).toBe(true)
+
+      // Once a write saves the field, storage decides it again.
+      failMarks = false
+      a.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      await waitFor(async () => (await inner.listRoom(ROOM)).find(sc => sc.scId === 1)?.read)
+      b.superchats.markSuperChats(['superchat:1001:1'], { read: false })
+      await waitFor(() => readOf(1) === false)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   test('a purge in another tab drops a 醒目留言 this tab failed to save', async () => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => {})
     try {
