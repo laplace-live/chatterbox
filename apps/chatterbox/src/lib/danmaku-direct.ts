@@ -224,7 +224,9 @@ function tryInjectContextMenuItems(li: HTMLLIElement): void {
   if (li.textContent?.trim() !== '复制弹幕') return
 
   const ul = li.parentElement
-  if (!ul || ul.querySelector(`[${MENU_ITEM_ATTR}]`)) return
+  if (!ul) return
+  // The player reuses its menu, so items bound to the last right-clicked danmaku must go.
+  for (const stale of Array.from(ul.querySelectorAll(`[${MENU_ITEM_ATTR}]`))) stale.remove()
 
   // The player menu labels a danmaku by its text alone (an emote's is its display name), so look the danmaku up.
   const text = ul.parentElement?.querySelector('span')?.textContent?.trim()

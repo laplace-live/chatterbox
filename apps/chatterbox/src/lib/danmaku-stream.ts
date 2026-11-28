@@ -336,11 +336,18 @@ export function getDanmakuContainer(): HTMLElement | null {
   return attached
 }
 
-/** Newest socket danmaku whose text is `text`, for UI that only knows a danmaku by its text. */
+/** Newest danmaku whose text is `text` (socket first, then chat rows), for UI that only knows a danmaku by its text. */
 export function findRecentDanmaku(text: string): DanmakuEvent | null {
   const events = Array.from(recentByCt.values())
   for (let i = events.length - 1; i >= 0; i--) {
     if (events[i].text.trim() === text) return events[i]
+  }
+  // History rows, evicted entries, or a blind tap: without this an emote's display name would pass as plain text.
+  const rows = attached ? Array.from(attached.querySelectorAll<HTMLElement>('.chat-item.danmaku-item')) : []
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].dataset.danmaku?.trim() !== text || !isValidDanmakuNode(rows[i])) continue
+    const event = extractDanmakuInfo(rows[i])
+    if (event) return event
   }
   return null
 }

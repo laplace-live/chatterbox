@@ -135,13 +135,17 @@ async function load(room: number): Promise<void> {
   roomId = room
   loaded = false
   let rows: StoredSuperChat[] = []
+  let readFailed = false
   try {
     if (store) rows = await store.listRoom(room)
   } catch (err) {
+    readFailed = true
     reportStorageError(err)
   }
   if (seq !== loadSeq) return
   const previous = superChats.peek()
+  // A failed re-read keeps what memory already holds for this room.
+  if (readFailed) rows = previous.slice()
   rows.sort(newestFirst)
   superChats.value = rows
   loaded = true

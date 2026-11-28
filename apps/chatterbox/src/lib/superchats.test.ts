@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { computed, effect, signal } from '@preact/signals'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
@@ -323,6 +323,33 @@ describe('across tabs', () => {
     await waitFor(() => b.superchats.superChats.value[0]?.read)
     // Same rows, so the view keeps its measurements and scroll position.
     expect(b.superchats.superChatListVersion.value).toBe(version)
+  })
+
+  test('a re-read that fails keeps the list', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      let failReads = false
+      const flaky: LiveEventStore = {
+        ...inner,
+        listRoom: async room => {
+          if (failReads) throw new Error('read failed')
+          return inner.listRoom(room)
+        },
+      }
+      const a = await openTab({ store: flaky })
+      const b = await openTab({ store: inner })
+      a.deliver(scMessage(1))
+      b.deliver(scMessage(1))
+      await waitFor(() => a.ids().length === 1 && b.ids().length === 1)
+      failReads = true
+      b.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      await waitFor(() => a.superchats.superChatStorageError.value)
+      expect(a.ids()).toEqual([1])
+      expect(consoleError).toHaveBeenCalledTimes(1)
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   test('a purge empties every tab it covers', async () => {
