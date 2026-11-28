@@ -11,6 +11,7 @@ import { isRegexEntry, validateRegexEntry } from '../lib/message-blacklist'
 import { applySettingsFile, exportSettings, parseSettingsFile } from '../lib/settings-io'
 import {
   activeLlmProvider,
+  activeTab,
   addLlmProvider,
   autoBlendMessageBlacklist,
   autoBlendUserBlacklist,
@@ -24,6 +25,7 @@ import {
   danmakuDirectAlwaysShow,
   danmakuDirectConfirm,
   danmakuDirectMode,
+  dialogOpen,
   floatingInputEnabled,
   forceScrollDanmaku,
   hideUidWatermark,
@@ -57,6 +59,7 @@ import {
   removeLlmProvider,
   settingsAutoSeekOpen,
   settingsBlacklistOpen,
+  settingsDebugOpen,
   settingsFeaturesOpen,
   settingsImportExportOpen,
   settingsLlmOpen,
@@ -74,6 +77,7 @@ import {
 } from '../lib/user-notes'
 import { formatCodePoints, parseCustomChar } from '../lib/utils'
 import { DecisionModelSettings } from './decision-model-settings'
+import { LiveMessageDebug } from './live-message-debug'
 import { PromptManager } from './prompt-manager'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
@@ -1806,6 +1810,20 @@ export function SettingsTab() {
               }}
             />
           </div>
+        </AccordionContent>
+      </AccordionItem>
+
+      <AccordionItem
+        open={settingsDebugOpen.value}
+        onOpenChange={v => {
+          settingsDebugOpen.value = v
+        }}
+        className={ACCORDION_ITEM_CLASS}
+      >
+        <AccordionTrigger>调试</AccordionTrigger>
+        {/* Closed <details> and hidden tabs stay mounted; render only while visible so the readout stops polling. */}
+        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+          {settingsDebugOpen.value && dialogOpen.value && activeTab.value === 'settings' && <LiveMessageDebug />}
         </AccordionContent>
       </AccordionItem>
     </Accordion>

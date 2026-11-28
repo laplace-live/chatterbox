@@ -23,6 +23,7 @@ import {
   laplaceChatRelayEnabled,
   optimizeLayout,
 } from '../lib/store'
+import { startSuperChats, stopSuperChats } from '../lib/superchats'
 import { startUserBlacklistHijack, stopUserBlacklistHijack } from '../lib/user-blacklist'
 import { startVisionController, stopVisionController } from '../lib/vision/controller'
 import { AudioOnlyControls } from './audio-only-controls'
@@ -81,6 +82,12 @@ export function AppRoom() {
     startLaplaceChatRelay()
     return () => stopLaplaceChatRelay()
   }, [laplaceChatRelayEnabled.value])
+
+  // Always-on: the 礼物 tab lists every 醒目留言 seen in this room, even while the panel is closed.
+  useEffect(() => {
+    startSuperChats()
+    return () => stopSuperChats()
+  }, [])
 
   // Always-on so users can pre-blacklist spammers via the chat-item menu even while 自动融入 is off.
   useEffect(() => {

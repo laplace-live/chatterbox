@@ -1,6 +1,6 @@
 /** Pure helpers (lookup / classification / log formatting) over the cached Bilibili emoticon list. */
 
-import type { BilibiliEmoticon } from '../types'
+import type { BilibiliEmoticon, BilibiliEmoticonPackage } from '../types'
 
 import { cachedEmoticonPackages } from './store'
 
@@ -10,12 +10,35 @@ export function isEmoticonUnique(msg: string): boolean {
 }
 
 /** Cached emoticon entry whose `emoticon_unique` matches `msg`, else `null`. */
-export function findEmoticon(msg: string): BilibiliEmoticon | null {
-  for (const pkg of cachedEmoticonPackages.value) {
+export function findEmoticon(msg: string, packages = cachedEmoticonPackages.value): BilibiliEmoticon | null {
+  for (const pkg of packages) {
     for (const e of pkg.emoticons) {
       if (e.emoticon_unique === msg) return e
     }
   }
+  return null
+}
+
+/**
+ * Why this account can't send `unique` as an emote in this room, or `null` when it can. An emote the account
+ * can't use (another room's, a locked one, a 充电 `upower_` one) would go out as its raw ID in plain text.
+ */
+export function emoticonSendBlock(
+  unique: string,
+  packages: BilibiliEmoticonPackage[] = cachedEmoticonPackages.value
+): 'loading' | 'unavailable' | 'locked' | null {
+  if (packages.length === 0) return 'loading'
+  const emo = findEmoticon(unique, packages)
+  if (!emo) return 'unavailable'
+  return emo.perm === 0 ? 'locked' : null
+}
+
+/** Log line for {@link emoticonSendBlock}, or `null` when `unique` is sendable. */
+export function formatEmoticonSendBlock(unique: string, label: string): string | null {
+  const block = emoticonSendBlock(unique)
+  if (block === 'loading') return `⏳ ${label}：表情列表尚未加载，已阻止发送 ${unique}`
+  if (block === 'unavailable') return formatUnavailableEmoticonReject(unique, label)
+  if (block === 'locked') return formatLockedEmoticonReject(unique, label)
   return null
 }
 
@@ -35,9 +58,9 @@ export function formatLockedEmoticonReject(msg: string, label: string): string {
   return `🔒 ${label}：${msg} 已被平台锁定（${reason}），已阻止发送`
 }
 
-// Heuristic for B站 emoticon_unique IDs (room_/official_/upower_ families). Conservative:
-// false-match cost is a log instead of a send, and ID-shaped chat text is rare.
-const EMOTICON_UNIQUE_PATTERN = /^[a-z]+(_\d+)+$/
+// Heuristic for B站 emoticon_unique IDs: `room_<room>_<id>`, `official_<id>`, and 充电 emotes named
+// `upower_[<name>]`. Conservative: false-match cost is a log instead of a send, and ID-shaped chat text is rare.
+const EMOTICON_UNIQUE_PATTERN = /^(?:[a-z]+(?:_\d+)+|upower_\[[^\]]+\])$/
 
 /** `true` when `msg` is shaped like an `emoticon_unique` ID, whether or not the cache has loaded. */
 export function looksLikeEmoticonUnique(msg: string): boolean {

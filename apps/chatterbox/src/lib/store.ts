@@ -111,6 +111,8 @@ export const normalSendPanelOpen = gmSignal('normalSendPanelOpen', true)
 export const memesPanelOpen = gmSignal('memesPanelOpen', true)
 // Master switch for the 烂梗库's networking: when off, no requests at all (no list fetch, no 30s polling, no copy-count reports).
 export const memesEnabled = gmSignal('memesEnabled', false)
+/** 礼物 tab: leave read 醒目留言 out of the list. */
+export const superChatHideRead = gmSignal('superChatHideRead', false)
 export const dialogOpen = gmSignal('dialogOpen', false)
 
 // Per-section open state for the Settings tab accordions; default closed.
@@ -122,6 +124,7 @@ export const settingsFeaturesOpen = gmSignal('settingsFeaturesOpen', false)
 export const settingsUserNotesOpen = gmSignal('settingsUserNotesOpen', false)
 export const settingsLogOpen = gmSignal('settingsLogOpen', false)
 export const settingsImportExportOpen = gmSignal('settingsImportExportOpen', false)
+export const settingsDebugOpen = gmSignal('settingsDebugOpen', false)
 // Floating panel width in CSS px. Resize handle clamps writes to [DIALOG_MIN_WIDTH, viewport-aware max] so a corrupted GM value can't render an off-screen dialog.
 export const dialogWidth = gmSignal('dialogWidth', 300)
 

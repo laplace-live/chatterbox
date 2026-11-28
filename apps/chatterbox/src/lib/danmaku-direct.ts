@@ -2,14 +2,15 @@ import { effect as signalEffect } from '@preact/signals'
 
 import { showConfirm } from '../components/ui/alert-dialog'
 import { ensureRoomId, getCsrfToken } from './api'
-import { type DanmakuEvent, subscribeDanmaku } from './danmaku-stream'
-import { isEmoticonUnique } from './emoticon'
+import { type DanmakuEvent, findRecentDanmaku, subscribeDanmakuRows } from './danmaku-stream'
+import { emoticonSendBlock, formatEmoticonSendBlock, isEmoticonUnique } from './emoticon'
 import { isLlmReady, polishWithLlm } from './llm-tasks'
 import { appendLog } from './log'
 import { applyReplacements } from './replacement'
 import { enqueueDanmaku, SendPriority } from './send-queue'
 import {
   activeTab,
+  cachedEmoticonPackages,
   cachedStreamerUid,
   danmakuDirectAlwaysShow,
   danmakuDirectConfirm,
@@ -61,24 +62,43 @@ html.laplace-dm-direct-always .${MARKER} {
 }
 `
 
-/** Sendable danmaku string for an event; null if unreconstructable. Reply danmakus get an `@uname ` prefix. */
-function eventToSendableMessage(ev: DanmakuEvent): string | null {
-  // 大表情 carry a display name (e.g. "应援") in `data-danmaku`, not an
-  // `emoticon_unique`, so +1 would post that word as literal text. Null here
-  // suppresses button injection entirely — same call `auto-blend`/`ai-chat` make.
-  if (ev.hasLargeEmote) return null
-  if (!ev.isReply) return ev.text
-  return ev.uname ? `@${ev.uname} ${ev.text}` : null
+interface Sendable {
+  msg: string
+  /** `msg` is an `emoticon_unique`. */
+  emote: boolean
 }
 
-function injectButtons(node: HTMLElement, msg: string): void {
+/** What 偷/+1 would send for an event; null if unreconstructable. Reply danmakus get an `@target ` prefix. */
+function eventToSendable(ev: DanmakuEvent): Sendable | null {
+  // An emote's text is only its display name (e.g. "应援"), which +1 would post as literal text.
+  if (ev.isEmote) return ev.emoticonUnique ? { msg: ev.emoticonUnique, emote: true } : null
+  if (!ev.isReply) return { msg: ev.text, emote: false }
+  return ev.replyUname ? { msg: `@${ev.replyUname} ${ev.text}`, emote: false } : null
+}
+
+/** No 偷/+1 for an emote this account can't send; while the emote list is still loading, the click checks again. */
+function canOffer(sendable: Sendable): boolean {
+  if (!sendable.emote) return true
+  const block = emoticonSendBlock(sendable.msg)
+  return block === null || block === 'loading'
+}
+
+/** Log why this account can't send an emote; true when blocked. */
+function blockUnsendableEmote(sendable: Sendable, label: string): boolean {
+  const block = sendable.emote ? formatEmoticonSendBlock(sendable.msg, label) : null
+  if (block) appendLog(block)
+  return block !== null
+}
+
+function injectButtons(node: HTMLElement, sendable: Sendable): void {
   if (node.querySelector(`.${MARKER}`)) return
   const anchor = node.querySelector('.danmaku-item-right')
   if (!anchor) return
 
   const container = document.createElement('span')
   container.className = MARKER
-  container.dataset.msg = msg
+  container.dataset.msg = sendable.msg
+  if (sendable.emote) container.dataset.emote = '1'
 
   const stealBtn = document.createElement('button')
   stealBtn.type = 'button'
@@ -97,18 +117,22 @@ function injectButtons(node: HTMLElement, msg: string): void {
   anchor.after(container)
 }
 
-function handleSteal(msg: string): void {
+function handleSteal(sendable: Sendable): void {
+  if (blockUnsendableEmote(sendable, '偷')) return
+  const { msg } = sendable
   fasongText.value = msg
   activeTab.value = 'fasong'
   dialogOpen.value = true
   appendLog(`🥷 偷: ${msg}`)
 }
 
-async function handleRepeat(msg: string, anchor?: { x: number; y: number }): Promise<void> {
+async function handleRepeat(sendable: Sendable, anchor?: { x: number; y: number }): Promise<void> {
+  if (blockUnsendableEmote(sendable, '+1')) return
+  const { msg } = sendable
   // +1 YOLO shares the 常规发送 toggle/prompt (`normalSendYolo`).
   // Polish runs before the confirm dialog so the body shows what's actually sent.
   // Emote +1 skips polish: `dataset.msg` is the opaque `emoticon_unique`; polishing it makes B站 echo it as plain text.
-  const isEmote = isEmoticonUnique(msg)
+  const isEmote = sendable.emote || isEmoticonUnique(msg)
   let toSend = msg
   if (normalSendYolo.value && !isEmote) {
     if (!isLlmReady('normalSend')) {
@@ -143,7 +167,8 @@ async function handleRepeat(msg: string, anchor?: { x: number; y: number }): Pro
       appendLog('❌ 未找到登录信息，请先登录 Bilibili')
       return
     }
-    const processed = applyReplacements(toSend)
+    // Replacements could corrupt an `emoticon_unique`; normal send and 自动融入 skip them for emotes too.
+    const processed = isEmote ? toSend : applyReplacements(toSend)
     const result = await enqueueDanmaku(processed, roomId, csrfToken, SendPriority.MANUAL, 'repeat')
     // Show `original → final` when polish or replacement changed the text.
     const display = msg !== processed ? `${msg} → ${processed}` : processed
@@ -163,10 +188,11 @@ function handleDelegatedClick(e: MouseEvent): void {
   const container = btn.closest<HTMLElement>(`.${MARKER}`)
   const msg = container?.dataset.msg
   if (!msg) return
+  const sendable = { msg, emote: container?.dataset.emote === '1' }
   const action = btn.dataset.action
-  if (action === 'steal') handleSteal(msg)
+  if (action === 'steal') handleSteal(sendable)
   else if (action === 'repeat') {
-    void handleRepeat(msg, { x: e.clientX, y: e.clientY })
+    void handleRepeat(sendable, { x: e.clientX, y: e.clientY })
   }
 }
 
@@ -174,6 +200,7 @@ let unsubscribe: (() => void) | null = null
 let styleEl: HTMLStyleElement | null = null
 let attachedContainer: HTMLElement | null = null
 let alwaysShowDispose: (() => void) | null = null
+let emoteListDispose: (() => void) | null = null
 let contextMenuHandler: (() => void) | null = null
 
 function closeNativeContextMenu(): void {
@@ -197,43 +224,40 @@ function tryInjectContextMenuItems(li: HTMLLIElement): void {
   if (li.textContent?.trim() !== '复制弹幕') return
 
   const ul = li.parentElement
-  if (!ul || ul.querySelector(`[${MENU_ITEM_ATTR}]`)) return
+  if (!ul) return
+  // The player reuses its menu, so items bound to the last right-clicked danmaku must go.
+  for (const stale of Array.from(ul.querySelectorAll(`[${MENU_ITEM_ATTR}]`))) stale.remove()
 
-  const readDanmakuText = () => ul.parentElement?.querySelector('span')?.textContent?.trim()
+  // The player menu labels a danmaku by its text alone (an emote's is its display name), so look the danmaku up.
+  const text = ul.parentElement?.querySelector('span')?.textContent?.trim()
+  if (!text) return
+  const recent = findRecentDanmaku(text)
+  const isEmote = recent?.isEmote ?? false
+  const sendable = recent ? eventToSendable(recent) : { msg: text, emote: false }
 
-  const repeatEl = createContextMenuItem(li, '弹幕 +1')
-
-  repeatEl.onclick = (e: MouseEvent) => {
-    const text = readDanmakuText()
-    if (text) {
-      void handleRepeat(text, { x: e.clientX, y: e.clientY })
+  const items: HTMLLIElement[] = []
+  if (sendable && canOffer(sendable)) {
+    const repeatEl = createContextMenuItem(li, '弹幕 +1')
+    repeatEl.onclick = (e: MouseEvent) => {
+      void handleRepeat(sendable, { x: e.clientX, y: e.clientY })
+      closeNativeContextMenu()
     }
-    closeNativeContextMenu()
-  }
-
-  const stealEl = createContextMenuItem(li, '偷弹幕')
-
-  stealEl.onclick = () => {
-    const text = readDanmakuText()
-    if (text) {
-      handleSteal(text)
+    const stealEl = createContextMenuItem(li, '偷弹幕')
+    stealEl.onclick = () => {
+      handleSteal(sendable)
+      closeNativeContextMenu()
     }
-    closeNativeContextMenu()
+    items.push(repeatEl, stealEl)
   }
-
-  const contributeEl = createContextMenuItem(li, '贡献烂梗')
-
-  contributeEl.onclick = () => {
-    const text = readDanmakuText()
-    if (text) {
+  if (!isEmote) {
+    const contributeEl = createContextMenuItem(li, '贡献烂梗')
+    contributeEl.onclick = () => {
       window.open(buildMemeContributeUrl(cachedStreamerUid.value, text), '_blank', 'noopener')
+      closeNativeContextMenu()
     }
-    closeNativeContextMenu()
+    items.push(contributeEl)
   }
-
-  ul.insertBefore(contributeEl, ul.firstChild)
-  ul.insertBefore(stealEl, ul.firstChild)
-  ul.insertBefore(repeatEl, ul.firstChild)
+  for (const item of items.reverse()) ul.insertBefore(item, ul.firstChild)
 }
 
 function initContextMenuHijack(): void {
@@ -270,9 +294,17 @@ export function startDanmakuDirect(): void {
     document.documentElement.classList.toggle('laplace-dm-direct-always', danmakuDirectAlwaysShow.value)
   })
 
+  // Rows that rendered while the emote list was loading got buttons on trust; drop the ones this account can't send.
+  emoteListDispose = signalEffect(() => {
+    if (cachedEmoticonPackages.value.length === 0) return
+    for (const box of Array.from(document.querySelectorAll<HTMLElement>(`.${MARKER}[data-emote="1"]`))) {
+      if (!box.dataset.msg || emoticonSendBlock(box.dataset.msg) !== null) box.remove()
+    }
+  })
+
   initContextMenuHijack()
 
-  unsubscribe = subscribeDanmaku({
+  unsubscribe = subscribeDanmakuRows({
     onAttach: container => {
       styleEl = document.createElement('style')
       styleEl.id = STYLE_ID
@@ -282,10 +314,10 @@ export function startDanmakuDirect(): void {
       attachedContainer = container
       container.addEventListener('click', handleDelegatedClick, true)
     },
-    onMessage: ev => {
+    onRow: ({ node, event }) => {
       if (!danmakuDirectMode.value) return
-      const msg = eventToSendableMessage(ev)
-      if (msg !== null) injectButtons(ev.node, msg)
+      const sendable = eventToSendable(event)
+      if (sendable && canOffer(sendable)) injectButtons(node, sendable)
     },
     emitExisting: true,
   })
@@ -298,6 +330,8 @@ export function stopDanmakuDirect(): void {
     alwaysShowDispose = null
     document.documentElement.classList.remove('laplace-dm-direct-always')
   }
+  emoteListDispose?.()
+  emoteListDispose = null
   if (unsubscribe) {
     unsubscribe()
     unsubscribe = null

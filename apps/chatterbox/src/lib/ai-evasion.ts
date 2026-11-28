@@ -63,6 +63,8 @@ export interface TryAiEvasionResult {
   error?: string
   /** The guard stopped a resend before it posted. */
   cancelled?: boolean
+  /** Evaded chunks B站 accepted, including those before a failure. */
+  posted?: number
 }
 
 /**
@@ -96,14 +98,14 @@ export async function tryAiEvasion(
       const chunk = chunks[i]
       const suffix = chunks.length > 1 ? ` [${i + 1}/${chunks.length}]` : ''
       const retryResult = await enqueueDanmaku(chunk, roomId, csrfToken, SendPriority.MANUAL, source, guard)
-      if (retryResult.cancelled) return { success: false, evadedMessage, cancelled: true }
+      if (retryResult.cancelled) return { success: false, evadedMessage, cancelled: true, posted: i }
       if (!retryResult.success) {
         appendLog(`❌ ${logPrefix}AI规避失败${suffix}: ${chunk}，原因：${retryResult.error}`)
-        return { success: false, evadedMessage, error: retryResult.error }
+        return { success: false, evadedMessage, error: retryResult.error, posted: i }
       }
       appendLog(`✅ ${logPrefix}AI规避成功${suffix}: ${chunk}`)
     }
-    return { success: true, evadedMessage }
+    return { success: true, evadedMessage, posted: chunks.length }
   }
 
   appendLog(`⚠️ ${logPrefix}无法检测到敏感词，请手动检查`)

@@ -1,11 +1,14 @@
 import { computed, signal } from '@preact/signals'
 
+import type { DanmakuEvent } from './danmaku-stream'
+
 import { ensureRoomId, getCsrfToken, getDedeUid, setRandomDanmakuColor } from './api'
 import { isCopyNinjaMember } from './copy-ninja/settings'
 import { subscribeDanmaku } from './danmaku-stream'
 import { autoBlendDecisionEnabled } from './decision-settings'
 import { decideAutoBlendCandidate } from './decision-tasks'
 import {
+  emoticonSendBlock,
   findEmoticon,
   formatLockedEmoticonReject,
   formatUnavailableEmoticonReject,
@@ -191,13 +194,19 @@ function emitStatus(now: number): void {
 const messageBlacklistMatcher = computed(() => compileMessageBlacklist(Object.keys(autoBlendMessageBlacklist.value)))
 
 /** Whether the sender or text is blacklisted; such danmaku neither count toward trends nor reach the decision model. */
-function isBlacklisted(uid: string | null, text: string): boolean {
+function isBlacklisted(uid: string | null, text: string, displayText = text): boolean {
   if (uid && uid in autoBlendUserBlacklist.value) return true
   // Literal entries match the whole trimmed text; `/pattern/flags` catch evasion variants (口交 / 口***交 / 口 活 交).
-  return testMessageBlacklist(messageBlacklistMatcher.value, text)
+  // An emote also matches by its display name, which is what the chat-row menu blacklists.
+  const matcher = messageBlacklistMatcher.value
+  return testMessageBlacklist(matcher, text) || (displayText !== text && testMessageBlacklist(matcher, displayText))
 }
 
-function recordDanmaku(rawText: string, uid: string | null, isReply: boolean, hasLargeEmote: boolean): void {
+function recordDanmaku(ev: DanmakuEvent): void {
+  const { uid, isReply } = ev
+  // An emote trends by its `emoticon_unique`, which also sends it, but only if this account can use it; its text is
+  // only a display name, and an emote the account can't use would go out as its raw ID.
+  const unsendableEmote = ev.isEmote && (!ev.emoticonUnique || emoticonSendBlock(ev.emoticonUnique) !== null)
   if (!autoBlendEnabled.value) return
 
   // Self-echo and Copy Ninja group copies: filtered above the cooldown gate so they never inflate CPM or
@@ -208,8 +217,9 @@ function recordDanmaku(rawText: string, uid: string | null, isReply: boolean, ha
   // CPM reflects ROOM activity, so record even messages filtered out below.
   messageTimestamps.push(now)
 
-  const text = rawText.trim()
-  if (autoBlendDecisionEnabled.value && text && !hasLargeEmote && !isBlacklisted(uid, text)) {
+  const displayText = ev.text.trim()
+  const text = ev.emoticonUnique ?? displayText
+  if (autoBlendDecisionEnabled.value && text && !unsendableEmote && !isBlacklisted(uid, text, displayText)) {
     recentDecisionMessages.push({ text: text.slice(0, 200), receivedAt: now })
     if (recentDecisionMessages.length > 20) recentDecisionMessages.shift()
   }
@@ -224,7 +234,7 @@ function recordDanmaku(rawText: string, uid: string | null, isReply: boolean, ha
   // Don't let an exact repeat of a recently triggered trend (sent, randomly dropped, or decision-skipped) re-trigger; skipped pre-counter so it stays off the leaderboard.
   if (autoBlendAvoidRepeat.value && recentTriggeredTexts.slice(-autoBlendAvoidRepeatCount.value).includes(text)) return
 
-  if (isBlacklisted(uid, text)) return
+  if (isBlacklisted(uid, text, displayText)) return
 
   // Locked emotes (fan-club / 舰长 / 提督 / 总督) can't be auto-sent; keep them out of `counters` so they
   // don't accumulate an unactionable trend or waste a `triggerSend` cooldown. `triggerSend` re-checks the cache race.
@@ -234,9 +244,8 @@ function recordDanmaku(rawText: string, uid: string | null, isReply: boolean, ha
   // `isUnavailableEmoticon` is a no-op until the cache loads, so current-room IDs aren't filtered during startup.
   if (isUnavailableEmoticon(text)) return
 
-  // 大表情 (DOM marker `.bulge`): `data-danmaku` is the display name (emoticon `emoji`, not `emoticon_unique`),
-  // so `isEmoticonUnique` always returns false and it would send as raw text (e.g. "应援") — drop it.
-  if (hasLargeEmote) return
+  // Would send as raw text: a display name (e.g. "应援") or an ID this account can't use.
+  if (unsendableEmote) return
 
   pruneExpired(now)
 
@@ -411,7 +420,7 @@ export function startAutoBlend(): void {
   myUid = getDedeUid() ?? null
 
   unsubscribe = subscribeDanmaku({
-    onMessage: ev => recordDanmaku(ev.text, ev.uid, ev.isReply, ev.hasLargeEmote),
+    onMessage: recordDanmaku,
   })
 
   // One timer drives both the safety-net prune (when the room is quiet) and the UI snapshot.
