@@ -8,15 +8,12 @@ import {
   GM_removeValueChangeListener,
   GM_setValue,
 } from '$'
-import { tryAiEvasion } from '../ai-evasion'
 import { ensureRoomId, getCsrfToken } from '../api'
 import { appendLog } from '../log'
 import { isTabHidden } from '../page-visibility'
-import { applyReplacements } from '../replacement'
-import { enqueueDanmaku, SendPriority } from '../send-queue'
-import { cachedRoomId, danmakuMaxUnits, laplaceChatRelayEnabled } from '../store'
-import { extractRoomNumber, formatDanmakuError, processDanmakuMessages } from '../utils'
-import { wrapSegment, wrapSplitUnits } from '../wrap'
+import { relayText } from '../relay-send'
+import { cachedRoomId, laplaceChatRelayEnabled } from '../store'
+import { extractRoomNumber } from '../utils'
 import {
   isRoomId,
   REQUESTS_KEY_PREFIX,
@@ -69,7 +66,7 @@ function report(id: string, update: OutcomeUpdate): void {
   ring()
 }
 
-/** Send `request.text` the way 常规发送 would: replacement rules, split at the room's cap, AI evasion on rejection. */
+/** Relay one dashboard request through {@link relayText}, stopping once the dashboard stops listing it. */
 async function relay(request: RelayRequest, requestsKey: string): Promise<OutcomeUpdate> {
   const session = tabId
   // A segment posts only while the setting is on, this relay runs, and the dashboard still lists the request:
@@ -85,32 +82,17 @@ async function relay(request: RelayRequest, requestsKey: string): Promise<Outcom
   const roomId = await ensureRoomId()
   if (!servedRoomIds().includes(request.roomId)) return { status: 'no-room-tab', sent: 0, total: 0 }
 
-  const text = applyReplacements(request.text.trim()).trim()
-  if (!text) return { status: 'failed', sent: 0, total: 0, error: '替换规则处理后内容为空' }
-  const wrap = request.wrapBrackets
-  const segments = processDanmakuMessages(text, wrapSplitUnits(danmakuMaxUnits.value, wrap)).map(segment =>
-    wrapSegment(segment, wrap)
-  )
-  const total = segments.length
-  let sent = 0
-  let error: string | undefined
-  for (const [i, segment] of segments.entries()) {
-    report(request.id, { status: 'accepted', sent, total })
-    const label = total > 1 ? `${LOG_LABEL} [${i + 1}/${total}]` : LOG_LABEL
-    const result = await enqueueDanmaku(segment, roomId, csrfToken, SendPriority.MANUAL, 'laplace-chat', active)
-    appendLog(result, label, segment)
-    if (result.success) {
-      sent++
-      continue
-    }
-    // Checked before evasion too, so a stopped relay never sends the segment to the audit endpoint.
-    if (result.cancelled || !active()) return { status: 'disabled', sent, total }
-    const evaded = await tryAiEvasion(segment, roomId, csrfToken, label, 'laplace-chat', active)
-    if (evaded.cancelled) return { status: 'disabled', sent, total }
-    if (evaded.success) sent++
-    else error ??= clipError(formatDanmakuError(result.error))
-  }
-  return { status: sent === total ? 'sent' : sent > 0 ? 'partial' : 'failed', sent, total, error }
+  const { status, sent, total, error } = await relayText(request.text, {
+    roomId,
+    csrfToken,
+    label: LOG_LABEL,
+    source: 'laplace-chat',
+    wrapBrackets: request.wrapBrackets,
+    guard: active,
+    onProgress: (posted, count) => report(request.id, { status: 'accepted', sent: posted, total: count }),
+  })
+  if (status === 'cancelled') return { status: 'disabled', sent, total }
+  return { status, sent, total, error: error === undefined ? undefined : clipError(error) }
 }
 
 async function handleRequest(request: RelayRequest, requestsKey: string): Promise<void> {

@@ -1,0 +1,305 @@
+import { computed, effect, signal } from '@preact/signals'
+
+import type { LiveMessageMap } from './live-messages'
+
+import { ensureRoomId, getCsrfToken } from './api'
+import {
+  getLiveEventStore,
+  type LiveEventMarks,
+  type LiveEventScope,
+  type LiveEventStore,
+  type StoredSuperChat,
+} from './live-event-db'
+import { onLiveMessage } from './live-messages'
+import { appendLog } from './log'
+import { relayText } from './relay-send'
+import { cachedRoomId } from './store'
+import { isRecord, readPath } from './utils'
+
+const LOG_LABEL = '醒目留言'
+// Same-origin tabs tell each other to re-read a room after a viewer's mark or purge.
+const CHANNEL_NAME = 'laplace-chatterbox:live-events'
+const PEER_RELOAD_DELAY_MS = 100
+
+/** The current room's 醒目留言, newest first. */
+export const superChats = signal<StoredSuperChat[]>([])
+/** The current room's records have been read from storage. */
+export const superChatsLoaded = signal(false)
+/** Bumps when a re-read from storage changes which rows the list holds, so a view can drop stale row measurements. */
+export const superChatListVersion = signal(0)
+/** Why records aren't persisting (the list keeps working until reload); null while storage works. */
+export const superChatStorageError = signal<string | null>(null)
+/** Ids being relayed right now. */
+export const superChatsSending = signal<ReadonlySet<string>>(new Set())
+
+/** Unread 醒目留言 in the current room. */
+export const superChatUnreadCount = computed(() => superChats.value.filter(sc => !sc.read).length)
+
+function superChatId(roomId: number, scId: number): string {
+  return `superchat:${roomId}:${scId}`
+}
+
+function positive(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+}
+
+type SuperChatMessage = LiveMessageMap['SUPER_CHAT_MESSAGE']
+
+/** The parts of a `SUPER_CHAT_MESSAGE` the list keeps; the uname is read defensively. */
+type SuperChatPayload = Pick<SuperChatMessage, 'roomid' | 'send_time'> & {
+  data: Pick<SuperChatMessage['data'], 'id' | 'uid' | 'message' | 'price' | 'start_time' | 'ts'>
+}
+
+/** Map B站's message to a stored record; null when there's no room to file it under. */
+export function superChatFromMessage(
+  msg: SuperChatPayload,
+  fallbackRoomId: number | null,
+  now = Date.now()
+): StoredSuperChat | null {
+  const roomId = positive(msg.roomid) ?? fallbackRoomId
+  if (roomId === null) return null
+  const { data } = msg
+  const uname = readPath(data, 'user_info', 'uname')
+  const startSeconds = positive(data.start_time) ?? positive(data.ts)
+  return {
+    id: superChatId(roomId, data.id),
+    type: 'superchat',
+    roomId,
+    scId: data.id,
+    uid: positive(data.uid) ?? 0,
+    uname: typeof uname === 'string' ? uname : '',
+    message: typeof data.message === 'string' ? data.message : '',
+    price: positive(data.price) ?? 0,
+    // `send_time` is in ms; `start_time` and `ts` are seconds.
+    timestamp: positive(msg.send_time) ?? (startSeconds === null ? now : startSeconds * 1000),
+    read: false,
+    sentAt: null,
+    deleted: false,
+  }
+}
+
+function newestFirst(a: StoredSuperChat, b: StoredSuperChat): number {
+  return b.timestamp - a.timestamp || b.scId - a.scId
+}
+
+function inScope(sc: StoredSuperChat, { roomId, before }: LiveEventScope): boolean {
+  return (roomId === undefined || sc.roomId === roomId) && (before === undefined || sc.timestamp < before)
+}
+
+let started = false
+let store: LiveEventStore | null = null
+let roomId: number | null = null
+let loaded = false
+let loadSeq = 0
+// Memory changes that land while a load is reading storage, replayed onto what it read.
+let pendingOps: (() => void)[] = []
+let channel: BroadcastChannel | null = null
+let peerReloadTimer: ReturnType<typeof setTimeout> | null = null
+const disposers: (() => void)[] = []
+
+function reportStorageError(err: unknown): void {
+  if (superChatStorageError.peek() === null) console.error('[LAPLACE Chatterbox] superchat storage failed:', err)
+  superChatStorageError.value = err instanceof Error ? err.message : String(err)
+}
+
+function applyToMemory(op: () => void): void {
+  if (loaded) op()
+  else pendingOps.push(op)
+}
+
+/** Add or refresh one record in the list; an existing row keeps this tab's marks. */
+function upsertMemory(event: StoredSuperChat): void {
+  const list = superChats.peek()
+  const index = list.findIndex(sc => sc.id === event.id)
+  if (index === -1) {
+    superChats.value = [event, ...list].sort(newestFirst)
+    return
+  }
+  const current = list[index]
+  const next = list.slice()
+  next[index] = { ...event, read: current.read, sentAt: current.sentAt, deleted: current.deleted || event.deleted }
+  superChats.value = next
+}
+
+function markMemory(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
+  const wanted = new Set(ids)
+  let changed = false
+  const next = superChats.peek().map(sc => {
+    if (!wanted.has(sc.id)) return sc
+    changed = true
+    return { ...sc, ...marks }
+  })
+  if (changed) superChats.value = next
+}
+
+async function load(room: number): Promise<void> {
+  const seq = ++loadSeq
+  roomId = room
+  loaded = false
+  let rows: StoredSuperChat[] = []
+  try {
+    if (store) rows = await store.listRoom(room)
+  } catch (err) {
+    reportStorageError(err)
+  }
+  if (seq !== loadSeq) return
+  const previous = superChats.peek()
+  rows.sort(newestFirst)
+  superChats.value = rows
+  loaded = true
+  superChatsLoaded.value = true
+  if (rows.length !== previous.length || rows.some((sc, i) => sc.id !== previous[i].id)) superChatListVersion.value++
+  for (const op of pendingOps.splice(0)) op()
+}
+
+function notifyPeers(room: number | null): void {
+  try {
+    channel?.postMessage({ roomId: room })
+  } catch {
+    // A closed channel only costs other tabs their refresh.
+  }
+}
+
+function onPeerMessage(event: MessageEvent): void {
+  const data: unknown = event.data
+  if (!isRecord(data) || roomId === null) return
+  if (data.roomId !== null && data.roomId !== roomId) return
+  const room = roomId
+  if (peerReloadTimer) clearTimeout(peerReloadTimer)
+  peerReloadTimer = setTimeout(() => {
+    peerReloadTimer = null
+    if (roomId === room) void load(room)
+  }, PEER_RELOAD_DELAY_MS)
+}
+
+// Runs inside B站's JSON.parse: read the payload now (B站 renders the same object), defer the rest.
+function captureSuperChat(msg: SuperChatMessage): void {
+  const event = superChatFromMessage(msg, cachedRoomId.peek())
+  if (!event) return
+  queueMicrotask(() => {
+    store?.putCaptured(event).catch(reportStorageError)
+    if (event.roomId === roomId) applyToMemory(() => upsertMemory(event))
+  })
+}
+
+function captureSuperChatDelete(msg: LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE']): void {
+  const room = positive(msg.roomid) ?? cachedRoomId.peek()
+  if (room === null) return
+  const ids = msg.data.ids.flatMap(scId => (typeof scId === 'number' ? [superChatId(room, scId)] : []))
+  if (ids.length === 0) return
+  queueMicrotask(() => {
+    store?.mark(ids, { deleted: true }).catch(reportStorageError)
+    if (room === roomId) applyToMemory(() => markMemory(ids, { deleted: true }))
+  })
+}
+
+/** Set this viewer's marks on 醒目留言 of the current room, here, in storage and in other tabs. */
+export function markSuperChats(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
+  if (ids.length === 0) return
+  markMemory(ids, marks)
+  if (!loaded) pendingOps.push(() => markMemory(ids, marks))
+  const room = roomId
+  store?.mark(ids, marks).then(() => notifyPeers(room), reportStorageError)
+}
+
+export function toggleSuperChatRead(id: string): void {
+  const sc = superChats.peek().find(item => item.id === id)
+  if (sc) markSuperChats([id], { read: !sc.read })
+}
+
+function setSending(id: string, sending: boolean): void {
+  const next = new Set(superChatsSending.peek())
+  if (sending) next.add(id)
+  else next.delete(id)
+  superChatsSending.value = next
+}
+
+/** Send a 醒目留言's text as 【】-wrapped danmaku (split when long) and mark it sent once a segment posts. */
+export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
+  if (superChatsSending.peek().has(sc.id)) return
+  const csrfToken = getCsrfToken()
+  if (!csrfToken) {
+    appendLog('❌ 未找到登录信息，请先登录 Bilibili')
+    return
+  }
+  setSending(sc.id, true)
+  try {
+    const room = await ensureRoomId()
+    const result = await relayText(sc.message, {
+      roomId: room,
+      csrfToken,
+      label: LOG_LABEL,
+      source: 'superchat',
+      wrapBrackets: true,
+    })
+    if (result.sent > 0) markSuperChats([sc.id], { sentAt: Date.now() })
+    else if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
+  } catch (err) {
+    appendLog(`🔴 ${LOG_LABEL}发送出错：${err instanceof Error ? err.message : String(err)}`)
+  } finally {
+    setSending(sc.id, false)
+  }
+}
+
+/** How many stored 醒目留言 `scope` covers. */
+export async function countSuperChats(scope: LiveEventScope): Promise<number> {
+  if (store) return store.count(scope)
+  return superChats.peek().filter(sc => inScope(sc, scope)).length
+}
+
+/** Delete stored 醒目留言 in `scope` from every tab; resolves with how many went. */
+export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
+  let removed: number
+  if (store) {
+    removed = await store.purge(scope)
+    if (roomId !== null) await load(roomId)
+    notifyPeers(scope.roomId ?? null)
+  } else {
+    const kept = superChats.peek().filter(sc => !inScope(sc, scope))
+    removed = superChats.peek().length - kept.length
+    superChats.value = kept
+  }
+  appendLog(`🧹 已删除 ${removed} 条醒目留言记录`)
+  return removed
+}
+
+/** Record this room's 醒目留言 as B站 parses them and keep {@link superChats} on the current room. */
+export function startSuperChats(): void {
+  if (started) return
+  started = true
+  store = getLiveEventStore()
+  if (!store) superChatStorageError.value = '当前环境不支持 IndexedDB'
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel(CHANNEL_NAME)
+    channel.onmessage = onPeerMessage
+  }
+  disposers.push(
+    onLiveMessage('SUPER_CHAT_MESSAGE', captureSuperChat),
+    onLiveMessage('SUPER_CHAT_MESSAGE_DELETE', captureSuperChatDelete),
+    effect(() => {
+      const room = cachedRoomId.value
+      if (room === null || room === roomId) return
+      superChats.value = []
+      superChatsLoaded.value = false
+      pendingOps = []
+      void load(room)
+    })
+  )
+  void ensureRoomId().catch(() => {})
+}
+
+export function stopSuperChats(): void {
+  if (!started) return
+  started = false
+  for (const dispose of disposers.splice(0)) dispose()
+  channel?.close()
+  channel = null
+  if (peerReloadTimer) clearTimeout(peerReloadTimer)
+  peerReloadTimer = null
+  loadSeq++
+  roomId = null
+  loaded = false
+  pendingOps = []
+  superChats.value = []
+  superChatsLoaded.value = false
+}

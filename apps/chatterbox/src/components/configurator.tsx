@@ -8,6 +8,7 @@ import { AiChatSection } from './ai-chat-section'
 import { AutoBlendControls } from './auto-blend-controls'
 import { AutoSendControls } from './auto-send-controls'
 import { CopyNinjaTab } from './copy-ninja-tab'
+import { GiftTab } from './gift-tab'
 import { LogPanel } from './log-panel'
 import { MemesList } from './memes-list'
 import { NormalSendTab } from './normal-send-tab'
@@ -78,6 +79,10 @@ export function Configurator() {
 
       <ScrollArea className={panelClass(tab === 'tongchuan')}>
         <SttTab />
+      </ScrollArea>
+
+      <ScrollArea className={panelClass(tab === 'gift')}>
+        <GiftTab />
       </ScrollArea>
 
       <ScrollArea className={panelClass(tab === 'ninja')}>

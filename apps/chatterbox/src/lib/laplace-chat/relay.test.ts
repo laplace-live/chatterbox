@@ -162,23 +162,26 @@ async function startRoom(bus: GmBus, enabled: Signal<boolean>, options: RoomOpti
       options.evasion ?? { success: false }
   )
   let pagehide = () => {}
+  const appendLog = () => {}
+  const relaySend = await loadWithMocks<typeof import('../relay-send')>(new URL('../relay-send.ts', import.meta.url), {
+    './ai-evasion': { tryAiEvasion },
+    './log': { appendLog },
+    './replacement': { applyReplacements: (text: string) => text },
+    './send-queue': { enqueueDanmaku: enqueue, SendPriority: { MANUAL: 2 } },
+    './store': { danmakuMaxUnits: signal(options.maxUnits ?? 80) },
+    './utils': utils,
+    './wrap': wrap,
+  })
   const relay = await loadWithMocks<typeof import('./room-relay')>(
     new URL('./room-relay.ts', import.meta.url),
     {
       $: bus.tab(),
-      '../ai-evasion': { tryAiEvasion },
       '../api': { ensureRoomId: async () => ROOM_ID, getCsrfToken: () => 'csrf' },
-      '../log': { appendLog: () => {} },
+      '../log': { appendLog },
       '../page-visibility': { isTabHidden: options.hidden ?? (() => false) },
-      '../replacement': { applyReplacements: (text: string) => text },
-      '../send-queue': { enqueueDanmaku: enqueue, SendPriority: { MANUAL: 2 } },
-      '../store': {
-        cachedRoomId: signal(ROOM_ID),
-        danmakuMaxUnits: signal(options.maxUnits ?? 80),
-        laplaceChatRelayEnabled: enabled,
-      },
+      '../relay-send': relaySend,
+      '../store': { cachedRoomId: signal(ROOM_ID), laplaceChatRelayEnabled: enabled },
       '../utils': utils,
-      '../wrap': wrap,
       './relay-state': relayState,
     },
     {

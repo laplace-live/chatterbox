@@ -2,10 +2,12 @@ import { cn } from 'cn'
 
 import { copyNinjaStatus } from '../lib/copy-ninja/settings'
 import { activeTab, aiChatEnabled, autoBlendEnabled, sendMsg, sttRunning } from '../lib/store'
+import { superChatUnreadCount } from '../lib/superchats'
 
 const TABS = [
   { id: 'fasong', label: '发送' },
   { id: 'tongchuan', label: '同传' },
+  { id: 'gift', label: '礼物' },
   { id: 'ninja', label: '忍者' },
   { id: 'settings', label: '设置' },
   { id: 'about', label: '关于' },
@@ -13,6 +15,7 @@ const TABS = [
 
 export function Tabs() {
   const current = activeTab.value
+  const unreadSuperChats = superChatUnreadCount.value
 
   return (
     <div class='border-b-solid mb-1.25 flex gap-1 border-b border-b-ga2 px-1'>
@@ -38,6 +41,14 @@ export function Tabs() {
             {tab.id === 'fasong' && aiChatEnabled.value ? ' 🟡' : ''}
             {tab.id === 'tongchuan' && sttRunning.value ? ' 🔵' : ''}
             {tab.id === 'ninja' && copyNinjaStatus.value === 'connected' ? ' 🥷' : ''}
+            {tab.id === 'gift' && unreadSuperChats > 0 && (
+              <span
+                class='ml-1 inline-block min-w-4 rounded-full bg-brand px-1 text-center text-[11px] leading-4 font-normal text-white tabular-nums'
+                title={`${unreadSuperChats} 条未读醒目留言`}
+              >
+                {unreadSuperChats > 99 ? '99+' : unreadSuperChats}
+              </span>
+            )}
           </button>
         )
       })}
