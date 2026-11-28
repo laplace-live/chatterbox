@@ -228,7 +228,9 @@ function captureSuperChat(msg: SuperChatMessage): void {
   const event = superChatFromMessage(msg, cachedRoomId.peek())
   if (!event) return
   queueMicrotask(() => {
-    store?.putCaptured(event).then(
+    // A copy storage lacks may carry marks made meanwhile; storing that copy keeps them once storage recovers.
+    const current = event.roomId === roomId ? superChats.peek().find(sc => sc.id === event.id) : undefined
+    store?.putCaptured(current ? mergeCaptured(current, event) : event).then(
       () => unsavedIds.delete(event.id),
       err => {
         unsavedIds.add(event.id)

@@ -437,6 +437,32 @@ describe('across tabs', () => {
     }
   })
 
+  test('a 醒目留言 that reaches storage on a later delivery keeps the marks it got meanwhile', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      let failing = true
+      const store: LiveEventStore = {
+        ...inner,
+        putCaptured: async event => {
+          if (failing) throw new Error('quota exceeded')
+          return inner.putCaptured(event)
+        },
+      }
+      const tab = await openTab({ store })
+      tab.deliver(scMessage(1))
+      await waitFor(() => tab.ids().length === 1 && tab.superchats.superChatStorageError.value)
+      // Storage has no row to mark yet, so only the in-memory copy carries it.
+      tab.superchats.markSuperChats(['superchat:1001:1'], { read: true, sentAt: 5 })
+      failing = false
+      tab.deliver(scMessage(1))
+      await waitFor(async () => (await inner.listRoom(ROOM))[0]?.sentAt === 5)
+      expect((await inner.listRoom(ROOM))[0].read).toBe(true)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   test('a purge in another tab drops a 醒目留言 this tab failed to save', async () => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => {})
     try {
