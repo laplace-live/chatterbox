@@ -57,6 +57,7 @@ import {
   removeLlmProvider,
   settingsAutoSeekOpen,
   settingsBlacklistOpen,
+  settingsDebugOpen,
   settingsFeaturesOpen,
   settingsImportExportOpen,
   settingsLlmOpen,
@@ -74,6 +75,7 @@ import {
 } from '../lib/user-notes'
 import { formatCodePoints, parseCustomChar } from '../lib/utils'
 import { DecisionModelSettings } from './decision-model-settings'
+import { LiveMessageDebug } from './live-message-debug'
 import { PromptManager } from './prompt-manager'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
@@ -1806,6 +1808,20 @@ export function SettingsTab() {
               }}
             />
           </div>
+        </AccordionContent>
+      </AccordionItem>
+
+      <AccordionItem
+        open={settingsDebugOpen.value}
+        onOpenChange={v => {
+          settingsDebugOpen.value = v
+        }}
+        className={ACCORDION_ITEM_CLASS}
+      >
+        <AccordionTrigger>调试</AccordionTrigger>
+        {/* <details> keeps closed content mounted; render only while open so the readout stops polling. */}
+        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+          {settingsDebugOpen.value && <LiveMessageDebug />}
         </AccordionContent>
       </AccordionItem>
     </Accordion>

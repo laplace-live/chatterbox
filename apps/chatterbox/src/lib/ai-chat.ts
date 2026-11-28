@@ -1066,10 +1066,10 @@ export function startAiChatEngine(): void {
     onMessage: (ev: DanmakuEvent) => {
       const text = ev.text.trim()
       if (!text) return
-      // Drop our own echoes, Copy Ninja group copies, and 大表情 emotes (display names, not textual context).
+      // Drop our own echoes, Copy Ninja group copies, and emotes (display names, not textual context).
       if (isLikelySelfEcho(text)) return
       if (ev.uid && isCopyNinjaMember(ev.uid)) return
-      if (ev.hasLargeEmote) return
+      if (ev.isEmote) return
       const entry: ViewerChatEntry = {
         uname: ev.uname,
         uid: ev.uid,

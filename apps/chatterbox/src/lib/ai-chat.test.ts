@@ -15,8 +15,7 @@ import { clampVisionFrames, resolveVisionEdge } from './vision/config'
 import { LUMA_HEIGHT, LUMA_WIDTH, lumaDiff, SAME_SCENE_DIFF, SCENE_CUT_DIFF } from './vision/luma'
 import { selectFrames } from './vision/select-frames'
 
-type HarnessEvent = Omit<DanmakuEvent, 'node'>
-type HarnessSubscription = { onMessage?: (event: HarnessEvent) => void }
+type HarnessSubscription = { onMessage?: (event: DanmakuEvent) => void }
 
 // Real media-rejection and modality helpers; llm.ts needs the fake GM only to load.
 const llm = await loadWithFakeGm<typeof import('./llm')>(new URL('./llm.ts', import.meta.url))
@@ -241,7 +240,16 @@ async function createHarness() {
   }
 
   function message(text = '好耶') {
-    subscriber?.onMessage?.({ text, uid: 'viewer', uname: '观众', isReply: false, hasLargeEmote: false })
+    subscriber?.onMessage?.({
+      text,
+      uid: 'viewer',
+      uname: '观众',
+      isReply: false,
+      replyUname: null,
+      isEmote: false,
+      emoticonUnique: null,
+      ct: null,
+    })
   }
 
   function restart() {

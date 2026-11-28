@@ -122,6 +122,7 @@ export const settingsFeaturesOpen = gmSignal('settingsFeaturesOpen', false)
 export const settingsUserNotesOpen = gmSignal('settingsUserNotesOpen', false)
 export const settingsLogOpen = gmSignal('settingsLogOpen', false)
 export const settingsImportExportOpen = gmSignal('settingsImportExportOpen', false)
+export const settingsDebugOpen = gmSignal('settingsDebugOpen', false)
 // Floating panel width in CSS px. Resize handle clamps writes to [DIALOG_MIN_WIDTH, viewport-aware max] so a corrupted GM value can't render an off-screen dialog.
 export const dialogWidth = gmSignal('dialogWidth', 300)
 

@@ -12,9 +12,7 @@ interface Decision {
   reason: string
 }
 
-// The engine never reads `node`, and Bun has no DOM to build one.
-type HarnessEvent = Omit<DanmakuEvent, 'node'>
-type HarnessSubscription = { onMessage?: (event: HarnessEvent) => void }
+type HarnessSubscription = { onMessage?: (event: DanmakuEvent) => void }
 
 const source = await Bun.file(new URL('./auto-blend.ts', import.meta.url)).text()
 const transpiler = new Bun.Transpiler({ loader: 'ts' })
@@ -97,6 +95,7 @@ async function createHarness() {
     './decision-settings': decisionSettings,
     './decision-tasks': { decideAutoBlendCandidate: decide },
     './emoticon': {
+      emoticonSendBlock: (text: string) => (!emotes.has(text) ? 'unavailable' : locked.has(text) ? 'locked' : null),
       findEmoticon: (text: string) => (emotes.has(text) ? { emoji: emotes.get(text) } : null),
       isLockedEmoticon: (text: string) => locked.has(text),
       isUnavailableEmoticon: (text: string) => unavailable.has(text),
@@ -140,13 +139,16 @@ async function createHarness() {
   cleanups.push(() => engine.stopAutoBlend())
   engine.startAutoBlend()
 
-  function message(text: string, uid: string | null = 'viewer-1', extra: Partial<HarnessEvent> = {}) {
+  function message(text: string, uid: string | null = 'viewer-1', extra: Partial<DanmakuEvent> = {}) {
     subscriber?.onMessage?.({
       text,
       uid,
       uname: 'private-viewer-name',
       isReply: false,
-      hasLargeEmote: false,
+      replyUname: null,
+      isEmote: false,
+      emoticonUnique: null,
+      ct: null,
       ...extra,
     })
   }
@@ -321,7 +323,7 @@ describe('automatic blend decision gate', () => {
       h.message('自己的消息', i === 0 ? 'viewer-9' : 'self')
       h.message('用户黑名单', `blocked-${i % 2}`)
       h.message('回复消息', `viewer-${i}`, { isReply: true })
-      h.message('大表情', `viewer-${i}`, { hasLargeEmote: true })
+      h.message('大表情', `viewer-${i}`, { isEmote: true })
     }
     h.settings.autoBlendRandomDrop.value = true
     h.qualify('随机丢弃')
@@ -366,6 +368,41 @@ describe('automatic blend decision gate', () => {
     expect(h.decide.mock.calls[0]?.[1]).toEqual(['好耶', '好耶', '好耶'])
     expect(h.enqueue.mock.calls[0]?.[0]).toBe('room_42_7')
     expect(h.polish).not.toHaveBeenCalled()
+  })
+
+  test('a 大表情 trends and sends by its emoticon_unique', async () => {
+    const h = await createHarness()
+    h.emotes.set('room_42_8', '应援')
+    const emote = { isEmote: true, emoticonUnique: 'room_42_8' }
+    h.message('应援', 'viewer-1', emote)
+    h.message('应援', 'viewer-1', emote)
+    h.message('应援', 'viewer-2', emote)
+    await flush()
+    expect(h.decide.mock.calls[0]?.[0]).toBe('应援')
+    expect(h.enqueue.mock.calls[0]?.[0]).toBe('room_42_8')
+  })
+
+  test('an emote this account cannot use never trends', async () => {
+    const h = await createHarness()
+    const emote = { isEmote: true, emoticonUnique: 'upower_[才女]' }
+    h.message('才女', 'viewer-1', emote)
+    h.message('才女', 'viewer-1', emote)
+    h.message('才女', 'viewer-2', emote)
+    await flush()
+    expect(h.decide).not.toHaveBeenCalled()
+    expect(h.enqueue).not.toHaveBeenCalled()
+  })
+
+  test('an emote blacklisted by its display name stays blocked', async () => {
+    const h = await createHarness()
+    h.settings.autoBlendMessageBlacklist.value = { 应援: '' }
+    const emote = { isEmote: true, emoticonUnique: 'room_42_8' }
+    h.message('应援', 'viewer-1', emote)
+    h.message('应援', 'viewer-1', emote)
+    h.message('应援', 'viewer-2', emote)
+    await flush()
+    expect(h.decide).not.toHaveBeenCalled()
+    expect(h.enqueue).not.toHaveBeenCalled()
   })
 
   test('stopping aborts a pending decision and ignores late approval', async () => {
