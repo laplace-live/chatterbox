@@ -399,6 +399,56 @@ describe('across tabs', () => {
     }
   })
 
+  test('a purge in another tab drops a 醒目留言 this tab failed to save', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      const store: LiveEventStore = {
+        ...inner,
+        putCaptured: async event => {
+          if (event.scId === 1) throw new Error('quota exceeded')
+          return inner.putCaptured(event)
+        },
+      }
+      const a = await openTab({ store })
+      const b = await openTab({ store: inner })
+      a.deliver(scMessage(1))
+      await waitFor(() => a.ids().length === 1 && a.superchats.superChatStorageError.value)
+      await b.superchats.purgeSuperChats({ roomId: ROOM })
+      await waitFor(() => a.ids().length === 0)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
+  test('once storage has a 醒目留言 this tab failed to save, the stored copy wins', async () => {
+    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const inner = newStore()
+      let failing = true
+      const store: LiveEventStore = {
+        ...inner,
+        putCaptured: async event => {
+          if (failing) throw new Error('quota exceeded')
+          return inner.putCaptured(event)
+        },
+      }
+      const a = await openTab({ store })
+      const b = await openTab({ store: inner })
+      a.deliver(scMessage(1))
+      b.deliver(scMessage(1))
+      await waitFor(() => a.ids().length === 1 && b.ids().length === 1 && a.superchats.superChatStorageError.value)
+      failing = false
+      b.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      await waitFor(() => a.superchats.superChats.value[0]?.read)
+      // No longer pinned from memory: a later purge elsewhere removes it here as well.
+      await b.superchats.purgeSuperChats({ roomId: ROOM, before: Date.now() + 60_000 })
+      await waitFor(() => a.ids().length === 0)
+    } finally {
+      consoleError.mockRestore()
+    }
+  })
+
   test('a purge empties every tab it covers', async () => {
     const store = newStore()
     const a = await openTab({ store })
