@@ -1,6 +1,7 @@
 import type { VisionMode } from '../lib/store'
 
 import { aiChatModelRejectsImages } from '../lib/ai-chat'
+import { formatDateTime } from '../lib/display-time'
 import { modelRejectsImages } from '../lib/llm'
 import {
   llmProviders,
@@ -69,7 +70,7 @@ function VisionStatus() {
       </div>
       {latest && (
         <div class='mt-1 break-all text-ga6'>
-          最新记录（{new Date(latest.at).toLocaleTimeString('zh-CN', { hour12: false })}）：{latest.scene}
+          最新记录（{formatDateTime(latest.at, { timeStyle: 'medium' })}）：{latest.scene}
         </div>
       )}
     </div>

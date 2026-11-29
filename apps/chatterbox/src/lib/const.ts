@@ -87,6 +87,9 @@ export const DANMAKU_UNITS_PER_CHAR = 2
 /** Fallback `data.property.danmu.length` unit cap (`80` half-width units = 40 CJK chars / 80 ASCII chars). */
 export const DEFAULT_DANMAKU_MAX_UNITS = 80
 
+/** IANA zone for China Standard Time (GMT+8). */
+export const CST_TIMEZONE = 'Asia/Shanghai'
+
 /** API endpoint URLs used by the script. */
 export const BASE_URL = {
   /** Fetches room basic info. GET, param: id (room ID). */

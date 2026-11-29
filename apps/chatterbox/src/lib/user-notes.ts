@@ -6,6 +6,7 @@
  * leaking other config.
  */
 
+import { fileTimestamp } from './display-time'
 import { gmSignal } from './gm-signal'
 import { isRecord } from './utils'
 
@@ -68,22 +69,6 @@ export interface UserNotesFile {
   notes: Record<string, UserNote>
 }
 
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
-}
-
-// Mirrors settings-io.ts's filename timestamp (filesystem-safe, local clock).
-function buildTimestamp(d = new Date()): string {
-  return [
-    d.getFullYear(),
-    pad2(d.getMonth() + 1),
-    pad2(d.getDate()),
-    pad2(d.getHours()),
-    pad2(d.getMinutes()),
-    pad2(d.getSeconds()),
-  ].join('-')
-}
-
 /**
  * Trigger a browser download of the current notes as JSON; returns the count written.
  * Empty is fine (emits `notes: {}`), so a successful return means the file downloaded.
@@ -100,7 +85,7 @@ export function exportUserNotes(): number {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `${FILE_PREFIX}-${buildTimestamp()}.json`
+  a.download = `${FILE_PREFIX}-${fileTimestamp()}.json`
   document.body.appendChild(a)
   a.click()
   a.remove()

@@ -266,11 +266,11 @@ function ContributeLink({ uid }: { uid: number }) {
 
 function FertilityCard({ data }: { data: FertilityData }) {
   const display = getFertilityDisplay(data.status)
-  // `nextPeriod` is ISO YYYY-MM-DD; fall back to the raw string if it won't parse.
+  // ISO `YYYY-MM-DD` parses as UTC midnight; format in UTC so the day can't shift.
   let nextPeriodText = data.nextPeriod
   const parsed = new Date(data.nextPeriod)
   if (!Number.isNaN(parsed.getTime())) {
-    nextPeriodText = parsed.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })
+    nextPeriodText = parsed.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', timeZone: 'UTC' })
   }
 
   const projected = isFertilityProjected(data)

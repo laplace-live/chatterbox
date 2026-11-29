@@ -5,6 +5,7 @@ import { useEffect, useRef } from 'preact/hooks'
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
 import { MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
+import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
 import { appendLog, maxLogLines } from '../lib/log'
 import { isRegexEntry, validateRegexEntry } from '../lib/message-blacklist'
@@ -126,6 +127,39 @@ async function fetchRemoteKeywords(): Promise<RemoteKeywords> {
   const response = await fetch(BASE_URL.REMOTE_KEYWORDS)
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`)
   return await response.json()
+}
+
+interface SyncStatus {
+  text: string
+  color: string
+}
+
+/** 云端规则 status line; derived on render so 最后同步 follows the time zone setting. */
+function remoteRulesStatus(syncing: boolean, syncError: string | null): SyncStatus {
+  if (!remoteRulesEnabled.value) return { text: '已禁用', color: '#666' }
+  if (syncing) return { text: '正在同步…', color: '#666' }
+  if (syncError !== null) return { text: `同步失败: ${syncError}`, color: '#f44' }
+  const rk = remoteKeywords.value
+  const ls = remoteKeywordsLastSync.value
+  if (!rk || !ls) return { text: '未同步', color: '#666' }
+  const rid = cachedRoomId.value
+  const globalCount = Object.keys(rk.global?.keywords ?? {}).length
+  let roomCount = 0
+  if (rid !== null) {
+    const roomData = rk.rooms?.find(r => String(r.room) === String(rid))
+    roomCount = Object.keys(roomData?.keywords ?? {}).length
+  }
+  const timeStr = formatDateTime(ls, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+  return {
+    text: `最后同步: ${timeStr}，当前房间共 ${globalCount + roomCount} 条规则（全局 ${globalCount} + 当前房间 ${roomCount}）`,
+    color: '#36a185',
+  }
+}
+
+/** Whether the cached 云端规则 are missing or older than `SYNC_INTERVAL`. */
+function remoteRulesStale(): boolean {
+  const ls = remoteKeywordsLastSync.value
+  return !ls || Date.now() - ls > SYNC_INTERVAL
 }
 
 interface AutoSeekMetricsProps {
@@ -413,9 +447,8 @@ function InvisibleCharSettings() {
 }
 
 export function SettingsTab() {
-  const syncStatus = useSignal('未同步')
-  const syncStatusColor = useSignal('#666')
   const syncing = useSignal(false)
+  const syncError = useSignal<string | null>(null)
   const testingRemote = useSignal(false)
   const testingLocal = useSignal(false)
 
@@ -434,49 +467,16 @@ export function SettingsTab() {
   // String mirror so typing "1." isn't collapsed to `1` mid-keystroke, eating the dot.
   const autoSeekThresholdDraft = useSignal(autoSeekBufferThreshold.value.toString())
 
-  const updateRemoteStatus = () => {
-    if (!remoteRulesEnabled.value) {
-      syncStatus.value = '已禁用'
-      syncStatusColor.value = '#666'
-      return
-    }
-    const rk = remoteKeywords.value
-    const ls = remoteKeywordsLastSync.value
-    if (!rk || !ls) {
-      syncStatus.value = '未同步'
-      syncStatusColor.value = '#666'
-      return
-    }
-    const rid = cachedRoomId.value
-    const globalCount = Object.keys(rk.global?.keywords ?? {}).length
-    let roomCount = 0
-    if (rid !== null) {
-      const roomData = rk.rooms?.find(r => String(r.room) === String(rid))
-      roomCount = Object.keys(roomData?.keywords ?? {}).length
-    }
-    const timeStr = new Date(ls).toLocaleString('zh-CN', {
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-    syncStatus.value = `最后同步: ${timeStr}，当前房间共 ${globalCount + roomCount} 条规则（全局 ${globalCount} + 当前房间 ${roomCount}）`
-    syncStatusColor.value = '#36a185'
-  }
-
   const syncRemote = async () => {
     syncing.value = true
-    syncStatus.value = '正在同步…'
-    syncStatusColor.value = '#666'
+    syncError.value = null
     try {
       const data = await fetchRemoteKeywords()
       remoteKeywords.value = data
       remoteKeywordsLastSync.value = Date.now()
-      updateRemoteStatus()
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      syncStatus.value = `同步失败: ${msg}`
-      syncStatusColor.value = '#f44'
+      syncError.value = msg
       appendLog(`❌ 云端替换规则同步失败: ${msg}`)
     } finally {
       syncing.value = false
@@ -743,16 +743,7 @@ export function SettingsTab() {
     if (didInit.current) return
     didInit.current = true
     // Skip fetches while the cloud layer is off; the interval re-checks each tick.
-    if (remoteRulesEnabled.value) {
-      const ls = remoteKeywordsLastSync.value
-      if (!ls || Date.now() - ls > SYNC_INTERVAL) {
-        void syncRemote()
-      } else {
-        updateRemoteStatus()
-      }
-    } else {
-      updateRemoteStatus()
-    }
+    if (remoteRulesEnabled.value && remoteRulesStale()) void syncRemote()
     const timer = setInterval(() => {
       if (remoteRulesEnabled.value) void syncRemote()
     }, SYNC_INTERVAL)
@@ -893,7 +884,7 @@ export function SettingsTab() {
       const text = await file.text()
       const parsed = parseSettingsFile(text)
       const count = Object.keys(parsed.data).length
-      const exportedAt = parsed.exportedAt ? new Date(parsed.exportedAt).toLocaleString('zh-CN') : '未知时间'
+      const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
       // Confirm after parsing: show real counts and let an unparsable file fail fast.
       const ok = confirm(
         `即将导入 ${count} 项设置（导出于 ${exportedAt}）。\n\n此操作将覆盖当前所有设置且无法撤销，导入完成后页面会自动刷新，是否继续？`
@@ -933,7 +924,7 @@ export function SettingsTab() {
       const text = await file.text()
       const parsed = parseUserNotesFile(text)
       const count = Object.keys(parsed.notes).length
-      const exportedAt = parsed.exportedAt ? new Date(parsed.exportedAt).toLocaleString('zh-CN') : '未知时间'
+      const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
       const existing = Object.keys(userNotes.value).length
       // `confirm` has only two buttons, so stage it: first confirm import, then pick mode.
       const ok = confirm(
@@ -960,6 +951,8 @@ export function SettingsTab() {
       appendLog(`❌ 导入备注失败：${msg}`)
     }
   }
+
+  const remoteStatus = remoteRulesStatus(syncing.value, syncError.value)
 
   return (
     <Accordion>
@@ -1035,6 +1028,14 @@ export function SettingsTab() {
                 floatingInputEnabled.value = e.currentTarget.checked
               }}
               label='开启悬浮弹幕输入框'
+            />
+            <Checkbox
+              id='forceCstTime'
+              checked={forceCstTime.value}
+              onInput={e => {
+                forceCstTime.value = e.currentTarget.checked
+              }}
+              label='强制使用中国标准时间（GMT+8）'
             />
           </div>
 
@@ -1119,15 +1120,9 @@ export function SettingsTab() {
               onInput={e => {
                 const enabled = e.currentTarget.checked
                 remoteRulesEnabled.value = enabled
+                syncError.value = null
                 // On re-enable, pull fresh rules if the cache is stale.
-                if (enabled) {
-                  const ls = remoteKeywordsLastSync.value
-                  if (!ls || Date.now() - ls > SYNC_INTERVAL) {
-                    void syncRemote()
-                    return
-                  }
-                }
-                updateRemoteStatus()
+                if (enabled && remoteRulesStale()) void syncRemote()
               }}
               label='启用云端规则替换'
             />
@@ -1143,7 +1138,7 @@ export function SettingsTab() {
               <Button variant='outline' size='sm' disabled={testingRemote.value} onClick={() => void testRemote()}>
                 {testingRemote.value ? '测试中…' : '测试云端词库'}
               </Button>
-              <span style={{ color: syncStatusColor.value }}>{syncStatus.value}</span>
+              <span style={{ color: remoteStatus.color }}>{remoteStatus.text}</span>
             </div>
           </div>
 
