@@ -1,5 +1,12 @@
 # laplace-chatterbox
 
+## 5.2.0
+
+### Minor Changes
+
+- bf6c32e: Read danmaku from B站's own WebSocket messages instead of the chat list, falling back to the chat list only when those messages stop arriving. Emotes, 大表情 included, now get 偷 and +1 on chat rows and in the player's right-click menu, but only when this account can send them; an emote the account can't use is blocked instead of being posted as plain text, and 充电 `upower_[…]` emotes are recognized too. 自动融入 can now follow emotes. A new 调试 section in 设置 shows whether the WebSocket parsing works.
+- 4a154cf: Add a 礼物 tab that lists the 醒目留言 (Super Chats) of the room you are watching. They are kept in this browser, so the list survives page reloads, and each room only shows its own. Each entry is tinted by price. Double-click an entry to mark it read or unread, tick 隐藏已读 to hide read ones, or use 全部已读. 发送 posts the message as 【】-wrapped danmaku, split when it is long, and marks the entry 已发送; sending it again asks first. Entries B站 removes are marked 已被删除. 清理 deletes stored entries for this room or every room, either all of them or only those older than 3, 7 or 30 days. Only 醒目留言 that arrive while the page is open are recorded.
+
 ## 5.1.1
 
 ### Patch Changes
