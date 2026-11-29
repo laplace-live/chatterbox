@@ -469,11 +469,12 @@ export function SettingsTab() {
 
   const syncRemote = async () => {
     syncing.value = true
-    syncError.value = null
     try {
       const data = await fetchRemoteKeywords()
       remoteKeywords.value = data
       remoteKeywordsLastSync.value = Date.now()
+      // Cleared on success, not at start, so the last of two overlapping syncs decides the status.
+      syncError.value = null
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       syncError.value = msg
