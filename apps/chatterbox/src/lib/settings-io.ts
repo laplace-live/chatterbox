@@ -1,4 +1,5 @@
 import { GM_deleteValue, GM_getValue, GM_listValues, GM_setValue } from '$'
+import { fileTimestamp } from './display-time'
 import { RELAY_KEY_PREFIX } from './laplace-chat/relay-state'
 import { isRecord } from './utils'
 import { VERSION } from './version'
@@ -13,22 +14,6 @@ export interface SettingsFile {
   scriptVersion: string
   exportedAt: string
   data: Record<string, unknown>
-}
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0')
-}
-
-// Local-clock timestamp, no `:` (rejected in filenames on Windows / macOS Finder).
-function buildTimestamp(d = new Date()): string {
-  return [
-    d.getFullYear(),
-    pad2(d.getMonth() + 1),
-    pad2(d.getDate()),
-    pad2(d.getHours()),
-    pad2(d.getMinutes()),
-    pad2(d.getSeconds()),
-  ].join('-')
 }
 
 /** Settings keys, minus the transient LAPLACE Chat relay state that must never land in (or be cleared by) a backup. */
@@ -54,7 +39,7 @@ export function exportSettings(): number {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = `${FILE_PREFIX}-${buildTimestamp()}.json`
+  a.download = `${FILE_PREFIX}-${fileTimestamp()}.json`
   document.body.appendChild(a)
   a.click()
   a.remove()

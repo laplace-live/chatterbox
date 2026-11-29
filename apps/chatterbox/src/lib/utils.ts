@@ -1,4 +1,4 @@
-import { DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from './const'
+import { CST_TIMEZONE, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from './const'
 
 /** 1σ of send-interval jitter as a fraction of the base interval; samples clamped to ±2σ. */
 const SEND_JITTER_SIGMA = 0.2
@@ -271,7 +271,7 @@ export function extractOpusPubDate(initialState: unknown): string | undefined {
   const seconds = Number(readPath(findOpusModuleAuthor(initialState), 'pub_ts'))
   if (!Number.isFinite(seconds) || seconds <= 0) return undefined
   return new Date(seconds * 1000).toLocaleDateString('en-CA', {
-    timeZone: 'Asia/Shanghai',
+    timeZone: CST_TIMEZONE,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',

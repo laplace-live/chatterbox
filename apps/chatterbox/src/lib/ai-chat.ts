@@ -11,6 +11,7 @@ import type { LlmProviderProfile } from './store'
 import type { LabeledFrame, SceneCutEvent, VisionFrame } from './vision/types'
 
 import { ensureRoomId, getCsrfToken } from './api'
+import { CST_TIMEZONE } from './const'
 import { isCopyNinjaMember } from './copy-ninja/settings'
 import { type DanmakuEvent, subscribeDanmaku } from './danmaku-stream'
 import {
@@ -620,7 +621,7 @@ async function callAiChatLlm(
       : '当前未启用主播语音识别，没有主播语音文字。上下文中包含最近的发送记录与最新观众弹幕，请仅基于观众弹幕综合判断后再决定是否发送。\n\n'
   const systemHead =
     `${systemPrompt}\n\n` +
-    `当前时间：${new Date().toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}\n\n` +
+    `当前时间：${new Date().toLocaleString('zh-CN', { timeZone: CST_TIMEZONE })}\n\n` +
     SELF_RULES +
     sourceFraming
   const sourceLabel = transcript ? '主播刚刚说（语音识别，仅供参考）' : '主播刚刚说'

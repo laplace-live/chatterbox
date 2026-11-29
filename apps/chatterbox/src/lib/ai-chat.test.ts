@@ -9,6 +9,7 @@ import type { LumaSample, RecentClip, SceneCutEvent, SceneNote, VisionAvailabili
 
 import { loadWithFakeGm } from '../testing/fake-gm'
 import { loadWithMocks } from '../testing/load-with-mocks'
+import * as constants from './const'
 import { isRecord, parseEmbeddedJson } from './utils'
 import { describeAvailability } from './vision/availability'
 import { clampVisionFrames, resolveVisionEdge } from './vision/config'
@@ -168,6 +169,7 @@ async function createHarness() {
   const dependencies = {
     '@preact/signals': signals,
     './api': { ensureRoomId: async () => 42, getCsrfToken: () => 'csrf' },
+    './const': constants,
     './copy-ninja/settings': { isCopyNinjaMember: () => false },
     './danmaku-stream': {
       subscribeDanmaku: (subscription: HarnessSubscription) => {

@@ -4,6 +4,7 @@ import { useEffect, useRef } from 'preact/hooks'
 
 import type { LiveEventScope, StoredSuperChat } from '../lib/live-event-db'
 
+import { formatCompactTime, formatDateTime } from '../lib/display-time'
 import { appendLog } from '../lib/log'
 import { activeTab, cachedRoomId, dialogOpen, optimizeLayout, superChatHideRead } from '../lib/store'
 import {
@@ -44,18 +45,6 @@ function tierTint(price: number): string {
   return TIER_TINTS.find(([floor]) => price >= floor)?.[1] ?? 'bg-blue-500'
 }
 
-const pad = (n: number) => String(n).padStart(2, '0')
-
-/** `HH:mm` today, `MM-DD HH:mm` this year, else with the year. */
-function formatTime(ts: number): string {
-  const d = new Date(ts)
-  const now = new Date()
-  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  if (d.toDateString() === now.toDateString()) return time
-  const date = `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-  return d.getFullYear() === now.getFullYear() ? `${date} ${time}` : `${d.getFullYear()}-${date} ${time}`
-}
-
 function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }) {
   const send = async () => {
     if (sc.sentAt !== null) {
@@ -76,12 +65,12 @@ function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }
         <span class='min-w-0 flex-1 truncate'>{sc.uname || '匿名'}</span>
         {sc.deleted && <span class='shrink-0 text-[11px] text-danger'>已被删除</span>}
         {sc.sentAt !== null && (
-          <span class='shrink-0 text-[11px] text-brand' title={`发送于 ${new Date(sc.sentAt).toLocaleString('zh-CN')}`}>
+          <span class='shrink-0 text-[11px] text-brand' title={`发送于 ${formatDateTime(sc.sentAt)}`}>
             ✓ 已发送
           </span>
         )}
-        <time class='shrink-0 text-[11px] text-ga5 tabular-nums' title={new Date(sc.timestamp).toLocaleString('zh-CN')}>
-          {formatTime(sc.timestamp)}
+        <time class='shrink-0 text-[11px] text-ga5 tabular-nums' title={formatDateTime(sc.timestamp)}>
+          {formatCompactTime(sc.timestamp)}
         </time>
         <Button
           size='sm'

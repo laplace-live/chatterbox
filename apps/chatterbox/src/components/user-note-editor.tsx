@@ -1,6 +1,7 @@
 import { useSignal } from '@preact/signals'
 import { useEffect, useRef } from 'preact/hooks'
 
+import { formatDateTime } from '../lib/display-time'
 import { appendLog } from '../lib/log'
 import { deleteUserNote, getUserNote, setUserNote } from '../lib/user-notes'
 import { Button } from './ui/button'
@@ -102,7 +103,7 @@ export function UserNoteEditor({ uid }: { uid: number }) {
         <div class='flex items-center gap-2'>
           <span class='text-ga6'>
             {stored
-              ? `上次编辑：${new Date(stored.updatedAt).toLocaleString('zh-CN', {
+              ? `上次编辑：${formatDateTime(stored.updatedAt, {
                   year: 'numeric',
                   month: '2-digit',
                   day: '2-digit',
