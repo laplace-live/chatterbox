@@ -2,7 +2,7 @@
   "name": "@laplace.live/chatterbox-sdk",
   "version": "0.1.0",
   "description": "TypeScript SDK and page protocol for sending danmaku through LAPLACE Chatterbox from a web page",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "author": "LAPLACE Live! <s@laplace.live>",
   "repository": {
