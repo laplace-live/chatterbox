@@ -7,14 +7,29 @@ export interface LiveMessageMap {
   DANMU_MSG: BilibiliInternal.WebSocket.Prod.DANMU_MSG
   SUPER_CHAT_MESSAGE: BilibiliInternal.WebSocket.Prod.SUPER_CHAT_MESSAGE
   SUPER_CHAT_MESSAGE_DELETE: BilibiliInternal.WebSocket.Prod.SUPER_CHAT_MESSAGE_DELETE
+  SEND_GIFT: BilibiliInternal.WebSocket.Prod.SEND_GIFT
+  SEND_GIFT_V2: BilibiliInternal.WebSocket.Prod.SEND_GIFT_V2
+  USER_TOAST_MSG_V2: BilibiliInternal.WebSocket.Prod.USER_TOAST_MSG_V2
+  POPULARITY_RED_POCKET_V2_START: BilibiliInternal.WebSocket.Prod.POPULARITY_RED_POCKET_V2_START
+  POPULARITY_RED_POCKET_V2_WINNER_LIST: BilibiliInternal.WebSocket.Prod.POPULARITY_RED_POCKET_V2_WINNER_LIST
+  ANCHOR_LOT_START: BilibiliInternal.WebSocket.Prod.ANCHOR_LOT_START
+  ANCHOR_LOT_AWARD: BilibiliInternal.WebSocket.Prod.ANCHOR_LOT_AWARD
 }
 
 type LiveCommand = { cmd: string }
+type Guard<K extends keyof LiveMessageMap> = (value: LiveCommand) => value is LiveMessageMap[K]
 
 const listeners: { [K in keyof LiveMessageMap]: Set<(msg: LiveMessageMap[K]) => void> } = {
   DANMU_MSG: new Set(),
   SUPER_CHAT_MESSAGE: new Set(),
   SUPER_CHAT_MESSAGE_DELETE: new Set(),
+  SEND_GIFT: new Set(),
+  SEND_GIFT_V2: new Set(),
+  USER_TOAST_MSG_V2: new Set(),
+  POPULARITY_RED_POCKET_V2_START: new Set(),
+  POPULARITY_RED_POCKET_V2_WINNER_LIST: new Set(),
+  ANCHOR_LOT_START: new Set(),
+  ANCHOR_LOT_AWARD: new Set(),
 }
 
 const stats = { installed: false, commands: 0, lastAt: 0, byCmd: new Map<string, number>() }
@@ -43,17 +58,32 @@ function isLiveCommand(value: unknown): value is LiveCommand {
   return isRecord(value) && typeof value.cmd === 'string'
 }
 
-// Only what routing needs is checked; consumers read deeper fields defensively.
-function isDanmuMsg(value: LiveCommand): value is LiveMessageMap['DANMU_MSG'] {
-  return 'info' in value && Array.isArray(value.info)
+function withData<K extends keyof LiveMessageMap>(): Guard<K> {
+  return (value): value is LiveMessageMap[K] => 'data' in value && isRecord(value.data)
 }
 
-function isSuperChat(value: LiveCommand): value is LiveMessageMap['SUPER_CHAT_MESSAGE'] {
-  return 'data' in value && isRecord(value.data) && typeof value.data.id === 'number'
+// Only what routing needs is checked; `notify` contains a consumer that throws on a missing deeper field.
+const guards: { [K in keyof LiveMessageMap]: Guard<K> } = {
+  DANMU_MSG: (value): value is LiveMessageMap['DANMU_MSG'] => 'info' in value && Array.isArray(value.info),
+  SUPER_CHAT_MESSAGE: (value): value is LiveMessageMap['SUPER_CHAT_MESSAGE'] =>
+    'data' in value && isRecord(value.data) && typeof value.data.id === 'number',
+  SUPER_CHAT_MESSAGE_DELETE: (value): value is LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE'] =>
+    'data' in value && isRecord(value.data) && Array.isArray(value.data.ids),
+  SEND_GIFT: withData(),
+  SEND_GIFT_V2: withData(),
+  USER_TOAST_MSG_V2: withData(),
+  POPULARITY_RED_POCKET_V2_START: withData(),
+  POPULARITY_RED_POCKET_V2_WINNER_LIST: withData(),
+  ANCHOR_LOT_START: withData(),
+  ANCHOR_LOT_AWARD: withData(),
 }
 
-function isSuperChatDelete(value: LiveCommand): value is LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE'] {
-  return 'data' in value && isRecord(value.data) && Array.isArray(value.data.ids)
+function isConsumed(cmd: string): cmd is keyof LiveMessageMap {
+  return Object.hasOwn(guards, cmd)
+}
+
+function dispatch<K extends keyof LiveMessageMap>(cmd: K, value: LiveCommand): void {
+  if (guards[cmd](value)) notify(cmd, value)
 }
 
 function notify<K extends keyof LiveMessageMap>(cmd: K, msg: LiveMessageMap[K]): void {
@@ -73,13 +103,7 @@ function route(value: unknown): void {
   stats.commands++
   stats.lastAt = Date.now()
   stats.byCmd.set(cmd, (stats.byCmd.get(cmd) ?? 0) + 1)
-  if (cmd === 'DANMU_MSG') {
-    if (isDanmuMsg(value)) notify('DANMU_MSG', value)
-  } else if (cmd === 'SUPER_CHAT_MESSAGE') {
-    if (isSuperChat(value)) notify('SUPER_CHAT_MESSAGE', value)
-  } else if (cmd === 'SUPER_CHAT_MESSAGE_DELETE') {
-    if (isSuperChatDelete(value)) notify('SUPER_CHAT_MESSAGE_DELETE', value)
-  }
+  if (isConsumed(cmd)) dispatch(cmd, value)
 }
 
 /**

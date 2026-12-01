@@ -111,8 +111,10 @@ export const normalSendPanelOpen = gmSignal('normalSendPanelOpen', true)
 export const memesPanelOpen = gmSignal('memesPanelOpen', true)
 // Master switch for the 烂梗库's networking: when off, no requests at all (no list fetch, no 30s polling, no copy-count reports).
 export const memesEnabled = gmSignal('memesEnabled', false)
-/** 礼物 tab: leave read 醒目留言 out of the list. */
-export const superChatHideRead = gmSignal('superChatHideRead', false)
+/** 礼物 tab: leave read events out of the list. The key predates gifts in the tab. */
+export const giftTabHideRead = gmSignal('superChatHideRead', false)
+/** 礼物 tab: event kinds the viewer filtered out; hidden rather than shown, so a kind added later starts visible. */
+export const giftTabHiddenKinds = gmSignal<string[]>('giftTabHiddenKinds', [])
 export const dialogOpen = gmSignal('dialogOpen', false)
 
 // Per-section open state for the Settings tab accordions; default closed.

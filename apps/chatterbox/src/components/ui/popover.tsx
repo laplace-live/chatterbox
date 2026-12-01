@@ -22,6 +22,7 @@ interface PopoverContextValue {
   // Bounds for outside-click detection: a click anywhere inside (trigger OR
   // content) counts as "inside" and stays open.
   wrapperRef: { current: HTMLDivElement | null }
+  anchor: HTMLElement | null
 }
 
 const PopoverContext = createContext<PopoverContextValue | null>(null)
@@ -35,14 +36,19 @@ function usePopover(): PopoverContextValue {
 export interface PopoverProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /**
+   * Place the content by this element instead of the trigger, for one inside an ancestor whose mask, opacity or
+   * filter would otherwise clip or move it. Clicks on it count as inside; the popover closes once it leaves the DOM.
+   */
+  anchor?: HTMLElement | null
   children: ComponentChildren
   className?: string
 }
 
-export function Popover({ open, onOpenChange, className, children }: PopoverProps) {
+export function Popover({ open, onOpenChange, anchor = null, className, children }: PopoverProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null)
   return (
-    <PopoverContext.Provider value={{ open, setOpen: onOpenChange, wrapperRef }}>
+    <PopoverContext.Provider value={{ open, setOpen: onOpenChange, wrapperRef, anchor }}>
       <div ref={wrapperRef} class={cn('relative inline-flex', className)}>
         {children}
       </div>
@@ -95,7 +101,7 @@ export function PopoverContent({
   matchTriggerWidth,
   className,
 }: PopoverContentProps) {
-  const { open, setOpen, wrapperRef } = usePopover()
+  const { open, setOpen, wrapperRef, anchor } = usePopover()
   const contentRef = useRef<HTMLDivElement>(null)
   // `null` until the first measure pass; content renders hidden meanwhile
   // (must be in the DOM to measure) so it never flashes at the wrong spot.
@@ -110,7 +116,8 @@ export function PopoverContent({
       // composedPath() pierces shadow DOM; e.target alone is retargeted to the
       // shadow host on a document listener and would misfire "outside".
       const wrapper = wrapperRef.current
-      if (wrapper && !e.composedPath().includes(wrapper)) {
+      const path = e.composedPath()
+      if (wrapper && !path.includes(wrapper) && !(anchor && path.includes(anchor))) {
         setOpen(false)
       }
     }
@@ -123,7 +130,7 @@ export function PopoverContent({
       document.removeEventListener('mousedown', onDoc)
       document.removeEventListener('keydown', onKey)
     }
-  }, [open])
+  }, [open, anchor])
 
   // Measure and place the fixed box, re-running on scroll (capture phase so the
   // dialog's inner panel scroll counts too), resize, and content resize, plus
@@ -138,8 +145,12 @@ export function PopoverContent({
       const wrapper = wrapperRef.current
       const content = contentRef.current
       if (!wrapper || !content) return
+      if (anchor && !anchor.isConnected) {
+        setOpen(false)
+        return
+      }
       // Wrapper is inline-block and content is out of flow, so its rect IS the trigger's rect.
-      const t = wrapper.getBoundingClientRect()
+      const t = (anchor ?? wrapper).getBoundingClientRect()
       // offsetWidth/scrollHeight report NATURAL size, so the maxHeight cap
       // below never feeds back into re-measuring.
       const contentWidth = matchTriggerWidth ? t.width : content.offsetWidth
@@ -167,6 +178,13 @@ export function PopoverContent({
       cancelAnimationFrame(raf)
       raf = requestAnimationFrame(reposition)
     }
+    // An anchor can move with no event to hear, e.g. as rows are added above it, so follow it every frame.
+    let followRaf = 0
+    const follow = () => {
+      reposition()
+      followRaf = requestAnimationFrame(follow)
+    }
+    if (anchor) followRaf = requestAnimationFrame(follow)
     window.addEventListener('resize', schedule)
     document.addEventListener('scroll', schedule, true)
     const observer = new ResizeObserver(schedule)
@@ -176,11 +194,12 @@ export function PopoverContent({
     if (wrapper?.parentElement) observer.observe(wrapper.parentElement)
     return () => {
       cancelAnimationFrame(raf)
+      cancelAnimationFrame(followRaf)
       window.removeEventListener('resize', schedule)
       document.removeEventListener('scroll', schedule, true)
       observer.disconnect()
     }
-  }, [open, side, align, matchTriggerWidth])
+  }, [open, anchor, side, align, matchTriggerWidth])
 
   if (!open) return null
 

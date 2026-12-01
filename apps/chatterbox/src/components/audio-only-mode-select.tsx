@@ -4,6 +4,7 @@ import { cn } from 'cn'
 import { useEffect, useRef } from 'preact/hooks'
 
 import { AUTO_ENGAGE_DELAY_MS } from '../lib/audio-only'
+import { moveListFocus } from '../lib/list-focus'
 import { type AudioOnlyMode, audioOnlyActive, audioOnlyMode } from '../lib/store'
 import { STATUS_BAR_BUTTON_CLASS } from './status-bar'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
@@ -53,23 +54,8 @@ export function AudioOnlyModeSelect() {
 
   // <Popover> closes on Escape too; handling it here also returns focus to the trigger.
   const onListKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      close()
-      return
-    }
-    const rows = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])
-    const at = e.target instanceof HTMLElement ? rows.indexOf(e.target) : -1
-    const last = rows.length - 1
-    const targets: Partial<Record<string, number>> = {
-      ArrowDown: at >= last ? 0 : at + 1,
-      ArrowUp: at <= 0 ? last : at - 1,
-      Home: 0,
-      End: last,
-    }
-    const next = targets[e.key]
-    if (next === undefined) return
-    e.preventDefault()
-    rows[next]?.focus()
+    if (e.key === 'Escape') close()
+    else moveListFocus(e, listRef.current, '[role="option"]')
   }
 
   return (

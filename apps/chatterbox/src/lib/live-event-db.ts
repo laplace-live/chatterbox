@@ -1,31 +1,44 @@
+import type {
+  Gift,
+  LotteryResult,
+  LotteryStart,
+  RedEnvelopeResult,
+  RedEnvelopeStart,
+  SuperChat,
+  Toast,
+} from '@laplace.live/chat-sdk'
+
 import { isRecord } from './utils'
 
-/** A 醒目留言 as the 礼物 tab keeps it; only what the list shows and acts on. */
-export interface StoredSuperChat {
-  /** `superchat:<roomId>:<scId>`. */
-  id: string
-  type: 'superchat'
-  roomId: number
-  scId: number
-  uid: number
-  uname: string
-  message: string
-  /** CNY. */
-  price: number
-  /** Epoch ms B站 sent it. */
-  timestamp: number
+/** The LAPLACE Chat events the 礼物 tab records. */
+export type LiveEvent = SuperChat | Gift | Toast | RedEnvelopeStart | RedEnvelopeResult | LotteryStart | LotteryResult
+
+/** Marks that outlive B站 delivering an event again: the viewer's read and sent state, and B站's deletion. */
+export interface LiveEventMarks {
   read: boolean
   /** Epoch ms of the last relay that posted at least one segment. */
   sentAt: number | null
-  /** B站 took it down (`SUPER_CHAT_MESSAGE_DELETE`). */
   deleted: boolean
 }
 
-/** Every stored event kind; gifts and 大航海 toasts join this union later. */
-export type StoredLiveEvent = StoredSuperChat
+/** An event exactly as LAPLACE Chat records it, so it can be backfilled there, plus our marks. */
+export type StoredLiveEvent = LiveEvent & LiveEventMarks
 
-/** Marks that outlive B站 delivering an event again: the viewer's read and sent state, and B站's deletion. */
-export type LiveEventMarks = Pick<StoredLiveEvent, 'read' | 'sentAt' | 'deleted'>
+export type StoredSuperChat = SuperChat & LiveEventMarks
+
+/** What the 礼物 tab files an event under; a draw's start and result share one. */
+export type LiveEventKind = 'superchat' | 'gift' | 'toast' | 'red-envelope' | 'lottery'
+
+/** Every recorded event type with its kind; storage rejects any type missing here. */
+export const LIVE_EVENT_KIND: Readonly<Record<LiveEvent['type'], LiveEventKind>> = {
+  superchat: 'superchat',
+  gift: 'gift',
+  toast: 'toast',
+  'red-envelope-start': 'red-envelope',
+  'red-envelope-result': 'red-envelope',
+  'lottery-start': 'lottery',
+  'lottery-result': 'lottery',
+}
 
 /** Events a purge or count covers. */
 export interface LiveEventScope {
@@ -40,6 +53,8 @@ export interface LiveEventStore {
   putCaptured: (event: StoredLiveEvent) => Promise<void>
   /** Apply `marks` to the events still stored, so a purged one stays gone. */
   mark: (ids: readonly string[], marks: Partial<LiveEventMarks>) => Promise<void>
+  /** Ids of a room's stored 醒目留言 with these `scIds`. */
+  findSuperChatIds: (roomId: number, scIds: readonly number[]) => Promise<string[]>
   /** A room's events, oldest first. */
   listRoom: (roomId: number) => Promise<StoredLiveEvent[]>
   /** How many events `scope` covers. */
@@ -49,26 +64,28 @@ export interface LiveEventStore {
 }
 
 const DB_NAME = 'laplace-chatterbox'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const EVENTS = 'events'
-const BY_ROOM_TIME = 'roomId_timestamp'
-const BY_TIME = 'timestamp'
+const BY_ROOM_TIME = 'origin_timestampNormalized'
+const BY_TIME = 'timestampNormalized'
+const BY_ROOM_SC = 'origin_scId'
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+/** Checks the fields every kind shares; the rest is what LAPLACE Chat's parsers wrote. */
 export function isStoredLiveEvent(value: unknown): value is StoredLiveEvent {
-  if (!isRecord(value) || value.type !== 'superchat') return false
   return (
+    isRecord(value) &&
+    typeof value.type === 'string' &&
+    Object.hasOwn(LIVE_EVENT_KIND, value.type) &&
     typeof value.id === 'string' &&
-    isFiniteNumber(value.roomId) &&
-    isFiniteNumber(value.scId) &&
+    isFiniteNumber(value.origin) &&
     isFiniteNumber(value.uid) &&
-    typeof value.uname === 'string' &&
+    typeof value.username === 'string' &&
     typeof value.message === 'string' &&
-    isFiniteNumber(value.price) &&
-    isFiniteNumber(value.timestamp) &&
+    isFiniteNumber(value.timestampNormalized) &&
     typeof value.read === 'boolean' &&
     (value.sentAt === null || isFiniteNumber(value.sentAt)) &&
     typeof value.deleted === 'boolean'
@@ -78,6 +95,69 @@ export function isStoredLiveEvent(value: unknown): value is StoredLiveEvent {
 /** A redelivered event keeps the viewer's marks and stays deleted once B站 deleted it. */
 export function mergeCaptured(stored: StoredLiveEvent, incoming: StoredLiveEvent): StoredLiveEvent {
   return { ...incoming, read: stored.read, sentAt: stored.sentAt, deleted: stored.deleted || incoming.deleted }
+}
+
+function createEvents(db: IDBDatabase): IDBObjectStore {
+  const events = db.createObjectStore(EVENTS, { keyPath: 'id' })
+  events.createIndex(BY_ROOM_TIME, ['origin', 'timestampNormalized'])
+  events.createIndex(BY_TIME, 'timestampNormalized')
+  events.createIndex(BY_ROOM_SC, ['origin', 'scId'])
+  return events
+}
+
+/** A v1 row (trimmed, keyed `superchat:<room>:<scId>`) as a LAPLACE Chat record with its marks; null if malformed. */
+function superChatFromV1(row: unknown): StoredSuperChat | null {
+  if (!isRecord(row) || row.type !== 'superchat') return null
+  const { roomId, scId, uid, uname, message, price, timestamp, read, sentAt, deleted } = row
+  if (!isFiniteNumber(roomId) || !isFiniteNumber(scId) || !isFiniteNumber(timestamp)) return null
+  // v1 timed rows by `send_time` (ms), so the id can be a second off the `ts`-based one LAPLACE Chat derives.
+  const ts = Math.floor(timestamp / 1000)
+  const cny = isFiniteNumber(price) ? price : 0
+  // v1 kept only these fields; the rest stay empty, except the name and count B站 sends with every 醒目留言.
+  return {
+    type: 'superchat',
+    id: `${ts}:${roomId}:${scId}`,
+    origin: roomId,
+    originIdx: 0,
+    uid: isFiniteNumber(uid) ? uid : 0,
+    username: typeof uname === 'string' ? uname : '',
+    avatar: '',
+    avatarFrame: '',
+    message: typeof message === 'string' ? message : '',
+    messageColor: '',
+    messageTrans: '',
+    transMark: 0,
+    isAudited: 0,
+    price: cny,
+    priceNormalized: cny,
+    token: '',
+    rate: 0,
+    duration: 0,
+    timestamp: ts,
+    timestampNormalized: ts * 1000,
+    guardType: 0,
+    guardBackground: '',
+    scId,
+    scName: '醒目留言',
+    scAmount: 1,
+    medal: { level: 0, name: '', room: 0, uid: 0, guardType: 0, lightened: 0, type: 0 },
+    read: read === true,
+    sentAt: isFiniteNumber(sentAt) ? sentAt : null,
+    deleted: deleted === true,
+  }
+}
+
+/** Rebuild v1's store with v2's ids and indexes. */
+function migrateV1(db: IDBDatabase, v1: IDBObjectStore): void {
+  const rows = v1.getAll()
+  rows.onsuccess = () => {
+    db.deleteObjectStore(EVENTS)
+    const events = createEvents(db)
+    for (const row of rows.result) {
+      const event = superChatFromV1(row)
+      if (event) events.put(event)
+    }
+  }
 }
 
 /** IndexedDB-backed {@link LiveEventStore}. */
@@ -90,12 +170,10 @@ export function createLiveEventStore(
   const open = () => {
     opening ??= new Promise<IDBDatabase>((resolve, reject) => {
       const request = factory.open(DB_NAME, DB_VERSION)
-      request.onupgradeneeded = () => {
+      request.onupgradeneeded = event => {
         const db = request.result
-        if (db.objectStoreNames.contains(EVENTS)) return
-        const events = db.createObjectStore(EVENTS, { keyPath: 'id' })
-        events.createIndex(BY_ROOM_TIME, ['roomId', 'timestamp'])
-        events.createIndex(BY_TIME, 'timestamp')
+        if (!db.objectStoreNames.contains(EVENTS)) createEvents(db)
+        else if (event.oldVersion < 2 && request.transaction) migrateV1(db, request.transaction.objectStore(EVENTS))
       }
       request.onsuccess = () => {
         const db = request.result
@@ -159,6 +237,19 @@ export function createLiveEventStore(
           }
         }
         return () => undefined
+      }),
+
+    findSuperChatIds: (roomId, scIds) =>
+      transact('readonly', events => {
+        const ids: string[] = []
+        const index = events.index(BY_ROOM_SC)
+        for (const scId of scIds) {
+          const request = index.getAllKeys([roomId, scId])
+          request.onsuccess = () => {
+            for (const key of request.result) if (typeof key === 'string') ids.push(key)
+          }
+        }
+        return () => ids
       }),
 
     listRoom: roomId =>

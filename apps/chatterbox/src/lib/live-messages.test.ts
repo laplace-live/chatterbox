@@ -56,16 +56,41 @@ describe('installLiveMessageTap', () => {
     expect(deletes.map(msg => msg.data.ids)).toEqual([[7]])
   })
 
+  test('routes paid-event commands that carry data', () => {
+    const cmds = [
+      'SEND_GIFT',
+      'SEND_GIFT_V2',
+      'USER_TOAST_MSG_V2',
+      'POPULARITY_RED_POCKET_V2_START',
+      'POPULARITY_RED_POCKET_V2_WINNER_LIST',
+      'ANCHOR_LOT_START',
+      'ANCHOR_LOT_AWARD',
+    ] as const
+    const seen = cmds.map(cmd => collect(cmd))
+    for (const cmd of cmds) {
+      json.parse(JSON.stringify({ cmd, data: { id: 1 } }))
+      json.parse(JSON.stringify({ cmd, data: null }))
+    }
+    expect(seen.map(msgs => msgs.length)).toEqual([1, 1, 1, 1, 1, 1, 1])
+  })
+
   test('ignores other commands, malformed payloads and plain JSON', () => {
-    const danmaku = collect('DANMU_MSG')
-    const superChats = collect('SUPER_CHAT_MESSAGE')
-    json.parse(JSON.stringify({ cmd: 'DANMU_MSG_MIRROR', info: [[], 'mirror', [1, 'a']] }))
-    json.parse(JSON.stringify({ cmd: 'DANMU_MSG', info: 'not an array' }))
-    json.parse(JSON.stringify({ cmd: 'SUPER_CHAT_MESSAGE', data: { id: '7' } }))
-    json.parse(JSON.stringify({ info: [[], 'no cmd', [1, 'a']] }))
-    json.parse('[{"cmd":"DANMU_MSG"}]')
-    expect(danmaku).toEqual([])
-    expect(superChats).toEqual([])
+    const consoleError = spyOn(console, 'error')
+    try {
+      const danmaku = collect('DANMU_MSG')
+      const superChats = collect('SUPER_CHAT_MESSAGE')
+      json.parse(JSON.stringify({ cmd: 'DANMU_MSG_MIRROR', info: [[], 'mirror', [1, 'a']] }))
+      json.parse(JSON.stringify({ cmd: 'DANMU_MSG', info: 'not an array' }))
+      json.parse(JSON.stringify({ cmd: 'SUPER_CHAT_MESSAGE', data: { id: '7' } }))
+      json.parse(JSON.stringify({ cmd: 'constructor', data: {} }))
+      json.parse(JSON.stringify({ info: [[], 'no cmd', [1, 'a']] }))
+      json.parse('[{"cmd":"DANMU_MSG"}]')
+      expect(danmaku).toEqual([])
+      expect(superChats).toEqual([])
+      expect(consoleError).not.toHaveBeenCalled()
+    } finally {
+      consoleError.mockRestore()
+    }
   })
 
   test('a throwing handler neither breaks the parse nor starves other handlers', () => {

@@ -1,8 +1,8 @@
 import { cn } from 'cn'
 
 import { copyNinjaStatus } from '../lib/copy-ninja/settings'
+import { superChatUnreadCount } from '../lib/live-events'
 import { activeTab, aiChatEnabled, autoBlendEnabled, sendMsg, sttRunning } from '../lib/store'
-import { superChatUnreadCount } from '../lib/superchats'
 
 const TABS = [
   { id: 'fasong', label: '发送' },
@@ -18,7 +18,8 @@ export function Tabs() {
   const unreadSuperChats = superChatUnreadCount.value
 
   return (
-    <div class='border-b-solid mb-1.25 flex gap-1 border-b border-b-ga2 px-1'>
+    // A narrow dialog tightens the tabs, then wraps them, rather than breaking labels into one character a line.
+    <div class='border-b-solid @container mb-1.25 flex flex-wrap gap-1 border-b border-b-ga2 px-1'>
       {TABS.map(tab => {
         const isActive = current === tab.id
         return (
@@ -29,7 +30,7 @@ export function Tabs() {
               activeTab.value = tab.id
             }}
             class={cn(
-              '-mb-px cursor-pointer bg-transparent px-2 py-1',
+              '-mb-px cursor-pointer bg-transparent px-2 py-1 whitespace-nowrap @max-[270px]:px-1',
               // Zero out the UA button border; active underline aligns with the container's bottom border via -mb-px.
               'border-b-solid border-x-0 border-t-0 border-b',
               isActive ? 'border-b-brand font-bold' : 'border-b-transparent font-normal'
