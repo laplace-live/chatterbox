@@ -2,17 +2,19 @@ import type { SuperChat } from '@laplace.live/chat-sdk'
 
 import { isRecord } from './utils'
 
-/** A 醒目留言 exactly as LAPLACE Chat records it, so it can be backfilled there, plus our relay mark. */
-export type StoredSuperChat = SuperChat & {
+/** Marks that outlive B站 delivering an event again: the viewer's read and sent state, and B站's deletion. */
+export interface LiveEventMarks {
+  read: boolean
   /** Epoch ms of the last relay that posted at least one segment. */
   sentAt: number | null
+  deleted: boolean
 }
+
+/** A 醒目留言 exactly as LAPLACE Chat records it, so it can be backfilled there, plus our marks. */
+export type StoredSuperChat = SuperChat & LiveEventMarks
 
 /** Every stored event kind; gifts and 大航海 toasts join this union later. */
 export type StoredLiveEvent = StoredSuperChat
-
-/** Marks that outlive B站 delivering an event again: the viewer's read and sent state, and B站's deletion. */
-export type LiveEventMarks = Pick<StoredLiveEvent, 'read' | 'sentAt' | 'deleted'>
 
 /** Events a purge or count covers. */
 export interface LiveEventScope {
@@ -73,10 +75,12 @@ export function mergeCaptured(stored: StoredLiveEvent, incoming: StoredLiveEvent
   return { ...incoming, read: stored.read, sentAt: stored.sentAt, deleted: stored.deleted || incoming.deleted }
 }
 
-function addIndexes(events: IDBObjectStore): void {
+function createEvents(db: IDBDatabase): IDBObjectStore {
+  const events = db.createObjectStore(EVENTS, { keyPath: 'id' })
   events.createIndex(BY_ROOM_TIME, ['origin', 'timestampNormalized'])
   events.createIndex(BY_TIME, 'timestampNormalized')
   events.createIndex(BY_ROOM_SC, ['origin', 'scId'])
+  return events
 }
 
 /** A v1 row (trimmed, keyed `superchat:<room>:<scId>`) as a LAPLACE Chat record with its marks; null if malformed. */
@@ -93,7 +97,7 @@ function superChatFromV1(row: unknown): StoredSuperChat | null {
     id: `${ts}:${roomId}:${scId}`,
     origin: roomId,
     originIdx: 0,
-    uid: isFiniteNumber(uid) && uid > 0 ? uid : 0,
+    uid: isFiniteNumber(uid) ? uid : 0,
     username: typeof uname === 'string' ? uname : '',
     avatar: '',
     avatarFrame: '',
@@ -121,13 +125,12 @@ function superChatFromV1(row: unknown): StoredSuperChat | null {
   }
 }
 
-/** Re-key and re-index v1's rows in place. */
-function migrateV1(events: IDBObjectStore): void {
-  for (const name of Array.from(events.indexNames)) events.deleteIndex(name)
-  addIndexes(events)
-  const rows = events.getAll()
+/** Rebuild v1's store with v2's ids and indexes. */
+function migrateV1(db: IDBDatabase, v1: IDBObjectStore): void {
+  const rows = v1.getAll()
   rows.onsuccess = () => {
-    events.clear()
+    db.deleteObjectStore(EVENTS)
+    const events = createEvents(db)
     for (const row of rows.result) {
       const event = superChatFromV1(row)
       if (event) events.put(event)
@@ -147,8 +150,8 @@ export function createLiveEventStore(
       const request = factory.open(DB_NAME, DB_VERSION)
       request.onupgradeneeded = event => {
         const db = request.result
-        if (!db.objectStoreNames.contains(EVENTS)) addIndexes(db.createObjectStore(EVENTS, { keyPath: 'id' }))
-        else if (event.oldVersion < 2 && request.transaction) migrateV1(request.transaction.objectStore(EVENTS))
+        if (!db.objectStoreNames.contains(EVENTS)) createEvents(db)
+        else if (event.oldVersion < 2 && request.transaction) migrateV1(db, request.transaction.objectStore(EVENTS))
       }
       request.onsuccess = () => {
         const db = request.result

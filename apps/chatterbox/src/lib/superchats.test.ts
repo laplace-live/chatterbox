@@ -22,17 +22,12 @@ interface MessageOptions {
 }
 
 /** A `SUPER_CHAT_MESSAGE` as the socket sends it. */
-function scMessage(scId: number, { roomid = ROOM, message, price = 30, sendTime }: MessageOptions = {}) {
-  return superChatMessage(
-    { id: scId, message: message ?? `醒目留言 ${scId}`, price },
-    { roomid, sendTime: sendTime ?? SENT_AT + scId * 1000 }
-  )
+function scMessage(scId: number, { roomid = ROOM, sendTime = SENT_AT + scId * 1000, ...data }: MessageOptions = {}) {
+  return superChatMessage({ id: scId, message: `醒目留言 ${scId}`, ...data }, { roomid, sendTime })
 }
 
 /** The stored id of {@link scMessage}'s 醒目留言. */
-function idOf(scId: number, { roomid = ROOM, sendTime }: MessageOptions = {}): string {
-  return `${Math.floor((sendTime ?? SENT_AT + scId * 1000) / 1000)}:${roomid}:${scId}`
-}
+const idOf = (scId: number, room = ROOM) => `${scMessage(scId).data.ts}:${room}:${scId}`
 
 async function waitFor<T>(
   read: () => T | null | undefined | false | Promise<T | null | undefined | false>,
@@ -48,6 +43,20 @@ async function waitFor<T>(
 }
 
 const newStore = () => createLiveEventStore(new IDBFactory(), IDBKeyRange)
+
+/** `inner`, but each room read returns only after `release()`, with what storage held when it began. */
+function holdLoads(inner: LiveEventStore) {
+  const gate = Promise.withResolvers<void>()
+  const store: LiveEventStore = {
+    ...inner,
+    listRoom: async room => {
+      const rows = await inner.listRoom(room)
+      await gate.promise
+      return rows
+    },
+  }
+  return { store, release: () => gate.resolve() }
+}
 
 interface TabOptions {
   store?: LiveEventStore | null
@@ -138,7 +147,7 @@ describe('superChatFromMessage', () => {
   test('falls back to the page’s room', () => {
     const msg = { ...scMessage(7), roomid: 0 }
     expect(superChatFromMessage(msg, OTHER_ROOM)).toMatchObject({
-      id: idOf(7, { roomid: OTHER_ROOM }),
+      id: idOf(7, OTHER_ROOM),
       origin: OTHER_ROOM,
     })
   })
@@ -221,17 +230,7 @@ describe('super chat list', () => {
     await waitFor(async () => (await inner.listRoom(ROOM)).length === 1)
     first.superchats.stopSuperChats()
 
-    let release = () => {}
-    const gate = new Promise<void>(resolve => {
-      release = resolve
-    })
-    const store: LiveEventStore = {
-      ...inner,
-      listRoom: async room => {
-        await gate
-        return inner.listRoom(room)
-      },
-    }
+    const { store, release } = holdLoads(inner)
     const tab = await openTab({ store, waitLoaded: false })
     tab.deliver({ cmd: 'SUPER_CHAT_MESSAGE_DELETE', roomid: ROOM, data: { ids: [1] } })
     await waitFor(async () => (await inner.listRoom(ROOM))[0]?.deleted)
@@ -240,19 +239,7 @@ describe('super chat list', () => {
   })
 
   test('keeps super chats that arrive while the room is still loading', async () => {
-    const inner = newStore()
-    let release = () => {}
-    const gate = new Promise<void>(resolve => {
-      release = resolve
-    })
-    const store: LiveEventStore = {
-      ...inner,
-      listRoom: async room => {
-        const rows = await inner.listRoom(room)
-        await gate
-        return rows
-      },
-    }
+    const { store, release } = holdLoads(newStore())
     const tab = await openTab({ store, waitLoaded: false })
     tab.deliver(scMessage(1))
     await new Promise(resolve => setTimeout(resolve, 20))

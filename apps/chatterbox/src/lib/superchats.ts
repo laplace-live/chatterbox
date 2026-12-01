@@ -233,7 +233,7 @@ async function saveDeletion(room: number, scIds: readonly number[]): Promise<voi
   } catch (err) {
     reportStorageError(err)
   }
-  const ids = new Set([...stored, ...(room === roomId ? listedIds(room, scIds) : [])])
+  const ids = new Set([...stored, ...listedIds(room, scIds)])
   if (ids.size > 0) await saveMarks([...ids], { deleted: true })
 }
 

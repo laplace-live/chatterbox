@@ -43,7 +43,7 @@ function isLiveCommand(value: unknown): value is LiveCommand {
   return isRecord(value) && typeof value.cmd === 'string'
 }
 
-// Only what routing needs is checked; consumers read deeper fields defensively.
+// Only what routing needs is checked; `notify` contains a consumer that throws on a missing deeper field.
 function isDanmuMsg(value: LiveCommand): value is LiveMessageMap['DANMU_MSG'] {
   return 'info' in value && Array.isArray(value.info)
 }
