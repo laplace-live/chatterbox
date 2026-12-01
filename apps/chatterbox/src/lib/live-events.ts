@@ -80,7 +80,10 @@ export function liveEventsFromMessage<M extends object>(
 }
 
 function newestFirst(a: StoredLiveEvent, b: StoredLiveEvent): number {
-  return b.timestampNormalized - a.timestampNormalized || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
+  if (b.timestampNormalized !== a.timestampNormalized) return b.timestampNormalized - a.timestampNormalized
+  // Ids end in the scId as text, so `…:9` would sort after `…:10`.
+  if (a.type === 'superchat' && b.type === 'superchat') return b.scId - a.scId
+  return a.id < b.id ? 1 : a.id > b.id ? -1 : 0
 }
 
 function inScope(event: StoredLiveEvent, { roomId, before }: LiveEventScope): boolean {

@@ -26,7 +26,8 @@ describe('formatRelativeTime', () => {
 
   test('months are 30 days and years 365', () => {
     expect(ago(45 * DAY + 5 * HOUR)).toBe('1 个月 15 天 5 小时前')
-    expect(ago(400 * DAY + 5 * HOUR)).toBe('1 年 1 个月 10 天前')
+    expect(ago(365 * DAY)).toBe('1 年前')
+    expect(ago(400 * DAY + 5 * HOUR)).toBe('1 年 1 个月 5 天前')
   })
 })
 

@@ -25,7 +25,7 @@ export interface TooltipProps {
 
 /**
  * A hover tooltip. It renders in the top layer, so no ancestor's overflow, mask, opacity or filter can clip,
- * dim or move it, and it hides on scroll rather than following its trigger.
+ * dim or move it, and it hides on scroll or resize rather than following its trigger.
  */
 export function Tooltip({ content, side = 'top', align = 'center', children }: TooltipProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
@@ -65,10 +65,12 @@ export function Tooltip({ content, side = 'top', align = 'center', children }: T
       if (e.key === 'Escape') hide()
     }
     document.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
     document.addEventListener('keydown', onKey)
     return () => {
       observer.disconnect()
       document.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
       document.removeEventListener('keydown', onKey)
     }
   }, [anchor, side, align])

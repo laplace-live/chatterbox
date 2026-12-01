@@ -59,6 +59,7 @@ describe('installLiveMessageTap', () => {
   test('routes paid-event commands that carry data', () => {
     const cmds = [
       'SEND_GIFT',
+      'SEND_GIFT_V2',
       'USER_TOAST_MSG_V2',
       'POPULARITY_RED_POCKET_V2_START',
       'POPULARITY_RED_POCKET_V2_WINNER_LIST',
@@ -70,7 +71,7 @@ describe('installLiveMessageTap', () => {
       json.parse(JSON.stringify({ cmd, data: { id: 1 } }))
       json.parse(JSON.stringify({ cmd, data: null }))
     }
-    expect(seen.map(msgs => msgs.length)).toEqual([1, 1, 1, 1, 1, 1])
+    expect(seen.map(msgs => msgs.length)).toEqual([1, 1, 1, 1, 1, 1, 1])
   })
 
   test('ignores other commands, malformed payloads and plain JSON', () => {

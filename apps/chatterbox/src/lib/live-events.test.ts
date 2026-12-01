@@ -266,6 +266,14 @@ describe('liveEventsFromMessage', () => {
 })
 
 describe('super chat list', () => {
+  test('orders 醒目留言 sent in the same second by B站 id', async () => {
+    const tab = await openTab()
+    tab.deliver(scMessage(9, { sendTime: SENT_AT }))
+    tab.deliver(scMessage(10, { sendTime: SENT_AT }))
+    await waitFor(() => tab.ids().length === 2)
+    expect(tab.ids()).toEqual([10, 9])
+  })
+
   test('records new super chats newest first and stores them', async () => {
     const store = newStore()
     const tab = await openTab({ store })

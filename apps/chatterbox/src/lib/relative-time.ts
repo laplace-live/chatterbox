@@ -16,12 +16,14 @@ export function elapsedSince(timestamp: number, now: number): Elapsed {
   const minutes = Math.floor(seconds / 60)
   const hours = Math.floor(minutes / 60)
   const days = Math.floor(hours / 24)
-  const months = Math.floor(days / 30)
   const years = Math.floor(days / 365)
+  // Months count what whole years leave, so a year to the day reads as `1 年`, not `1 年 5 天`.
+  const daysInYear = days - years * 365
+  const months = Math.floor(daysInYear / 30)
   return {
     years,
-    months: months - years * 12,
-    days: days - months * 30,
+    months,
+    days: daysInYear - months * 30,
     hours: hours - days * 24,
     minutes: minutes - hours * 60,
     seconds: seconds - minutes * 60,
