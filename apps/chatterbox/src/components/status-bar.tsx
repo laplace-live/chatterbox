@@ -90,7 +90,8 @@ export function StatusBarCollapsible({ children }: { children: ComponentChildren
   const compact = useStatusBarCompact()
   return (
     <span data-status-bar-collapsible='' inert={compact} class={cn('flex', compact && 'w-0 overflow-hidden')}>
-      <span class='flex w-max items-center'>{children}</span>
+      {/* shrink-0: wrappable text would shrink to min-content in the zero-width slot, so the bar mismeasures and flaps. */}
+      <span class='flex w-max shrink-0 items-center'>{children}</span>
     </span>
   )
 }

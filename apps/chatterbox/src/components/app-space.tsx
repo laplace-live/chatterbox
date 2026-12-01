@@ -1,5 +1,6 @@
 import { FoldableInfoItems } from './info-items'
 import { StatusBar } from './status-bar'
+import { UnlockChip } from './unlock-chip'
 
 /**
  * Minimal app surface for `space.bilibili.com`.
@@ -11,6 +12,7 @@ import { StatusBar } from './status-bar'
 export function AppSpace() {
   return (
     <StatusBar>
+      <UnlockChip />
       <FoldableInfoItems />
     </StatusBar>
   )

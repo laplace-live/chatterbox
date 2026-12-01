@@ -34,6 +34,7 @@ import { FloatingInputBox, FloatingInputToggleButton } from './floating-input-bo
 import { FoldableInfoItems } from './info-items'
 import { StatusBar } from './status-bar'
 import { AlertDialog } from './ui/alert-dialog'
+import { UnlockChip } from './unlock-chip'
 
 export function AppRoom() {
   useEffect(() => {
@@ -163,6 +164,7 @@ export function AppRoom() {
     <>
       {floatingInputEnabled.value && <FloatingInputBox />}
       <StatusBar>
+        <UnlockChip />
         <FoldableInfoItems foldLabel={audioOnlyActive.value ? '主播信息与音量' : undefined}>
           <AudioOnlyControls />
         </FoldableInfoItems>

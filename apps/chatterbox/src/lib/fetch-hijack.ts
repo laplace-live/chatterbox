@@ -1,74 +1,15 @@
 import { unsafeWindow } from '$'
 import { applyGetInfoByUserDanmakuLength } from './danmaku-limit'
-import { createDeferredNode } from './deferred-node'
 import { applyGetInfoByUserMedal } from './fans-medal-room'
-import { createLiveBlockPill } from './live-block-pill'
-
-const LIVE_BLOCK_INDICATOR_ID = 'laplace-chatterbox-live-block-indicator'
-const SPACE_BLOCK_BANNER_ID = 'laplace-chatterbox-space-block-banner'
-const DELETED_SPACE_BANNER_ID = 'laplace-chatterbox-deleted-space-banner'
+import { liveForbidUnlocked, spaceAccountRestored, spaceBlockUnlocked } from './unlock-status'
 
 /** `relation.attribute` value meaning 拉黑; mutually exclusive with the follow states. */
 const BLOCK_ATTRIBUTE = 128
-const BLACKLIST_MANAGER_URL = 'https://account.bilibili.com/account/blacklist'
 
 // Matched by `includes` so a query string / version prefix doesn't matter.
 const GET_INFO_BY_USER_PATTERN = '/xlive/web-room/v1/index/getInfoByUser'
 const ACC_RELATION_PATTERN = '/x/space/wbi/acc/relation'
 const ACC_INFO_PATTERN = '/x/space/wbi/acc/info'
-
-const liveBlockPill = createLiveBlockPill({
-  id: LIVE_BLOCK_INDICATOR_ID,
-  text: '✽ 拉黑已解锁',
-  title: 'LAPLACE 直播助手已解除该直播间的部分拉黑限制',
-})
-
-interface BannerLink {
-  href: string
-  label: string
-}
-
-/** Full-width banner (per-`ensure` text) inserted after B站's space-page header. */
-function buildSpaceBanner(text: string, link?: BannerLink): HTMLElement {
-  const el = document.createElement('div')
-  el.textContent = text
-  el.style.cssText = [
-    'background: rgb(228 243 240)',
-    'color: rgb(0 82 63)',
-    'padding: 8px 16px',
-    'font-size: 12px',
-    'text-align: center',
-    'box-sizing: border-box',
-    'width: 100%',
-    'line-height: 1',
-  ].join(';')
-  if (link) {
-    const anchor = document.createElement('a')
-    anchor.href = link.href
-    anchor.target = '_blank'
-    anchor.rel = 'noreferrer'
-    anchor.textContent = link.label
-    anchor.style.cssText = 'color: inherit; text-decoration: underline'
-    el.appendChild(anchor)
-  }
-  return el
-}
-
-function createSpaceBanner(id: string) {
-  const node = createDeferredNode({
-    id,
-    target: '.header.space-header',
-    attach: (host, el) => host.insertAdjacentElement('afterend', el),
-  })
-  return {
-    remove: () => node.remove(),
-    ensure: (text: string, link?: BannerLink, shouldInject?: () => boolean) =>
-      node.ensure(() => buildSpaceBanner(text, link), shouldInject),
-  }
-}
-
-const spaceBlockBanner = createSpaceBanner(SPACE_BLOCK_BANNER_ID)
-const deletedSpaceBanner = createSpaceBanner(DELETED_SPACE_BANNER_ID)
 
 /** Pull the numeric `mid` out of an acc/info URL's query (0 if absent). */
 function midFromUrl(url: string): number {
@@ -104,8 +45,8 @@ function shouldHijackUrl(url: string): boolean {
 }
 
 /**
- * Mutate parsed-JSON `data` in place to clear block flags and fire the matching
- * indicator/banner. Idempotent, so re-consuming a cloned Response is safe.
+ * Mutate parsed-JSON `data` in place to clear block flags, recording what was
+ * lifted for the status bar. Idempotent, so re-consuming a cloned Response is safe.
  */
 // biome-ignore lint/suspicious/noExplicitAny: parsed JSON shape from B站
 function applyTransforms(url: string, data: any): void {
@@ -113,20 +54,15 @@ function applyTransforms(url: string, data: any): void {
     console.log('[LAPLACE Chatterbox] Hijacking getInfoByUser response:', url)
     applyGetInfoByUserDanmakuLength(data, { url })
     applyGetInfoByUserMedal(data, { url })
-    // B站 reuses `.right-section` across SPA nav; clear the stale pill first.
-    liveBlockPill.remove()
     const forbid = data?.data?.forbid_live
+    liveForbidUnlocked.value = !!forbid?.is_forbid
     if (forbid) {
-      const wasBlocking = !!forbid.is_forbid
       forbid.is_forbid = false
       forbid.forbid_text = ''
       console.log('[LAPLACE Chatterbox] Blacklist livestream block removed')
-      if (wasBlocking) liveBlockPill.ensure()
     }
   } else if (url.includes(ACC_RELATION_PATTERN)) {
     console.log('[LAPLACE Chatterbox] Hijacking acc/relation response:', url)
-    // Clear the previous user's stale banner (SPA nav) before re-deciding.
-    spaceBlockBanner.remove()
     // `relation` is our block on them, `be_relation` theirs on us. The SPA's
     // content gate trips on either (`blockedType` 1 / 2), so clear both.
     const rel = data?.data?.relation
@@ -141,37 +77,27 @@ function applyTransforms(url: string, data: any): void {
       beRel.attribute = 0
       console.log('[LAPLACE Chatterbox] be_relation.attribute reset to 0')
     }
-    if (iBlockedThem) {
-      // Zeroing our own attribute also flips the header button back to 关注 and
-      // swaps the ⋮ entry to 加入黑名单, so point at the only remaining way to unblock.
-      spaceBlockBanner.ensure('✽ LAPLACE 直播助手已解除你对该用户的拉黑限制，如需取消拉黑请前往', {
-        href: BLACKLIST_MANAGER_URL,
-        label: '黑名单管理',
-      })
-    } else if (theyBlockedMe) {
-      spaceBlockBanner.ensure('✽ LAPLACE 直播助手已解除该用户的部分拉黑限制')
-    }
+    spaceBlockUnlocked.value = iBlockedThem ? 'me' : theyBlockedMe ? 'them' : null
   } else if (url.includes(ACC_INFO_PATTERN)) {
-    // 注销 accounts return `code:-404`/no `data`, so the SPA short-circuits to
-    // its error page and skips content tabs — but the contributions survive, so
-    // synthesizing a minimal profile gets it past the gate. Always-on: content
-    // is already public. Clear the stale banner first (SPA nav from a revived
-    // account); re-added only when this response was actually 注销/封禁.
-    deletedSpaceBanner.remove()
+    // 注销 accounts return `code:-404` with no `data`, so the SPA shows its error page over the surviving
+    // contributions; a minimal profile gets past that gate. Always-on: the content is public.
     if (data?.code === -404) {
       const mid = midFromUrl(url)
       console.log('[LAPLACE Chatterbox] Reviving deactivated account space:', mid || url)
       data.code = 0
       data.message = 'OK'
       data.data = buildDeletedAccountProfile(mid)
-      deletedSpaceBanner.ensure('✽ LAPLACE 直播助手已恢复该注销账号的可见内容')
+      spaceAccountRestored.value = 'deleted'
     } else if (data?.code === 0 && (data.data?.silence === 1 || data.data?.control === 1)) {
       // 封禁 accounts return real data with silence/control=1; both gate the
       // content tabs (clearing only `silence` isn't enough), so reset both.
       console.log('[LAPLACE Chatterbox] Reviving banned account space:', midFromUrl(url) || url)
       data.data.silence = 0
       data.data.control = 0
-      deletedSpaceBanner.ensure('✽ LAPLACE 直播助手已恢复该封禁账号的可见内容')
+      spaceAccountRestored.value = 'banned'
+    } else {
+      // SPA nav away from a revived account.
+      spaceAccountRestored.value = null
     }
   }
 }
