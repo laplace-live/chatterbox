@@ -61,16 +61,16 @@ function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }
       title='双击标为已读或未读'
     >
       <div class='flex items-center gap-1.5'>
-        <span class='shrink-0 font-semibold text-rose-500 tabular-nums'>¥{nf.format(sc.price)}</span>
-        <span class='min-w-0 flex-1 truncate'>{sc.uname || '匿名'}</span>
+        <span class='shrink-0 font-semibold text-rose-500 tabular-nums'>¥{nf.format(sc.priceNormalized)}</span>
+        <span class='min-w-0 flex-1 truncate'>{sc.username || '匿名'}</span>
         {sc.deleted && <span class='shrink-0 text-[11px] text-danger'>已被删除</span>}
         {sc.sentAt !== null && (
           <span class='shrink-0 text-[11px] text-brand' title={`发送于 ${formatDateTime(sc.sentAt)}`}>
             ✓ 已发送
           </span>
         )}
-        <time class='shrink-0 text-[11px] text-ga5 tabular-nums' title={formatDateTime(sc.timestamp)}>
-          {formatCompactTime(sc.timestamp)}
+        <time class='shrink-0 text-[11px] text-ga5 tabular-nums' title={formatDateTime(sc.timestampNormalized)}>
+          {formatCompactTime(sc.timestampNormalized)}
         </time>
         <Button
           size='sm'
@@ -85,8 +85,8 @@ function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }
       <div
         class={cn(
           'rounded px-1.5 py-0.5 break-words whitespace-pre-wrap text-white',
-          tierTint(sc.price),
-          sc.price < 30 && 'opacity-60',
+          tierTint(sc.priceNormalized),
+          sc.priceNormalized < 30 && 'opacity-60',
           sc.deleted && 'line-through'
         )}
       >
@@ -223,7 +223,7 @@ export function GiftTab() {
   const unread = unreadSuperChats.value
   const hideRead = superChatHideRead.value
   const shown = hideRead ? unread : all
-  const totalPrice = all.reduce((sum, sc) => sum + (sc.deleted ? 0 : sc.price), 0)
+  const totalPrice = all.reduce((sum, sc) => sum + (sc.deleted ? 0 : sc.priceNormalized), 0)
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = superChatStorageError.value

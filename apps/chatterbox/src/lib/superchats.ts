@@ -1,3 +1,4 @@
+import { parseSuperChat } from '@laplace.live/chat-sdk'
 import { computed, effect, signal } from '@preact/signals'
 
 import type { LiveMessageMap } from './live-messages'
@@ -15,7 +16,7 @@ import { onLiveMessage } from './live-messages'
 import { appendLog } from './log'
 import { relayText } from './relay-send'
 import { cachedRoomId } from './store'
-import { isRecord, readPath } from './utils'
+import { isRecord } from './utils'
 
 const LOG_LABEL = '醒目留言'
 // Same-origin tabs tell each other to re-read a room after a viewer's mark or purge.
@@ -38,51 +39,34 @@ export const unreadSuperChats = computed(() => superChats.value.filter(sc => !sc
 /** How many 醒目留言 in the current room are unread. */
 export const superChatUnreadCount = computed(() => unreadSuperChats.value.length)
 
-function superChatId(roomId: number, scId: number): string {
-  return `superchat:${roomId}:${scId}`
-}
-
 function positive(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
 
-type SuperChatMessage = LiveMessageMap['SUPER_CHAT_MESSAGE']
-
-/** The parts of a `SUPER_CHAT_MESSAGE` the list keeps; the uname is read defensively. */
-type SuperChatPayload = Pick<SuperChatMessage, 'roomid' | 'send_time'> & {
-  data: Pick<SuperChatMessage['data'], 'id' | 'uid' | 'message' | 'price' | 'start_time' | 'ts'>
-}
-
 /** Map B站's message to a stored record; null when there's no room to file it under. */
-export function superChatFromMessage(msg: SuperChatPayload, fallbackRoomId: number | null): StoredSuperChat | null {
-  const roomId = positive(msg.roomid) ?? fallbackRoomId
-  if (roomId === null) return null
-  const { data } = msg
-  const uname = readPath(data, 'user_info', 'uname')
-  const startSeconds = positive(data.start_time) ?? positive(data.ts)
-  return {
-    id: superChatId(roomId, data.id),
-    type: 'superchat',
-    roomId,
-    scId: data.id,
-    uid: positive(data.uid) ?? 0,
-    uname: typeof uname === 'string' ? uname : '',
-    message: typeof data.message === 'string' ? data.message : '',
-    price: positive(data.price) ?? 0,
-    // `send_time` is in ms; `start_time` and `ts` are seconds.
-    timestamp: positive(msg.send_time) ?? (startSeconds === null ? Date.now() : startSeconds * 1000),
-    read: false,
-    sentAt: null,
-    deleted: false,
-  }
+export function superChatFromMessage(
+  msg: LiveMessageMap['SUPER_CHAT_MESSAGE'],
+  fallbackRoomId: number | null
+): StoredSuperChat | null {
+  const room = positive(msg.roomid) ?? fallbackRoomId
+  // A tab watches one room: index 0 of the rooms a LAPLACE Chat dashboard watches.
+  return room === null ? null : { ...parseSuperChat(msg, room, 0), sentAt: null }
 }
 
 function newestFirst(a: StoredSuperChat, b: StoredSuperChat): number {
-  return b.timestamp - a.timestamp || b.scId - a.scId
+  return b.timestampNormalized - a.timestampNormalized || b.scId - a.scId
 }
 
 function inScope(sc: StoredSuperChat, { roomId, before }: LiveEventScope): boolean {
-  return (roomId === undefined || sc.roomId === roomId) && (before === undefined || sc.timestamp < before)
+  return (roomId === undefined || sc.origin === roomId) && (before === undefined || sc.timestampNormalized < before)
+}
+
+/** Ids of the listed 醒目留言 among a room's `scIds`. */
+function listedIds(room: number, scIds: readonly number[]): string[] {
+  return superChats
+    .peek()
+    .filter(sc => sc.origin === room && scIds.includes(sc.scId))
+    .map(sc => sc.id)
 }
 
 let started = false
@@ -224,12 +208,12 @@ function onPeerMessage(event: MessageEvent): void {
 }
 
 // Runs inside B站's JSON.parse: read the payload now (B站 renders the same object), defer the rest.
-function captureSuperChat(msg: SuperChatMessage): void {
+function captureSuperChat(msg: LiveMessageMap['SUPER_CHAT_MESSAGE']): void {
   const event = superChatFromMessage(msg, cachedRoomId.peek())
   if (!event) return
   queueMicrotask(() => {
     // A copy storage lacks may carry marks made meanwhile; storing that copy keeps them once storage recovers.
-    const current = event.roomId === roomId ? superChats.peek().find(sc => sc.id === event.id) : undefined
+    const current = event.origin === roomId ? superChats.peek().find(sc => sc.id === event.id) : undefined
     store?.putCaptured(current ? mergeCaptured(current, event) : event).then(
       () => unsavedIds.delete(event.id),
       err => {
@@ -237,18 +221,30 @@ function captureSuperChat(msg: SuperChatMessage): void {
         reportStorageError(err)
       }
     )
-    if (event.roomId === roomId) applyToMemory(() => upsertMemory(event))
+    if (event.origin === roomId) applyToMemory(() => upsertMemory(event))
   })
+}
+
+/** Flag deleted 醒目留言 in storage; ids carry `ts`, which the deletion lacks, so look them up by `scId`. */
+async function saveDeletion(room: number, scIds: readonly number[]): Promise<void> {
+  let stored: string[] = []
+  try {
+    if (store) stored = await store.findSuperChatIds(room, scIds)
+  } catch (err) {
+    reportStorageError(err)
+  }
+  const ids = new Set([...stored, ...(room === roomId ? listedIds(room, scIds) : [])])
+  if (ids.size > 0) await saveMarks([...ids], { deleted: true })
 }
 
 function captureSuperChatDelete(msg: LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE']): void {
   const room = positive(msg.roomid) ?? cachedRoomId.peek()
   if (room === null) return
-  const ids = msg.data.ids.flatMap(scId => (typeof scId === 'number' ? [superChatId(room, scId)] : []))
-  if (ids.length === 0) return
+  const scIds = msg.data.ids.filter(scId => typeof scId === 'number')
+  if (scIds.length === 0) return
   queueMicrotask(() => {
-    void saveMarks(ids, { deleted: true })
-    if (room === roomId) applyToMemory(() => markMemory(ids, { deleted: true }))
+    void saveDeletion(room, scIds)
+    if (room === roomId) applyToMemory(() => markMemory(listedIds(room, scIds), { deleted: true }))
   })
 }
 

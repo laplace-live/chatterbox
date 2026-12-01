@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
+import * as chatSdk from '@laplace.live/chat-sdk'
 import { computed, effect, signal } from '@preact/signals'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
 import type { RelayTextOptions, RelayTextResult } from './relay-send'
 
 import { loadWithMocks } from '../testing/load-with-mocks'
+import { superChatMessage } from '../testing/super-chat-message'
 import { createLiveEventStore, type LiveEventStore, mergeCaptured } from './live-event-db'
 import * as utils from './utils'
 
@@ -19,29 +21,17 @@ interface MessageOptions {
   sendTime?: number
 }
 
-/** A `SUPER_CHAT_MESSAGE` shaped like the socket's, trimmed to the fields we read plus a few neighbours. */
+/** A `SUPER_CHAT_MESSAGE` as the socket sends it. */
 function scMessage(scId: number, { roomid = ROOM, message, price = 30, sendTime }: MessageOptions = {}) {
-  const sentAt = sendTime ?? SENT_AT + scId * 1000
-  return {
-    cmd: 'SUPER_CHAT_MESSAGE',
-    roomid,
-    is_report: true,
-    msg_id: `${scId}:1000:1000`,
-    p_is_ack: true,
-    p_msg_type: 1,
-    send_time: sentAt,
-    data: {
-      id: scId,
-      uid: 42,
-      message: message ?? `醒目留言 ${scId}`,
-      message_trans: '',
-      price,
-      start_time: Math.floor(sentAt / 1000),
-      ts: Math.floor(sentAt / 1000),
-      time: 60,
-      user_info: { uname: '观众', face: '', guard_level: 0 },
-    },
-  }
+  return superChatMessage(
+    { id: scId, message: message ?? `醒目留言 ${scId}`, price },
+    { roomid, sendTime: sendTime ?? SENT_AT + scId * 1000 }
+  )
+}
+
+/** The stored id of {@link scMessage}'s 醒目留言. */
+function idOf(scId: number, { roomid = ROOM, sendTime }: MessageOptions = {}): string {
+  return `${Math.floor((sendTime ?? SENT_AT + scId * 1000) / 1000)}:${roomid}:${scId}`
 }
 
 async function waitFor<T>(
@@ -83,6 +73,7 @@ async function loadSuperChats({ store = newStore(), roomId = ROOM, csrf = 'csrf'
     return { status: 'sent', sent: 1, total: 1 }
   })
   const superchats = await loadWithMocks<typeof import('./superchats')>(new URL('./superchats.ts', import.meta.url), {
+    '@laplace.live/chat-sdk': chatSdk,
     '@preact/signals': { computed, effect, signal },
     './api': { ensureRoomId: async () => cachedRoomId.peek() ?? ROOM, getCsrfToken: () => csrf },
     './live-event-db': { getLiveEventStore: () => store, mergeCaptured },
@@ -127,29 +118,28 @@ async function openTab(options: TabOptions = {}) {
 const { superChatFromMessage } = (await loadSuperChats()).superchats
 
 describe('superChatFromMessage', () => {
-  test('keeps what the list shows and starts unmarked', () => {
-    expect(superChatFromMessage(scMessage(7, { message: '加油', price: 50 }), null)).toEqual({
-      id: 'superchat:1001:7',
+  test('files LAPLACE Chat’s record under the message’s room, unmarked', () => {
+    expect(superChatFromMessage(scMessage(7, { message: '加油', price: 50 }), null)).toMatchObject({
       type: 'superchat',
-      roomId: ROOM,
+      id: idOf(7),
+      origin: ROOM,
       scId: 7,
       uid: 42,
-      uname: '观众',
+      username: '观众',
       message: '加油',
-      price: 50,
-      timestamp: SENT_AT + 7000,
+      priceNormalized: 50,
+      timestampNormalized: SENT_AT + 7000,
       read: false,
       sentAt: null,
       deleted: false,
     })
   })
 
-  test('falls back to the page’s room and to seconds-precision times', () => {
-    const msg = { ...scMessage(7), roomid: 0, send_time: 0 }
+  test('falls back to the page’s room', () => {
+    const msg = { ...scMessage(7), roomid: 0 }
     expect(superChatFromMessage(msg, OTHER_ROOM)).toMatchObject({
-      id: `superchat:${OTHER_ROOM}:7`,
-      roomId: OTHER_ROOM,
-      timestamp: SENT_AT + 7000,
+      id: idOf(7, { roomid: OTHER_ROOM }),
+      origin: OTHER_ROOM,
     })
   })
 
@@ -186,7 +176,7 @@ describe('super chat list', () => {
     first.deliver(scMessage(1))
     first.deliver(scMessage(2))
     await waitFor(() => first.ids().length === 2)
-    first.superchats.toggleSuperChatRead('superchat:1001:1')
+    first.superchats.toggleSuperChatRead(idOf(1))
     await waitFor(async () => (await store.listRoom(ROOM)).some(sc => sc.read))
     first.superchats.stopSuperChats()
 
@@ -202,7 +192,7 @@ describe('super chat list', () => {
     const tab = await openTab({ store })
     tab.deliver(scMessage(1))
     await waitFor(() => tab.ids().length === 1)
-    tab.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+    tab.superchats.markSuperChats([idOf(1)], { read: true })
     tab.deliver(scMessage(1))
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(tab.superchats.superChats.value.map(sc => sc.read)).toEqual([true])
@@ -222,6 +212,31 @@ describe('super chat list', () => {
       [1, true],
     ])
     await waitFor(async () => (await store.listRoom(ROOM)).some(sc => sc.deleted))
+  })
+
+  test('flags a stored super chat B站 deletes while the room is still loading', async () => {
+    const inner = newStore()
+    const first = await openTab({ store: inner })
+    first.deliver(scMessage(1))
+    await waitFor(async () => (await inner.listRoom(ROOM)).length === 1)
+    first.superchats.stopSuperChats()
+
+    let release = () => {}
+    const gate = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const store: LiveEventStore = {
+      ...inner,
+      listRoom: async room => {
+        await gate
+        return inner.listRoom(room)
+      },
+    }
+    const tab = await openTab({ store, waitLoaded: false })
+    tab.deliver({ cmd: 'SUPER_CHAT_MESSAGE_DELETE', roomid: ROOM, data: { ids: [1] } })
+    await waitFor(async () => (await inner.listRoom(ROOM))[0]?.deleted)
+    release()
+    await waitFor(() => tab.superchats.superChats.value[0]?.deleted)
   })
 
   test('keeps super chats that arrive while the room is still loading', async () => {
@@ -338,7 +353,7 @@ describe('across tabs', () => {
     b.deliver(scMessage(1))
     await waitFor(() => a.ids().length === 1 && b.ids().length === 1)
     const version = b.superchats.superChatListVersion.value
-    a.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+    a.superchats.markSuperChats([idOf(1)], { read: true })
     await waitFor(() => b.superchats.superChats.value[0]?.read)
     // Same rows, so the view keeps its measurements and scroll position.
     expect(b.superchats.superChatListVersion.value).toBe(version)
@@ -362,7 +377,7 @@ describe('across tabs', () => {
       b.deliver(scMessage(1))
       await waitFor(() => a.ids().length === 1 && b.ids().length === 1)
       failReads = true
-      b.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      b.superchats.markSuperChats([idOf(1)], { read: true })
       await waitFor(() => a.superchats.superChatStorageError.value)
       expect(a.ids()).toEqual([1])
       expect(consoleError).toHaveBeenCalledTimes(1)
@@ -389,7 +404,7 @@ describe('across tabs', () => {
       b.deliver(scMessage(2))
       await waitFor(() => a.ids().length === 2 && b.ids().length === 1 && a.superchats.superChatStorageError.value)
       // The other tab's mark makes this one re-read storage, which never got #1.
-      b.superchats.markSuperChats(['superchat:1001:2'], { read: true })
+      b.superchats.markSuperChats([idOf(2)], { read: true })
       await waitFor(() => a.superchats.superChats.value.find(sc => sc.scId === 2)?.read)
       expect(a.ids()).toEqual([2, 1])
       // Counts include it, even for a scope where it is the only match (#1 is older than #2).
@@ -422,18 +437,18 @@ describe('across tabs', () => {
       }
       await waitFor(() => a.ids().length === 2 && b.ids().length === 2)
       const readOf = (scId: number) => a.superchats.superChats.value.find(sc => sc.scId === scId)?.read
-      a.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      a.superchats.markSuperChats([idOf(1)], { read: true })
       await waitFor(() => a.superchats.superChatStorageError.value)
       // The other tab's mark makes this one re-read storage, which never got the read mark on #1.
-      b.superchats.markSuperChats(['superchat:1001:2'], { read: true })
+      b.superchats.markSuperChats([idOf(2)], { read: true })
       await waitFor(() => readOf(2))
       expect(readOf(1)).toBe(true)
 
       // Once a write saves the field, storage decides it again.
       failMarks = false
-      a.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      a.superchats.markSuperChats([idOf(1)], { read: true })
       await waitFor(async () => (await inner.listRoom(ROOM)).find(sc => sc.scId === 1)?.read)
-      b.superchats.markSuperChats(['superchat:1001:1'], { read: false })
+      b.superchats.markSuperChats([idOf(1)], { read: false })
       await waitFor(() => readOf(1) === false)
     } finally {
       consoleError.mockRestore()
@@ -456,7 +471,7 @@ describe('across tabs', () => {
       tab.deliver(scMessage(1))
       await waitFor(() => tab.ids().length === 1 && tab.superchats.superChatStorageError.value)
       // Storage has no row to mark yet, so only the in-memory copy carries it.
-      tab.superchats.markSuperChats(['superchat:1001:1'], { read: true, sentAt: 5 })
+      tab.superchats.markSuperChats([idOf(1)], { read: true, sentAt: 5 })
       failing = false
       tab.deliver(scMessage(1))
       await waitFor(async () => (await inner.listRoom(ROOM))[0]?.sentAt === 5)
@@ -529,7 +544,7 @@ describe('across tabs', () => {
       b.deliver(scMessage(1))
       await waitFor(() => a.ids().length === 1 && b.ids().length === 1 && a.superchats.superChatStorageError.value)
       failing = false
-      b.superchats.markSuperChats(['superchat:1001:1'], { read: true })
+      b.superchats.markSuperChats([idOf(1)], { read: true })
       await waitFor(() => a.superchats.superChats.value[0]?.read)
       // No longer pinned from memory: a later purge elsewhere removes it here as well.
       await b.superchats.purgeSuperChats({ roomId: ROOM, before: Date.now() + 60_000 })
