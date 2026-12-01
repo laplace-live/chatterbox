@@ -80,8 +80,8 @@ function UnlockChipButton({ notices }: { notices: UnlockNotice[] }) {
         </button>
       </PopoverTrigger>
       <PopoverContent side='top' align='end' className='w-max max-w-[min(360px,calc(100vw-24px))] p-3 text-[13px]'>
-        {/* keep-all: CJK wraps at the comma instead of mid-phrase. */}
-        <ul class='m-0 flex list-none flex-col gap-2 p-0 break-keep'>
+        {/* keep-all wraps CJK at the comma, not mid-phrase; break-words still splits a phrase wider than the popover. */}
+        <ul class='m-0 flex list-none flex-col gap-2 p-0 break-words break-keep'>
           {notices.map(n => (
             <li key={n.detail}>
               {n.detail}
