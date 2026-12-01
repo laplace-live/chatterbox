@@ -1,4 +1,14 @@
-import { parseSuperChat } from '@laplace.live/chat-sdk'
+import type { Gift } from '@laplace.live/chat-sdk'
+import {
+  parseLotteryResult,
+  parseLotteryStart,
+  parseRedEnvelopeResult,
+  parseRedEnvelopeStart,
+  parseSendGift,
+  parseSendGiftV2,
+  parseSuperChat,
+  parseUserToastMsgV2,
+} from '@laplace.live/chat-sdk'
 import { computed, effect, signal } from '@preact/signals'
 
 import type { LiveMessageMap } from './live-messages'
@@ -6,10 +16,12 @@ import type { LiveMessageMap } from './live-messages'
 import { ensureRoomId, getCsrfToken } from './api'
 import {
   getLiveEventStore,
+  type LiveEvent,
   type LiveEventMarks,
   type LiveEventScope,
   type LiveEventStore,
   mergeCaptured,
+  type StoredLiveEvent,
   type StoredSuperChat,
 } from './live-event-db'
 import { onLiveMessage } from './live-messages'
@@ -23,50 +35,66 @@ const LOG_LABEL = '醒目留言'
 const CHANNEL_NAME = 'laplace-chatterbox:live-events'
 const PEER_RELOAD_DELAY_MS = 100
 
-/** The current room's 醒目留言, newest first. */
-export const superChats = signal<StoredSuperChat[]>([])
+/** The current room's recorded events, newest first. */
+export const liveEvents = signal<StoredLiveEvent[]>([])
 /** The current room's records have been read from storage. */
-export const superChatsLoaded = signal(false)
+export const liveEventsLoaded = signal(false)
 /** Bumps when a re-read from storage changes which rows the list holds, so a view can drop stale row measurements. */
-export const superChatListVersion = signal(0)
+export const liveEventListVersion = signal(0)
 /** Why records aren't persisting (the list keeps working until reload); null while storage works. */
-export const superChatStorageError = signal<string | null>(null)
-/** Ids being relayed right now. */
+export const liveEventStorageError = signal<string | null>(null)
+/** 醒目留言 ids being relayed right now. */
 export const superChatsSending = signal<ReadonlySet<string>>(new Set())
 
-/** Unread 醒目留言 in the current room, newest first. */
-export const unreadSuperChats = computed(() => superChats.value.filter(sc => !sc.read))
 /** How many 醒目留言 in the current room are unread. */
-export const superChatUnreadCount = computed(() => unreadSuperChats.value.length)
+export const superChatUnreadCount = computed(
+  () => liveEvents.value.filter(event => event.type === 'superchat' && !event.read).length
+)
 
 function positive(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
 }
 
-/** Map B站's message to a stored record; null when there's no room to file it under. */
-export function superChatFromMessage(
-  msg: LiveMessageMap['SUPER_CHAT_MESSAGE'],
+/** A LAPLACE Chat parser for one B站 command; a 盲盒 batch parses to several gifts. */
+type Parse<M> = (msg: M, room: number, idx: number) => LiveEvent | LiveEvent[]
+
+/** Keep only paid gifts: free (银瓜子) ones flood busy rooms, and LAPLACE Chat doesn't keep them either. */
+function paidOnly<M>(parse: (msg: M, room: number, idx: number) => Gift | Gift[]): Parse<M> {
+  return (msg, room, idx) =>
+    [parse(msg, room, idx)].flat().filter(gift => gift.coinType === 'gold' && gift.priceNormalized > 0)
+}
+
+const parsePaidGift = paidOnly(parseSendGift)
+const parsePaidGiftV2 = paidOnly(parseSendGiftV2)
+
+/** Parse B站's message into stored records, filed under its room or else `fallbackRoomId`; none without a room. */
+export function liveEventsFromMessage<M extends object>(
+  msg: M,
+  parse: Parse<M>,
   fallbackRoomId: number | null
-): StoredSuperChat | null {
-  const room = positive(msg.roomid) ?? fallbackRoomId
+): StoredLiveEvent[] {
+  const room = ('roomid' in msg ? positive(msg.roomid) : null) ?? fallbackRoomId
+  if (room === null) return []
   // A tab watches one room: index 0 of the rooms a LAPLACE Chat dashboard watches.
-  return room === null ? null : { ...parseSuperChat(msg, room, 0), sentAt: null }
+  return [parse(msg, room, 0)].flat().map(event => ({ ...event, read: false, sentAt: null, deleted: false }))
 }
 
-function newestFirst(a: StoredSuperChat, b: StoredSuperChat): number {
-  return b.timestampNormalized - a.timestampNormalized || b.scId - a.scId
+function newestFirst(a: StoredLiveEvent, b: StoredLiveEvent): number {
+  return b.timestampNormalized - a.timestampNormalized || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)
 }
 
-function inScope(sc: StoredSuperChat, { roomId, before }: LiveEventScope): boolean {
-  return (roomId === undefined || sc.origin === roomId) && (before === undefined || sc.timestampNormalized < before)
+function inScope(event: StoredLiveEvent, { roomId, before }: LiveEventScope): boolean {
+  return (
+    (roomId === undefined || event.origin === roomId) && (before === undefined || event.timestampNormalized < before)
+  )
 }
 
 /** Ids of the listed 醒目留言 among a room's `scIds`. */
 function listedIds(room: number, scIds: readonly number[]): string[] {
-  return superChats
+  return liveEvents
     .peek()
-    .filter(sc => sc.origin === room && scIds.includes(sc.scId))
-    .map(sc => sc.id)
+    .filter(event => event.type === 'superchat' && event.origin === room && scIds.includes(event.scId))
+    .map(event => event.id)
 }
 
 let started = false
@@ -87,15 +115,15 @@ const unsavedMarks = new Map<string, Partial<LiveEventMarks>>()
 const MARK_FIELDS = ['read', 'sentAt', 'deleted'] as const
 
 function reportStorageError(err: unknown): void {
-  if (superChatStorageError.peek() === null) console.error('[LAPLACE Chatterbox] superchat storage failed:', err)
-  superChatStorageError.value = err instanceof Error ? err.message : String(err)
+  if (liveEventStorageError.peek() === null) console.error('[LAPLACE Chatterbox] live event storage failed:', err)
+  liveEventStorageError.value = err instanceof Error ? err.message : String(err)
 }
 
 function forgetUnsavedIn(scope: LiveEventScope): void {
-  for (const sc of superChats.peek()) {
-    if (!inScope(sc, scope)) continue
-    unsavedIds.delete(sc.id)
-    unsavedMarks.delete(sc.id)
+  for (const event of liveEvents.peek()) {
+    if (!inScope(event, scope)) continue
+    unsavedIds.delete(event.id)
+    unsavedMarks.delete(event.id)
   }
 }
 
@@ -126,57 +154,59 @@ function applyToMemory(op: () => void): void {
 }
 
 /** Add or refresh one record in the list; an existing row keeps this tab's marks. */
-function upsertMemory(event: StoredSuperChat): void {
-  const list = superChats.peek()
-  const index = list.findIndex(sc => sc.id === event.id)
+function upsertMemory(event: StoredLiveEvent): void {
+  const list = liveEvents.peek()
+  const index = list.findIndex(item => item.id === event.id)
   if (index === -1) {
-    superChats.value = [event, ...list].sort(newestFirst)
+    liveEvents.value = [event, ...list].sort(newestFirst)
     return
   }
   const next = list.slice()
   next[index] = mergeCaptured(list[index], event)
-  superChats.value = next
+  liveEvents.value = next
 }
 
 function markMemory(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
   const wanted = new Set(ids)
   let changed = false
-  const next = superChats.peek().map(sc => {
-    if (!wanted.has(sc.id)) return sc
+  const next = liveEvents.peek().map(event => {
+    if (!wanted.has(event.id)) return event
     changed = true
-    return { ...sc, ...marks }
+    return { ...event, ...marks }
   })
-  if (changed) superChats.value = next
+  if (changed) liveEvents.value = next
 }
 
 async function load(room: number): Promise<void> {
   const seq = ++loadSeq
   roomId = room
   loaded = false
-  let rows: StoredSuperChat[] | null = null
+  let rows: StoredLiveEvent[] | null = null
   try {
     if (store) rows = await store.listRoom(room)
   } catch (err) {
     reportStorageError(err)
   }
   if (seq !== loadSeq) return
-  const previous = superChats.peek()
-  let next: StoredSuperChat[]
+  const previous = liveEvents.peek()
+  let next: StoredLiveEvent[]
   if (rows === null) {
     next = previous.slice()
   } else {
     // Storage wins wherever it has a record; memory only fills in captures and marks whose write failed.
-    for (const sc of rows) unsavedIds.delete(sc.id)
-    next = [...rows, ...previous.filter(sc => unsavedIds.has(sc.id))].map(sc => {
-      const pending = unsavedMarks.get(sc.id)
-      return pending ? { ...sc, ...pending } : sc
+    for (const event of rows) unsavedIds.delete(event.id)
+    next = [...rows, ...previous.filter(event => unsavedIds.has(event.id))].map(event => {
+      const pending = unsavedMarks.get(event.id)
+      return pending ? { ...event, ...pending } : event
     })
   }
   next.sort(newestFirst)
-  superChats.value = next
+  liveEvents.value = next
   loaded = true
-  superChatsLoaded.value = true
-  if (next.length !== previous.length || next.some((sc, i) => sc.id !== previous[i].id)) superChatListVersion.value++
+  liveEventsLoaded.value = true
+  if (next.length !== previous.length || next.some((event, i) => event.id !== previous[i].id)) {
+    liveEventListVersion.value++
+  }
   for (const op of pendingOps.splice(0)) op()
 }
 
@@ -208,20 +238,22 @@ function onPeerMessage(event: MessageEvent): void {
 }
 
 // Runs inside B站's JSON.parse: read the payload now (B站 renders the same object), defer the rest.
-function captureSuperChat(msg: LiveMessageMap['SUPER_CHAT_MESSAGE']): void {
-  const event = superChatFromMessage(msg, cachedRoomId.peek())
-  if (!event) return
+function capture<M extends object>(msg: M, parse: Parse<M>): void {
+  const events = liveEventsFromMessage(msg, parse, cachedRoomId.peek())
+  if (events.length === 0) return
   queueMicrotask(() => {
-    // A copy storage lacks may carry marks made meanwhile; storing that copy keeps them once storage recovers.
-    const current = event.origin === roomId ? superChats.peek().find(sc => sc.id === event.id) : undefined
-    store?.putCaptured(current ? mergeCaptured(current, event) : event).then(
-      () => unsavedIds.delete(event.id),
-      err => {
-        unsavedIds.add(event.id)
-        reportStorageError(err)
-      }
-    )
-    if (event.origin === roomId) applyToMemory(() => upsertMemory(event))
+    for (const event of events) {
+      // A copy storage lacks may carry marks made meanwhile; storing that copy keeps them once storage recovers.
+      const current = event.origin === roomId ? liveEvents.peek().find(item => item.id === event.id) : undefined
+      store?.putCaptured(current ? mergeCaptured(current, event) : event).then(
+        () => unsavedIds.delete(event.id),
+        err => {
+          unsavedIds.add(event.id)
+          reportStorageError(err)
+        }
+      )
+      if (event.origin === roomId) applyToMemory(() => upsertMemory(event))
+    }
   })
 }
 
@@ -248,8 +280,8 @@ function captureSuperChatDelete(msg: LiveMessageMap['SUPER_CHAT_MESSAGE_DELETE']
   })
 }
 
-/** Set this viewer's marks on 醒目留言 of the current room, here, in storage and in other tabs. */
-export function markSuperChats(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
+/** Set this viewer's marks on events of the current room, here, in storage and in other tabs. */
+export function markLiveEvents(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
   if (ids.length === 0) return
   markMemory(ids, marks)
   if (!loaded) pendingOps.push(() => markMemory(ids, marks))
@@ -257,11 +289,6 @@ export function markSuperChats(ids: readonly string[], marks: Partial<LiveEventM
   void saveMarks(ids, marks).then(saved => {
     if (saved) notifyPeers(room)
   })
-}
-
-export function toggleSuperChatRead(id: string): void {
-  const sc = superChats.peek().find(item => item.id === id)
-  if (sc) markSuperChats([id], { read: !sc.read })
 }
 
 function setSending(id: string, sending: boolean): void {
@@ -293,7 +320,7 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
       onPosted: () => {
         if (marked) return
         marked = true
-        markSuperChats([sc.id], { sentAt: Date.now() })
+        markLiveEvents([sc.id], { sentAt: Date.now() })
       },
     })
     if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
@@ -304,23 +331,23 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
   }
 }
 
-/** How many stored 醒目留言 `scope` covers. */
-export async function countSuperChats(scope: LiveEventScope): Promise<number> {
-  if (!store) return superChats.peek().filter(sc => inScope(sc, scope)).length
+/** How many stored events `scope` covers. */
+export async function countLiveEvents(scope: LiveEventScope): Promise<number> {
+  if (!store) return liveEvents.peek().filter(event => inScope(event, scope)).length
   const unsaved = await unsavedIn(store, scope)
   return (await store.count(scope)) + unsaved.length
 }
 
-/** In-memory 醒目留言 in `scope` that storage still lacks, which storage's own counts miss. */
-async function unsavedIn(from: LiveEventStore, scope: LiveEventScope): Promise<StoredSuperChat[]> {
+/** In-memory events in `scope` that storage still lacks, which storage's own counts miss. */
+async function unsavedIn(from: LiveEventStore, scope: LiveEventScope): Promise<StoredLiveEvent[]> {
   if (unsavedIds.size === 0 || roomId === null) return []
   // Another tab may have saved some since this one failed to, and storage counts those already.
-  for (const sc of await from.listRoom(roomId)) unsavedIds.delete(sc.id)
-  return superChats.peek().filter(sc => unsavedIds.has(sc.id) && inScope(sc, scope))
+  for (const event of await from.listRoom(roomId)) unsavedIds.delete(event.id)
+  return liveEvents.peek().filter(event => unsavedIds.has(event.id) && inScope(event, scope))
 }
 
-/** Delete stored 醒目留言 in `scope` from every tab; resolves with how many went. */
-export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
+/** Delete stored events in `scope` from every tab; resolves with how many went. */
+export async function purgeLiveEvents(scope: LiveEventScope): Promise<number> {
   let removed: number
   if (store) {
     const unsaved = (await unsavedIn(store, scope)).length
@@ -329,32 +356,40 @@ export async function purgeSuperChats(scope: LiveEventScope): Promise<number> {
     if (roomId !== null) await load(roomId)
     notifyPeers(scope.roomId ?? null, scope)
   } else {
-    const kept = superChats.peek().filter(sc => !inScope(sc, scope))
-    removed = superChats.peek().length - kept.length
-    superChats.value = kept
+    const kept = liveEvents.peek().filter(event => !inScope(event, scope))
+    removed = liveEvents.peek().length - kept.length
+    liveEvents.value = kept
   }
-  appendLog(`🧹 已删除 ${removed} 条醒目留言记录`)
+  appendLog(`🧹 已删除 ${removed} 条礼物记录`)
   return removed
 }
 
-/** Record this room's 醒目留言 as B站 parses them and keep {@link superChats} on the current room. */
-export function startSuperChats(): void {
+/** Record this room's paid events as B站 parses them and keep {@link liveEvents} on the current room. */
+export function startLiveEvents(): void {
   if (started) return
   started = true
   store = getLiveEventStore()
-  if (!store) superChatStorageError.value = '当前环境不支持 IndexedDB'
+  if (!store) liveEventStorageError.value = '当前环境不支持 IndexedDB'
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(CHANNEL_NAME)
     channel.onmessage = onPeerMessage
   }
   disposers.push(
-    onLiveMessage('SUPER_CHAT_MESSAGE', captureSuperChat),
+    onLiveMessage('SUPER_CHAT_MESSAGE', msg => capture(msg, parseSuperChat)),
     onLiveMessage('SUPER_CHAT_MESSAGE_DELETE', captureSuperChatDelete),
+    onLiveMessage('SEND_GIFT', msg => capture(msg, parsePaidGift)),
+    // How B站 sends most gifts now: protobuf, with a 盲盒 batch in one message.
+    onLiveMessage('SEND_GIFT_V2', msg => capture(msg, parsePaidGiftV2)),
+    onLiveMessage('USER_TOAST_MSG_V2', msg => capture(msg, parseUserToastMsgV2)),
+    onLiveMessage('POPULARITY_RED_POCKET_V2_START', msg => capture(msg, parseRedEnvelopeStart)),
+    onLiveMessage('POPULARITY_RED_POCKET_V2_WINNER_LIST', msg => capture(msg, parseRedEnvelopeResult)),
+    onLiveMessage('ANCHOR_LOT_START', msg => capture(msg, parseLotteryStart)),
+    onLiveMessage('ANCHOR_LOT_AWARD', msg => capture(msg, parseLotteryResult)),
     effect(() => {
       const room = cachedRoomId.value
       if (room === null || room === roomId) return
-      superChats.value = []
-      superChatsLoaded.value = false
+      liveEvents.value = []
+      liveEventsLoaded.value = false
       pendingOps = []
       unsavedIds.clear()
       unsavedMarks.clear()
@@ -363,7 +398,7 @@ export function startSuperChats(): void {
   )
 }
 
-export function stopSuperChats(): void {
+export function stopLiveEvents(): void {
   if (!started) return
   started = false
   for (const dispose of disposers.splice(0)) dispose()
@@ -377,6 +412,6 @@ export function stopSuperChats(): void {
   pendingOps = []
   unsavedIds.clear()
   unsavedMarks.clear()
-  superChats.value = []
-  superChatsLoaded.value = false
+  liveEvents.value = []
+  liveEventsLoaded.value = false
 }

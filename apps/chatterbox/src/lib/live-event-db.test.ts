@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { parseSuperChat } from '@laplace.live/chat-sdk'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
+import { keyOf, storedLiveEvent } from '../testing/stored-live-event'
 import { superChatMessage } from '../testing/super-chat-message'
 import { createLiveEventStore, isStoredLiveEvent, type StoredSuperChat } from './live-event-db'
 
@@ -16,6 +17,9 @@ function superChat(
   const parsed = parseSuperChat(superChatMessage({ id: scId, ts: scId, message: `第 ${scId} 条` }), room, 0)
   return { ...parsed, sentAt: null, ...overrides }
 }
+
+const gift = (id: string, fields: object = {}) =>
+  storedLiveEvent({ type: 'gift', id, origin: ROOM, message: '小花花', timestampNormalized: 1000, ...fields })
 
 const newStore = () => createLiveEventStore(new IDBFactory(), IDBKeyRange)
 
@@ -62,8 +66,8 @@ describe('createLiveEventStore', () => {
     await store.putCaptured(superChat(1))
     await store.putCaptured(superChat(2, { room: OTHER_ROOM }))
     await store.putCaptured(superChat(2))
-    expect((await store.listRoom(ROOM)).map(sc => sc.scId)).toEqual([1, 2, 3])
-    expect((await store.listRoom(OTHER_ROOM)).map(sc => sc.scId)).toEqual([2])
+    expect((await store.listRoom(ROOM)).map(keyOf)).toEqual([1, 2, 3])
+    expect((await store.listRoom(OTHER_ROOM)).map(keyOf)).toEqual([2])
   })
 
   test('a redelivered event keeps the viewer’s marks and B站’s deletion', async () => {
@@ -93,6 +97,14 @@ describe('createLiveEventStore', () => {
     expect(await store.findSuperChatIds(OTHER_ROOM, [1, 2])).toEqual([superChat(1, { room: OTHER_ROOM }).id])
   })
 
+  test('lists every kind together; deletions find only 醒目留言', async () => {
+    const store = newStore()
+    await store.putCaptured(superChat(1))
+    await store.putCaptured(gift('g', { timestampNormalized: 2000 }))
+    expect((await store.listRoom(ROOM)).map(event => event.type)).toEqual(['superchat', 'gift'])
+    expect(await store.findSuperChatIds(ROOM, [1])).toEqual([superChat(1).id])
+  })
+
   test('counts and purges one room, optionally only events older than a cutoff', async () => {
     const store = newStore()
     for (const scId of [1, 2, 3]) await store.putCaptured(superChat(scId))
@@ -102,7 +114,7 @@ describe('createLiveEventStore', () => {
     // Strictly older: the event sent exactly at the cutoff stays.
     expect(await store.count({ roomId: ROOM, before: 2000 })).toBe(1)
     expect(await store.purge({ roomId: ROOM, before: 2000 })).toBe(1)
-    expect((await store.listRoom(ROOM)).map(sc => sc.scId)).toEqual([2, 3])
+    expect((await store.listRoom(ROOM)).map(keyOf)).toEqual([2, 3])
     expect(await store.listRoom(OTHER_ROOM)).toHaveLength(1)
 
     expect(await store.purge({ roomId: ROOM })).toBe(2)
@@ -155,16 +167,17 @@ describe('createLiveEventStore', () => {
 })
 
 describe('isStoredLiveEvent', () => {
-  test('accepts a well-formed record', () => {
+  test('accepts a well-formed record of each kind', () => {
     expect(isStoredLiveEvent(superChat(1))).toBe(true)
     expect(isStoredLiveEvent(superChat(1, { sentAt: 1 }))).toBe(true)
+    expect(isStoredLiveEvent(gift('g'))).toBe(true)
   })
 
   test('rejects rows from another schema', () => {
     expect(isStoredLiveEvent(null)).toBe(false)
     expect(isStoredLiveEvent(v1Row(ROOM, 1))).toBe(false)
-    expect(isStoredLiveEvent({ ...superChat(1), type: 'gift' })).toBe(false)
-    expect(isStoredLiveEvent({ ...superChat(1), price: '30' })).toBe(false)
+    expect(isStoredLiveEvent({ ...superChat(1), type: 'message' })).toBe(false)
+    expect(isStoredLiveEvent({ ...superChat(1), timestampNormalized: '1' })).toBe(false)
     expect(isStoredLiveEvent({ ...superChat(1), sentAt: undefined })).toBe(false)
   })
 })

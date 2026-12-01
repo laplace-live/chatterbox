@@ -9,6 +9,7 @@ import { startCopyNinja, stopCopyNinja } from '../lib/copy-ninja/client'
 import { copyNinjaEnabled, copyNinjaServerUrl, copyNinjaToken } from '../lib/copy-ninja/settings'
 import { startDanmakuDirect, stopDanmakuDirect } from '../lib/danmaku-direct'
 import { startLaplaceChatRelay, stopLaplaceChatRelay } from '../lib/laplace-chat/room-relay'
+import { startLiveEvents, stopLiveEvents } from '../lib/live-events'
 import { loop } from '../lib/loop'
 import { PLAYER_WATERMARK_SELECTOR } from '../lib/player-dom'
 import {
@@ -23,7 +24,6 @@ import {
   laplaceChatRelayEnabled,
   optimizeLayout,
 } from '../lib/store'
-import { startSuperChats, stopSuperChats } from '../lib/superchats'
 import { startUserBlacklistHijack, stopUserBlacklistHijack } from '../lib/user-blacklist'
 import { startVisionController, stopVisionController } from '../lib/vision/controller'
 import { AudioOnlyControls } from './audio-only-controls'
@@ -83,10 +83,10 @@ export function AppRoom() {
     return () => stopLaplaceChatRelay()
   }, [laplaceChatRelayEnabled.value])
 
-  // Always-on: the 礼物 tab lists every 醒目留言 seen in this room, even while the panel is closed.
+  // Always-on: the 礼物 tab lists every paid event seen in this room, even while the panel is closed.
   useEffect(() => {
-    startSuperChats()
-    return () => stopSuperChats()
+    startLiveEvents()
+    return () => stopLiveEvents()
   }, [])
 
   // Always-on so users can pre-blacklist spammers via the chat-item menu even while 自动融入 is off.

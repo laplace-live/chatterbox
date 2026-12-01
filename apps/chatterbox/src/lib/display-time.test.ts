@@ -8,7 +8,6 @@ const load = (forceCst?: boolean) =>
     forceCst === undefined ? [] : [['forceCstTime', forceCst]]
   )
 
-const MINUTE = 60_000
 // 2026-11-29 00:05:09 in GMT+8 is still 2026-11-28 08:05:09 in Los Angeles (PST).
 const TS = Date.UTC(2026, 10, 28, 16, 5, 9)
 
@@ -46,23 +45,16 @@ describe('formatDateTime', () => {
   })
 })
 
-describe('formatCompactTime', () => {
-  test('shows only the time for today', async () => {
-    expect((await load(true)).formatCompactTime(TS, TS + 30 * MINUTE)).toBe('00:05')
-    expect((await load(false)).formatCompactTime(TS, TS + 30 * MINUTE)).toBe('08:05')
+describe('zonedTimes', () => {
+  test('adds GMT+8 below the browser time zone', async () => {
+    expect((await load()).zonedTimes(TS)).toEqual([
+      { zone: 'PST', date: '2026/11/28周六', time: '08:05:09' },
+      { zone: 'GMT+8', date: '2026/11/29周日', time: '00:05:09' },
+    ])
   })
 
-  test('judges "today" in the display time zone', async () => {
-    // Ten minutes earlier is the previous day in GMT+8 but the same day in Los Angeles.
-    expect((await load(true)).formatCompactTime(TS, TS - 10 * MINUTE)).toBe('11-29 00:05')
-    expect((await load(false)).formatCompactTime(TS, TS - 10 * MINUTE)).toBe('08:05')
-  })
-
-  test('keeps the year only for other years', async () => {
-    // 2027-01-01 00:00 UTC is already 2027 in GMT+8 but still 2026 in Los Angeles.
-    const newYear = Date.UTC(2027, 0, 1)
-    expect((await load(true)).formatCompactTime(TS, newYear)).toBe('2026-11-29 00:05')
-    expect((await load(false)).formatCompactTime(TS, newYear)).toBe('11-28 08:05')
+  test('shows only GMT+8 when forced', async () => {
+    expect((await load(true)).zonedTimes(TS)).toEqual([{ zone: 'GMT+8', date: '2026/11/29周日', time: '00:05:09' }])
   })
 })
 

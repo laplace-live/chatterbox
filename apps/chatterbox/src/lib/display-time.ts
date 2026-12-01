@@ -39,19 +39,49 @@ function wallClock(ts: number) {
 
 const pad2 = (n: number) => String(n).padStart(2, '0')
 
-/** `HH:mm` today, `MM-DD HH:mm` this year, else `YYYY-MM-DD HH:mm`; "today" is judged in the display time zone. */
-export function formatCompactTime(ts: number, now = Date.now()): string {
-  const t = wallClock(ts)
-  const today = wallClock(now)
-  const time = `${pad2(t.hour)}:${pad2(t.minute)}`
-  const thisYear = t.year === today.year
-  if (thisYear && t.month === today.month && t.day === today.day) return time
-  const date = `${pad2(t.month)}-${pad2(t.day)}`
-  return thisYear ? `${date} ${time}` : `${t.year}-${date} ${time}`
-}
-
 /** `YYYY-MM-DD-HH-mm-ss` in the display time zone; no `:`, which Windows and macOS Finder reject in filenames. */
 export function fileTimestamp(ts = Date.now()): string {
   const t = wallClock(ts)
   return [t.year, pad2(t.month), pad2(t.day), pad2(t.hour), pad2(t.minute), pad2(t.second)].join('-')
+}
+
+/** A time's date, clock and zone label in one time zone (the browser's when omitted), as LAPLACE Chat's tooltips show. */
+export interface ZonedTime {
+  /** Short label such as `PST` or `GMT+8`. */
+  zone: string
+  /** `2026/11/29周日`. */
+  date: string
+  /** `08:04:08`. */
+  time: string
+}
+
+function zonedTime(date: Date, timeZone?: string): ZonedTime {
+  const zone = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'short' })
+    .formatToParts(date)
+    .find(part => part.type === 'timeZoneName')
+  return {
+    zone: zone?.value ?? '',
+    date: date.toLocaleDateString('zh-CN', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      weekday: 'short',
+    }),
+    time: date.toLocaleTimeString('zh-CN', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }),
+  }
+}
+
+/** `ts` in the display time zone, then in GMT+8 too when that's a different clock. */
+export function zonedTimes(ts: number): ZonedTime[] {
+  const date = new Date(ts)
+  if (forceCstTime.value) return [zonedTime(date, CST_TIMEZONE)]
+  const local = zonedTime(date)
+  return date.getTimezoneOffset() === -CST_OFFSET_MS / 60_000 ? [local] : [local, zonedTime(date, CST_TIMEZONE)]
 }

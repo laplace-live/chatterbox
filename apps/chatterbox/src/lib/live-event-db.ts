@@ -1,6 +1,17 @@
-import type { SuperChat } from '@laplace.live/chat-sdk'
+import type {
+  Gift,
+  LotteryResult,
+  LotteryStart,
+  RedEnvelopeResult,
+  RedEnvelopeStart,
+  SuperChat,
+  Toast,
+} from '@laplace.live/chat-sdk'
 
 import { isRecord } from './utils'
+
+/** The LAPLACE Chat events the 礼物 tab records. */
+export type LiveEvent = SuperChat | Gift | Toast | RedEnvelopeStart | RedEnvelopeResult | LotteryStart | LotteryResult
 
 /** Marks that outlive B站 delivering an event again: the viewer's read and sent state, and B站's deletion. */
 export interface LiveEventMarks {
@@ -10,11 +21,24 @@ export interface LiveEventMarks {
   deleted: boolean
 }
 
-/** A 醒目留言 exactly as LAPLACE Chat records it, so it can be backfilled there, plus our marks. */
+/** An event exactly as LAPLACE Chat records it, so it can be backfilled there, plus our marks. */
+export type StoredLiveEvent = LiveEvent & LiveEventMarks
+
 export type StoredSuperChat = SuperChat & LiveEventMarks
 
-/** Every stored event kind; gifts and 大航海 toasts join this union later. */
-export type StoredLiveEvent = StoredSuperChat
+/** What the 礼物 tab files an event under; a draw's start and result share one. */
+export type LiveEventKind = 'superchat' | 'gift' | 'toast' | 'red-envelope' | 'lottery'
+
+/** Every recorded event type with its kind; storage rejects any type missing here. */
+export const LIVE_EVENT_KIND: Readonly<Record<LiveEvent['type'], LiveEventKind>> = {
+  superchat: 'superchat',
+  gift: 'gift',
+  toast: 'toast',
+  'red-envelope-start': 'red-envelope',
+  'red-envelope-result': 'red-envelope',
+  'lottery-start': 'lottery',
+  'lottery-result': 'lottery',
+}
 
 /** Events a purge or count covers. */
 export interface LiveEventScope {
@@ -50,20 +74,18 @@ function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
+/** Checks the fields every kind shares; the rest is what LAPLACE Chat's parsers wrote. */
 export function isStoredLiveEvent(value: unknown): value is StoredLiveEvent {
-  if (!isRecord(value) || value.type !== 'superchat') return false
   return (
+    isRecord(value) &&
+    typeof value.type === 'string' &&
+    Object.hasOwn(LIVE_EVENT_KIND, value.type) &&
     typeof value.id === 'string' &&
     isFiniteNumber(value.origin) &&
-    isFiniteNumber(value.scId) &&
     isFiniteNumber(value.uid) &&
     typeof value.username === 'string' &&
     typeof value.message === 'string' &&
-    isFiniteNumber(value.price) &&
-    isFiniteNumber(value.priceNormalized) &&
-    isFiniteNumber(value.timestamp) &&
     isFiniteNumber(value.timestampNormalized) &&
-    isRecord(value.medal) &&
     typeof value.read === 'boolean' &&
     (value.sentAt === null || isFiniteNumber(value.sentAt)) &&
     typeof value.deleted === 'boolean'
