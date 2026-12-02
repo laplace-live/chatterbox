@@ -32,8 +32,63 @@ export function isIdleRate(rate: number): boolean {
   return Math.abs(rate - 1) < IDLE_RATE_OFFSET * 1.5
 }
 
+/** Whether `duration` is a live stream's (Infinity, or NaN on mpegts.js before metadata) rather than a recording's. */
+export function isLiveDuration(duration: number): boolean {
+  return !(Number.isFinite(duration) && duration > 0)
+}
+
+/** `HTMLMediaElement.buffered` as ascending `[start, end]` pairs, in seconds. */
+export type BufferedRanges = ReadonlyArray<readonly [number, number]>
+
+/** Seconds buffered after `currentTime`, holes excluded: what plays before a stall once holes are skipped. */
+export function bufferedAhead(ranges: BufferedRanges, currentTime: number): number {
+  let total = 0
+  for (const [start, end] of ranges) total += Math.max(0, end - Math.max(start, currentTime))
+  return total
+}
+
+// Chrome stalls up to ~0.2 s short of a range's end.
+const HOLE_STALL_SLACK = 0.3
+// B站's holes are skipped segments: usually 0.2–3.2 s, 20–50 s after a download stall. Wider spans are left to B站.
+const MAX_HOLE_SKIP = 60
+// Land just inside the next range, as hls.js does.
+const HOLE_LANDING = 0.05
+
+/** Where to seek when playback is stuck at a hole in `ranges`: just inside the next range, or `null` if no hole is in reach. */
+export function findHoleSkip(ranges: BufferedRanges, currentTime: number): number | null {
+  for (const [start, end] of ranges) {
+    if (end <= currentTime + HOLE_STALL_SLACK) continue
+    if (start <= currentTime) return null
+    return start - currentTime <= MAX_HOLE_SKIP ? Math.min(start + HOLE_LANDING, end) : null
+  }
+  return null
+}
+
+/** Span of {@link createBufferLowTracker}; must cover a full HLS burst cycle (B站 lands ~2 s of media every ~2 s, gaps up to ~4 s). */
+export const BUFFER_LOW_WINDOW_MS = 5000
+
+/** Sliding minimum of buffer readings, the level speed-ups are judged on (`bufferLow`). */
+export function createBufferLowTracker(windowMs = BUFFER_LOW_WINDOW_MS) {
+  let samples: Array<{ t: number; len: number }> = []
+  return {
+    /** Record `len` seconds read at `t` ms; returns the lowest reading within the window. */
+    push(t: number, len: number): number {
+      samples.push({ t, len })
+      while (samples[0].t <= t - windowMs) samples.shift()
+      let low = len
+      for (const s of samples) low = Math.min(low, s.len)
+      return low
+    },
+    reset(): void {
+      samples = []
+    },
+  }
+}
+
 /** Options for {@link decidePlaybackRate}. */
 export interface RateDecisionOptions {
+  /** Lowest `bufferLen` over the last few seconds (default `bufferLen`); speed-ups key off it, so a segment burst can't trigger one. */
+  bufferLow?: number
   /** Restrict live decisions to the idle rates (hidden tab without `autoSeekWhenHidden`): latency holds, nothing audibly speeds up or slows down. */
   idleOnly?: boolean
   /** Idle at 0.99x/1.01x instead of exactly 1x so Chrome's time-stretcher never switches off (`autoSeekAvoidPops`). Default true. */
@@ -51,10 +106,10 @@ export function decidePlaybackRate(
   bufferLen: number,
   threshold: number,
   duration: number,
-  { idleOnly = false, avoidPops = true }: RateDecisionOptions = {}
+  { bufferLow = bufferLen, idleOnly = false, avoidPops = true }: RateDecisionOptions = {}
 ): number | null {
   // Recording / round-play guard: finite duration ⇒ not live ⇒ hold 1x.
-  if (Number.isFinite(duration) && duration > 0) return 1
+  if (!isLiveDuration(duration)) return 1
 
   if (!Number.isFinite(threshold) || threshold <= 0) return null
 
@@ -63,14 +118,14 @@ export function decidePlaybackRate(
   const idleSlow = avoidPops ? IDLE_SLOW_RATE : 1
   const idleFast = avoidPops ? IDLE_FAST_RATE : 1
 
-  if (idleOnly) return bufferLen > effectiveThreshold ? idleFast : idleSlow
+  if (idleOnly) return bufferLow > effectiveThreshold ? idleFast : idleSlow
 
   // Slowdown first: an imminent stall is more user-visible than slightly-high latency.
   for (const [bufThres, rate] of SLOWDOWN_LADDER) {
     if (bufferLen < bufThres) return rate
   }
 
-  const over = bufferLen - effectiveThreshold
+  const over = bufferLow - effectiveThreshold
   for (const [delta, rate] of SPEEDUP_LADDER) {
     if (over > delta) return rate
   }

@@ -3,7 +3,7 @@ import { cn } from 'cn'
 import { useEffect, useRef } from 'preact/hooks'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
-import { isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
+import { BUFFER_LOW_WINDOW_MS, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
@@ -20,6 +20,7 @@ import {
   autoSeekAvoidPops,
   autoSeekBufferThreshold,
   autoSeekCurrentBufferLen,
+  autoSeekCurrentBufferLow,
   autoSeekCurrentRate,
   autoSeekEnabled,
   autoSeekWhenHidden,
@@ -165,6 +166,7 @@ function remoteRulesStale(): boolean {
 
 interface AutoSeekMetricsProps {
   bufferLen: number
+  bufferLow: number
   rate: number
   threshold: number
 }
@@ -174,8 +176,9 @@ interface AutoSeekMetricsProps {
  * Colour: red = below slowdown threshold, amber = above target, green = near target.
  */
 function AutoSeekMetrics(props: AutoSeekMetricsProps) {
-  const { bufferLen, rate, threshold } = props
-  const delta = bufferLen - threshold
+  const { bufferLen, bufferLow, rate, threshold } = props
+  // The target holds the recent low, not the instantaneous level (see `createBufferLowTracker`).
+  const delta = bufferLow - threshold
   const bufferColor = bufferLen < 0.2 ? '#f44' : delta > 1 ? '#e8a200' : '#36a185'
   const rateColor = isIdleRate(rate) ? '#666' : rate > 1 ? '#e8a200' : '#f44'
   return (
@@ -185,7 +188,8 @@ function AutoSeekMetrics(props: AutoSeekMetricsProps) {
           当前延迟 <span style={{ color: bufferColor, fontWeight: 600 }}>{bufferLen.toFixed(2)} 秒</span>
           <span class='text-ga6'>
             {' '}
-            (目标 {threshold.toFixed(2)}，差 {delta >= 0 ? '+' : ''}
+            (近 {BUFFER_LOW_WINDOW_MS / 1000} 秒最低 {bufferLow.toFixed(2)}，目标 {threshold.toFixed(2)}，差{' '}
+            {delta >= 0 ? '+' : ''}
             {delta.toFixed(2)})
           </span>
         </div>
@@ -1708,6 +1712,7 @@ export function SettingsTab() {
             {autoSeekEnabled.value && (
               <AutoSeekMetrics
                 bufferLen={autoSeekCurrentBufferLen.value}
+                bufferLow={autoSeekCurrentBufferLow.value}
                 rate={autoSeekCurrentRate.value}
                 threshold={autoSeekBufferThreshold.value}
               />

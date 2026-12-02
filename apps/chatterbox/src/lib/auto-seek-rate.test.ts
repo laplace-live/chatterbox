@@ -1,6 +1,15 @@
 import { describe, expect, test } from 'bun:test'
 
-import { decidePlaybackRate, IDLE_FAST_RATE, IDLE_SLOW_RATE, isIdleRate } from './auto-seek-rate'
+import {
+  bufferedAhead,
+  createBufferLowTracker,
+  decidePlaybackRate,
+  findHoleSkip,
+  IDLE_FAST_RATE,
+  IDLE_SLOW_RATE,
+  isIdleRate,
+  isLiveDuration,
+} from './auto-seek-rate'
 
 /**
  * Regression: a finite-duration recording (round-play, `live_status === 2`) pre-buffers ~20s
@@ -87,6 +96,66 @@ describe('decidePlaybackRate', () => {
     })
   })
 
+  describe('speed-ups key off bufferLow, slowdowns off bufferLen', () => {
+    test.each([
+      {
+        label: 'segment burst over a low trough → no speed-up',
+        bufferLen: T + 2,
+        bufferLow: T - 0.1,
+        expected: IDLE_SLOW_RATE,
+      },
+      { label: 'whole window over target → 1.1x', bufferLen: T + 2, bufferLow: T + 0.5, expected: 1.1 },
+      { label: 'whole window far over target → 1.3x', bufferLen: T + 4, bufferLow: T + 2.5, expected: 1.3 },
+      { label: 'draining now → slowdown regardless of low', bufferLen: 0.5, bufferLow: 0.5, expected: 0.6 },
+    ])('$label', ({ bufferLen, bufferLow, expected }) => {
+      expect(decidePlaybackRate(bufferLen, T, Number.POSITIVE_INFINITY, { bufferLow })).toBe(expected)
+    })
+
+    test('idleOnly trims only when the low is over target', () => {
+      const live = Number.POSITIVE_INFINITY
+      expect(decidePlaybackRate(22, T, live, { bufferLow: T - 0.1, idleOnly: true })).toBe(IDLE_SLOW_RATE)
+      expect(decidePlaybackRate(22, T, live, { bufferLow: T + 0.1, idleOnly: true })).toBe(IDLE_FAST_RATE)
+    })
+  })
+
+  // Regression: B站 HLS lands ~2 s of media every ~2 s; judging speed-ups on the instantaneous level trimmed
+  // each burst, so every gap drained ~1 s below target into the 0.6x/0.3x/0.1x tiers.
+  describe('closed loop over bursty HLS delivery', () => {
+    function simulateHls(useLow: boolean): { trough: number; slowSeconds: number } {
+      const tracker = createBufferLowTracker()
+      let buffered = 4
+      let rate = 1
+      let trough = Number.POSITIVE_INFINITY
+      let slowSeconds = 0
+      for (let ms = 0; ms < 180_000; ms += 50) {
+        if (ms % 2000 === 0) buffered += 2
+        if (ms % 250 === 0) {
+          const bufferLow = tracker.push(ms, buffered)
+          rate = decidePlaybackRate(buffered, T, Number.POSITIVE_INFINITY, useLow ? { bufferLow } : {}) ?? rate
+        }
+        buffered = Math.max(0, buffered - rate * 0.05)
+        if (ms >= 60_000) {
+          trough = Math.min(trough, buffered)
+          if (rate < 0.9) slowSeconds += 0.05
+        }
+      }
+      return { trough, slowSeconds }
+    }
+
+    test('instantaneous level (the bug) dips into the slowdown tiers', () => {
+      const { trough, slowSeconds } = simulateHls(false)
+      expect(trough).toBeLessThan(0.6)
+      expect(slowSeconds).toBeGreaterThan(0)
+    })
+
+    test('recent low holds the trough near target without slowdowns', () => {
+      const { trough, slowSeconds } = simulateHls(true)
+      expect(trough).toBeGreaterThan(T - 0.4)
+      expect(trough).toBeLessThan(T + 0.4)
+      expect(slowSeconds).toBe(0)
+    })
+  })
+
   // `autoSeekAvoidPops` off: rest at exactly 1x, accepting Chrome's pop on each switch.
   describe('avoidPops off rests at exactly 1x', () => {
     test.each([
@@ -136,6 +205,124 @@ describe('decidePlaybackRate', () => {
       expect(isChromePassthrough(0.999, 44100)).toBe(true)
       expect(isChromePassthrough(0.9985, 44100)).toBe(false)
     })
+  })
+})
+
+describe('isLiveDuration', () => {
+  test.each([
+    { duration: Number.POSITIVE_INFINITY, expected: true },
+    { duration: Number.NaN, expected: true },
+    { duration: 0, expected: true },
+    { duration: 600, expected: false },
+  ])('$duration → $expected', ({ duration, expected }) => {
+    expect(isLiveDuration(duration)).toBe(expected)
+  })
+})
+
+describe('bufferedAhead', () => {
+  const ranges = [
+    [0, 10],
+    [11, 15],
+  ] as const
+  test.each([
+    { label: 'counts every range ahead, holes excluded', currentTime: 5, expected: 9 },
+    { label: 'inside a hole', currentTime: 10.5, expected: 4 },
+    { label: 'ignores ranges behind', currentTime: 12, expected: 3 },
+    { label: 'past everything', currentTime: 20, expected: 0 },
+  ])('$label', ({ currentTime, expected }) => {
+    expect(bufferedAhead(ranges, currentTime)).toBe(expected)
+  })
+})
+
+// Ranges recorded in room 52030 over a slow link: B站 skipped segments, and Chrome froze at each hole until B站 seeked.
+describe('findHoleSkip', () => {
+  test.each([
+    {
+      label: 'stalled 0.18 s short of a range end → just inside the next range',
+      ranges: [
+        [120.987, 136.491],
+        [137.671, 137.899],
+      ],
+      currentTime: 136.313,
+      expected: 137.721,
+    },
+    {
+      label: "stuck inside a hole (B站's own seek landed there) → next range",
+      ranges: [
+        [166.866, 180.352],
+        [183.55, 185.536],
+      ],
+      currentTime: 182.868,
+      expected: 183.6,
+    },
+    {
+      label: 'next range shorter than the landing offset → its end',
+      ranges: [
+        [0, 10.05],
+        [11, 11.02],
+      ],
+      currentTime: 10,
+      expected: 11.02,
+    },
+    {
+      label: 'plain underrun, nothing after → null',
+      ranges: [[0, 10.05]],
+      currentTime: 10,
+      expected: null,
+    },
+    {
+      label: 'data ahead in the current range → null',
+      ranges: [
+        [0, 12],
+        [13, 15],
+      ],
+      currentTime: 10,
+      expected: null,
+    },
+    {
+      label: '~20 s hole after a download stall → next range',
+      ranges: [
+        [158.485, 167.829],
+        [187.721, 188.181],
+      ],
+      currentTime: 167.691,
+      expected: 187.771,
+    },
+    {
+      label: 'hole wider than 60 s → null',
+      ranges: [
+        [0, 10.05],
+        [75, 80],
+      ],
+      currentTime: 10,
+      expected: null,
+    },
+  ] satisfies Array<{
+    label: string
+    ranges: Array<[number, number]>
+    currentTime: number
+    expected: number | null
+  }>)('$label', ({ ranges, currentTime, expected }) => {
+    const skipTo = findHoleSkip(ranges, currentTime)
+    if (expected === null) expect(skipTo).toBeNull()
+    else expect(skipTo).toBeCloseTo(expected, 6)
+  })
+})
+
+describe('createBufferLowTracker', () => {
+  test('returns the lowest reading inside the window, forgetting older ones', () => {
+    const tracker = createBufferLowTracker(5000)
+    expect(tracker.push(0, 2)).toBe(2)
+    expect(tracker.push(1000, 1)).toBe(1)
+    expect(tracker.push(2000, 3)).toBe(1)
+    expect(tracker.push(6100, 3)).toBe(3)
+  })
+
+  test('reset drops history', () => {
+    const tracker = createBufferLowTracker(5000)
+    tracker.push(0, 0.2)
+    tracker.reset()
+    expect(tracker.push(100, 2)).toBe(2)
   })
 })
 

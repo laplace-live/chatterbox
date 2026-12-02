@@ -376,8 +376,10 @@ export const sendMsg = signal(false)
 export const sttRunning = signal(false)
 export const autoBlendEnabled = signal(false)
 
-// Live metrics from `lib/auto-seek.ts`, kept out of GM so a stale reload value doesn't paint a fake latency before the first tick. `autoSeekCurrentBufferLen` is seconds buffered ahead ≈ live latency; `autoSeekCurrentRate` is the last observed `video.playbackRate`.
+// Live metrics from `lib/auto-seek.ts`, kept out of GM so a stale reload value doesn't paint a fake latency before the first tick. `autoSeekCurrentBufferLen` is seconds buffered ahead, holes excluded ≈ live latency; `autoSeekCurrentRate` is the last observed `video.playbackRate`.
 export const autoSeekCurrentBufferLen = signal(0)
+/** Lowest `autoSeekCurrentBufferLen` over the auto-seek window, the level the target is held at. */
+export const autoSeekCurrentBufferLow = signal(0)
 export const autoSeekCurrentRate = signal(1)
 
 // Ephemeral STT → AI Chat bridge; `sttEndpointReached` flips on Soniox's `<end>` token. Kept out of GM so a reload mid-stream doesn't leave a stale buffer for the next mount.
