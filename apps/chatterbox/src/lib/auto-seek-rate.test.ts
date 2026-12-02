@@ -238,6 +238,15 @@ describe('bufferedAhead', () => {
 describe('findHoleSkip', () => {
   test.each([
     {
+      label: 'next range ends within the stall slack → still lands in it',
+      ranges: [
+        [0, 10],
+        [10.15, 10.35],
+      ],
+      currentTime: 10.1,
+      expected: 10.2,
+    },
+    {
       label: 'stalled 0.18 s short of a range end → just inside the next range',
       ranges: [
         [120.987, 136.491],

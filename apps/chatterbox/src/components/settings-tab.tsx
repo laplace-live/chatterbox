@@ -3,7 +3,7 @@ import { cn } from 'cn'
 import { useEffect, useRef } from 'preact/hooks'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
-import { BUFFER_LOW_WINDOW_MS, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
+import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
@@ -1671,7 +1671,7 @@ export function SettingsTab() {
               onInput={e => {
                 autoSeekAvoidPops.value = e.currentTarget.checked
               }}
-              label='减少变速杂音（不追帧时以 0.99× 播放）'
+              label={`减少变速杂音（不追帧时以 ${IDLE_SLOW_RATE}× 播放）`}
             />
             <div class='flex items-center gap-1'>
               <Label htmlFor='autoSeekBufferThreshold'>目标延迟</Label>

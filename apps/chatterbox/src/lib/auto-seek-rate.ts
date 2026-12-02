@@ -49,7 +49,7 @@ export function bufferedAhead(ranges: BufferedRanges, currentTime: number): numb
   return total
 }
 
-// Chrome stalls up to ~0.2 s short of a range's end.
+// Chrome stalls up to ~0.2 s short of the end of the playhead's range; later ranges get no slack.
 const HOLE_STALL_SLACK = 0.3
 // B站's holes are skipped segments: usually 0.2–3.2 s, 20–50 s after a download stall. Wider spans are left to B站.
 const MAX_HOLE_SKIP = 60
@@ -59,9 +59,8 @@ const HOLE_LANDING = 0.05
 /** Where to seek when playback is stuck at a hole in `ranges`: just inside the next range, or `null` if no hole is in reach. */
 export function findHoleSkip(ranges: BufferedRanges, currentTime: number): number | null {
   for (const [start, end] of ranges) {
-    if (end <= currentTime + HOLE_STALL_SLACK) continue
-    if (start <= currentTime) return null
-    return start - currentTime <= MAX_HOLE_SKIP ? Math.min(start + HOLE_LANDING, end) : null
+    if (start > currentTime) return start - currentTime <= MAX_HOLE_SKIP ? Math.min(start + HOLE_LANDING, end) : null
+    if (end > currentTime + HOLE_STALL_SLACK) return null
   }
   return null
 }
