@@ -6,18 +6,32 @@
  *
  * - Event-driven (progress/waiting/timeupdate/playing), not interval-polled: zero wakeups while idle, throttled against event bursts.
  * - Round-play/轮播 (`live_status === 2`) serves a finite-duration VOD; the core holds 1x on finite `duration` so the ladder doesn't peg it at 1.3x. Real live reports non-finite duration.
- * - Skip while `document.hidden` unless `autoSeekWhenHidden`; `visibilitychange` re-ticks on foreground to trim the buffer grown while hidden.
+ * - Speed-ups key off the recent buffer low (`createBufferLowTracker`): B站's HLS lands media in ~2 s bursts.
+ * - On a slow link B站 skips segments, leaving holes Chrome freezes at for seconds; a stalled live playhead jumps them (`findHoleSkip`) and buffer readings exclude them.
+ * - With `autoSeekAvoidPops`, live rests at 0.99x instead of a click-prone 1x (`IDLE_SLOW_RATE`).
+ * - Hidden tab without `autoSeekWhenHidden`: idle rates only, so no rate sticks mid-chase; `visibilitychange` re-ticks on every flip.
  * - Target element is swapped by B站 (quality/roundplay) and by audio-only engage/refresh; a `MutationObserver` re-attaches, every tick re-queries.
  */
 
 import { effect } from '@preact/signals'
 
-import { decidePlaybackRate } from './auto-seek-rate'
+import {
+  type BufferedRanges,
+  bufferedAhead,
+  createBufferLowTracker,
+  decidePlaybackRate,
+  findHoleSkip,
+  isLiveDuration,
+  RATE_EPSILON,
+} from './auto-seek-rate'
+import { isTabHidden } from './page-visibility'
 import { getAudioOnlyElement, getPlayerVideo } from './player-dom'
 import {
   audioOnlyActive,
+  autoSeekAvoidPops,
   autoSeekBufferThreshold,
   autoSeekCurrentBufferLen,
+  autoSeekCurrentBufferLow,
   autoSeekCurrentRate,
   autoSeekEnabled,
   autoSeekWhenHidden,
@@ -26,10 +40,6 @@ import {
 // Throttle adjacent ticks so a `progress`+`timeupdate` burst doesn't cause multiple
 // `playbackRate` writes. 150ms: below the ~150ms perceptible window, above burst spacing (<16ms).
 const TICK_THROTTLE_MS = 150
-
-// `playbackRate` reads/writes carry FP noise; ignore sub-1% deltas to avoid spurious
-// browser-side "rate changed" work.
-const RATE_EPSILON = 0.005
 
 // === Element & listener tracking ========================================
 
@@ -48,6 +58,9 @@ let pendingTickTimer: ReturnType<typeof setTimeout> | null = null
 /** Dispose handle for the @preact/signals effect that drives start/stop. */
 let stateEffectDispose: (() => void) | null = null
 
+/** Recent buffer readings of `attachedMedia`; reset whenever the target element changes. */
+const bufferLowTracker = createBufferLowTracker()
+
 // === Helpers ============================================================
 
 /**
@@ -58,15 +71,13 @@ function getMediaTarget(): HTMLMediaElement | null {
   return audioOnlyActive.value ? getAudioOnlyElement() : getPlayerVideo()
 }
 
-function getBufferLen(m: HTMLMediaElement): number | null {
-  try {
-    if (m.buffered.length === 0) return null
-    const len = m.buffered.end(m.buffered.length - 1) - m.currentTime
-    return Number.isFinite(len) ? len : null
-  } catch {
-    // `buffered.end(n)` can throw INDEX_SIZE_ERR if the range shifted between the length and index reads.
-    return null
-  }
+/** `m.buffered` as pairs; `null` when nothing is buffered. */
+function readBuffered(m: HTMLMediaElement): BufferedRanges | null {
+  // Read once: each `buffered` access is a new static snapshot, so its indices can't shift mid-loop.
+  const b = m.buffered
+  const ranges: Array<[number, number]> = []
+  for (let i = 0; i < b.length; i++) ranges.push([b.start(i), b.end(i)])
+  return ranges.length > 0 ? ranges : null
 }
 
 function setRate(m: HTMLMediaElement, rate: number): void {
@@ -81,32 +92,52 @@ function setRate(m: HTMLMediaElement, rate: number): void {
   autoSeekCurrentRate.value = rate
 }
 
+/** Zero the metrics panel's readings. */
+function resetMetrics(): void {
+  autoSeekCurrentBufferLen.value = 0
+  autoSeekCurrentBufferLow.value = 0
+  autoSeekCurrentRate.value = 1
+}
+
 // === Core tick logic ====================================================
 
 /** Inspect the current media buffer and maybe adjust `playbackRate`. */
 function tick(): void {
-  // Backgrounded tabs throttle our event sources to ~1Hz — still enough to seek on when
-  // opted in; otherwise skip and trim on visibilitychange.
-  if (document.hidden && !autoSeekWhenHidden.value) return
-
   const m = getMediaTarget()
   if (!m) return
+  const ranges = readBuffered(m)
   if (m.paused) {
     // Publish at-rest values so the metrics panel isn't stale.
     autoSeekCurrentRate.value = m.playbackRate
-    const buf = getBufferLen(m)
-    if (buf !== null) autoSeekCurrentBufferLen.value = buf
+    if (ranges) {
+      const buf = bufferedAhead(ranges, m.currentTime)
+      autoSeekCurrentBufferLen.value = buf
+      autoSeekCurrentBufferLow.value = buf
+    }
     return
   }
+  if (!ranges) return
 
-  const bufferLen = getBufferLen(m)
-  if (bufferLen === null) return
+  // Not gated on `seeking`: B站's own recovery seeks often land inside a hole and stay pending there.
+  if (m.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && isLiveDuration(m.duration)) {
+    const skipTo = findHoleSkip(ranges, m.currentTime)
+    if (skipTo !== null) {
+      m.currentTime = skipTo
+      return
+    }
+  }
+
+  const bufferLen = bufferedAhead(ranges, m.currentTime)
+  const bufferLow = bufferLowTracker.push(performance.now(), bufferLen)
   autoSeekCurrentBufferLen.value = bufferLen
+  autoSeekCurrentBufferLow.value = bufferLow
 
-  // `null` = core declines (misconfigured threshold); leave the rate alone. The core's
-  // round-play guard also holds 1x on finite `duration` (offline VOD, live_status === 2)
-  // so a recording's prebuffer doesn't pin playback at 1.3x.
-  const target = decidePlaybackRate(bufferLen, autoSeekBufferThreshold.value, m.duration)
+  // `null` = core declines (misconfigured threshold); leave the rate alone.
+  const target = decidePlaybackRate(bufferLen, autoSeekBufferThreshold.value, m.duration, {
+    bufferLow,
+    idleOnly: isTabHidden() && !autoSeekWhenHidden.value,
+    avoidPops: autoSeekAvoidPops.value,
+  })
   if (target === null) {
     autoSeekCurrentRate.value = m.playbackRate
     return
@@ -158,6 +189,7 @@ function attachListeners(m: HTMLMediaElement): void {
 }
 
 function detachListeners(): void {
+  bufferLowTracker.reset()
   if (!attachedMedia) return
   for (const evt of EVENTS_OF_INTEREST) {
     attachedMedia.removeEventListener(evt, scheduleTick)
@@ -175,8 +207,7 @@ function ensureContainerObserver(): void {
     } else if (!target && attachedMedia) {
       // Target gone mid-cycle — drop the handle; the next observer hit re-attaches.
       detachListeners()
-      autoSeekCurrentBufferLen.value = 0
-      autoSeekCurrentRate.value = 1
+      resetMetrics()
     }
   }
   // Initial attach for a target already in the DOM.
@@ -202,15 +233,9 @@ effect(() => {
     attachListeners(target)
   } else if (attachedMedia) {
     detachListeners()
-    autoSeekCurrentBufferLen.value = 0
-    autoSeekCurrentRate.value = 1
+    resetMetrics()
   }
 })
-
-// On tab-foreground, tick once to resync the buffer grown while hidden.
-function onVisibilityChange(): void {
-  if (!document.hidden) scheduleTick()
-}
 
 // === Public entrypoints =================================================
 
@@ -221,18 +246,16 @@ export function startAutoSeek(): void {
     const enabled = autoSeekEnabled.value
     if (enabled) {
       ensureContainerObserver()
-      document.addEventListener('visibilitychange', onVisibilityChange)
+      document.addEventListener('visibilitychange', scheduleTick)
     } else {
       destroyContainerObserver()
       detachListeners()
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('visibilitychange', scheduleTick)
       if (pendingTickTimer !== null) {
         clearTimeout(pendingTickTimer)
         pendingTickTimer = null
       }
-      // Reset metrics so the panel doesn't look busy after disable.
-      autoSeekCurrentBufferLen.value = 0
-      autoSeekCurrentRate.value = 1
+      resetMetrics()
       // Restore both possible targets to 1x — either could be sitting at a nudged rate.
       const v = getPlayerVideo()
       if (v && Math.abs(v.playbackRate - 1) > RATE_EPSILON) {
@@ -253,7 +276,7 @@ export function stopAutoSeek(): void {
   }
   destroyContainerObserver()
   detachListeners()
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('visibilitychange', scheduleTick)
   if (pendingTickTimer !== null) {
     clearTimeout(pendingTickTimer)
     pendingTickTimer = null

@@ -90,6 +90,8 @@ export const autoSeekEnabled = gmSignal('autoSeekEnabled', false)
 export const autoSeekBufferThreshold = gmSignal('autoSeekBufferThreshold', 1.7)
 // Keep seeking while the tab is hidden (events throttle to ~1Hz there, still enough to drive the ladder).
 export const autoSeekWhenHidden = gmSignal('autoSeekWhenHidden', false)
+// Rest at 0.99x instead of 1x on live: Chrome clicks on every switch between 1x and another rate. See `IDLE_SLOW_RATE`.
+export const autoSeekAvoidPops = gmSignal('autoSeekAvoidPops', true)
 // Auto-quality (自动原画): one-shot switch to 原画 (qn=10000) on page load, so later manual picks stay respected. Inert when `audioOnlyActive` (avoids ping-pong with its stopPlayback watchdog). See `lib/auto-quality.ts`.
 export const autoQualityEnabled = gmSignal('autoQualityEnabled', false)
 
@@ -374,8 +376,10 @@ export const sendMsg = signal(false)
 export const sttRunning = signal(false)
 export const autoBlendEnabled = signal(false)
 
-// Live metrics from `lib/auto-seek.ts`, kept out of GM so a stale reload value doesn't paint a fake latency before the first tick. `autoSeekCurrentBufferLen` is seconds buffered ahead ≈ live latency; `autoSeekCurrentRate` is the last observed `video.playbackRate`.
+// Live metrics from `lib/auto-seek.ts`, kept out of GM so a stale reload value doesn't paint a fake latency before the first tick. `autoSeekCurrentBufferLen` is seconds buffered ahead, holes excluded ≈ live latency; `autoSeekCurrentRate` is the last observed `video.playbackRate`.
 export const autoSeekCurrentBufferLen = signal(0)
+/** Lowest `autoSeekCurrentBufferLen` over the auto-seek window, the level the target is held at. */
+export const autoSeekCurrentBufferLow = signal(0)
 export const autoSeekCurrentRate = signal(1)
 
 // Ephemeral STT → AI Chat bridge; `sttEndpointReached` flips on Soniox's `<end>` token. Kept out of GM so a reload mid-stream doesn't leave a stale buffer for the next mount.

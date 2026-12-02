@@ -3,7 +3,7 @@ import { cn } from 'cn'
 import { useEffect, useRef } from 'preact/hooks'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
-import { MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
+import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
@@ -17,8 +17,10 @@ import {
   autoBlendMessageBlacklist,
   autoBlendUserBlacklist,
   autoQualityEnabled,
+  autoSeekAvoidPops,
   autoSeekBufferThreshold,
   autoSeekCurrentBufferLen,
+  autoSeekCurrentBufferLow,
   autoSeekCurrentRate,
   autoSeekEnabled,
   autoSeekWhenHidden,
@@ -162,21 +164,19 @@ function remoteRulesStale(): boolean {
   return !ls || Date.now() - ls > SYNC_INTERVAL
 }
 
-interface AutoSeekMetricsProps {
-  bufferLen: number
-  rate: number
-  threshold: number
-}
-
 /**
- * Live readout for the auto-seek section; re-renders on signal-backed props.
+ * Live readout for the auto-seek section; reads the metric signals here so each tick re-renders only this.
  * Colour: red = below slowdown threshold, amber = above target, green = near target.
  */
-function AutoSeekMetrics(props: AutoSeekMetricsProps) {
-  const { bufferLen, rate, threshold } = props
-  const delta = bufferLen - threshold
+function AutoSeekMetrics() {
+  const bufferLen = autoSeekCurrentBufferLen.value
+  const bufferLow = autoSeekCurrentBufferLow.value
+  const rate = autoSeekCurrentRate.value
+  const threshold = autoSeekBufferThreshold.value
+  // The target holds the recent low, not the instantaneous level (see `createBufferLowTracker`).
+  const delta = bufferLow - threshold
   const bufferColor = bufferLen < 0.2 ? '#f44' : delta > 1 ? '#e8a200' : '#36a185'
-  const rateColor = Math.abs(rate - 1) < 0.005 ? '#666' : rate > 1 ? '#e8a200' : '#f44'
+  const rateColor = isIdleRate(rate) ? '#666' : rate > 1 ? '#e8a200' : '#f44'
   return (
     <div class='rounded border border-solid border-ga2 bg-ga1 p-2'>
       <div class='flex flex-wrap gap-x-4 gap-y-1'>
@@ -184,7 +184,8 @@ function AutoSeekMetrics(props: AutoSeekMetricsProps) {
           当前延迟 <span style={{ color: bufferColor, fontWeight: 600 }}>{bufferLen.toFixed(2)} 秒</span>
           <span class='text-ga6'>
             {' '}
-            (目标 {threshold.toFixed(2)}，差 {delta >= 0 ? '+' : ''}
+            (近 {BUFFER_LOW_WINDOW_MS / 1000} 秒最低 {bufferLow.toFixed(2)}，目标 {threshold.toFixed(2)}，差{' '}
+            {delta >= 0 ? '+' : ''}
             {delta.toFixed(2)})
           </span>
         </div>
@@ -1663,6 +1664,15 @@ export function SettingsTab() {
               }}
               label='页面在后台时继续追帧'
             />
+            <Checkbox
+              id='autoSeekAvoidPops'
+              checked={autoSeekAvoidPops.value}
+              disabled={!autoSeekEnabled.value}
+              onInput={e => {
+                autoSeekAvoidPops.value = e.currentTarget.checked
+              }}
+              label={`减少变速杂音（不追帧时以 ${IDLE_SLOW_RATE}× 播放）`}
+            />
             <div class='flex items-center gap-1'>
               <Label htmlFor='autoSeekBufferThreshold'>目标延迟</Label>
               <Input
@@ -1695,13 +1705,7 @@ export function SettingsTab() {
               />
               <Label htmlFor='autoSeekBufferThreshold'>秒（延迟过低容易卡顿）</Label>
             </div>
-            {autoSeekEnabled.value && (
-              <AutoSeekMetrics
-                bufferLen={autoSeekCurrentBufferLen.value}
-                rate={autoSeekCurrentRate.value}
-                threshold={autoSeekBufferThreshold.value}
-              />
-            )}
+            {autoSeekEnabled.value && <AutoSeekMetrics />}
           </div>
         </AccordionContent>
       </AccordionItem>
