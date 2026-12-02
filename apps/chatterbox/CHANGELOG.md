@@ -1,5 +1,14 @@
 # laplace-chatterbox
 
+## 5.4.1
+
+### Patch Changes
+
+- 295c30d: Stop 自动追帧 from dragging latency far below 目标延迟, such as 当前延迟 0.36 秒 against a 1.50 target while playing at 0.60×. Rooms that B站 serves over HLS deliver the stream in batches of 1–2 seconds, and speeding up after each batch left too little to play through the wait for the next one, so playback kept dropping into the 0.6×/0.3×/0.1× slowdowns. Speed-ups now go by the lowest latency of the last 5 seconds, so 目标延迟 is the level latency stays above; 当前延迟 shows that low as 近 5 秒最低. In these rooms latency now averages about half a second above 目标延迟.
+
+  On a slow connection to B站, its player skips stream segments it can't download in time, and the picture froze at each gap, often for several seconds while latency climbed, until B站 jumped past it (sometimes into the next gap). 自动追帧 now jumps such a gap of up to 60 seconds as soon as playback stops at it, and 当前延迟 no longer counts gaps.
+- b1d6aae: Stop 自动追帧 from clicking when it changes the playback speed, in video and 仅音频 alike. Chrome plays audio untouched at exactly 1× and time-stretches it at any other speed, and every switch between the two drops or splices a few milliseconds of sound. The new 减少变速杂音（不追帧时以 0.99× 播放） option in 设置 → 播放器追帧, on by default, rests at 0.99× instead of 1×, so speed changes never leave the stretcher; 当前播放速度 then shows 0.99× at rest. With 页面在后台时继续追帧 off, a background tab no longer freezes at whatever speed it had when you switched away (such as 1.3×): it holds latency with inaudible 0.99×/1.01× nudges, or plain 1× with the new option off.
+
 ## 5.4.0
 
 ### Minor Changes
