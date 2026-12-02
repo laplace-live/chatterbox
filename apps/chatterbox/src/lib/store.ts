@@ -90,6 +90,8 @@ export const autoSeekEnabled = gmSignal('autoSeekEnabled', false)
 export const autoSeekBufferThreshold = gmSignal('autoSeekBufferThreshold', 1.7)
 // Keep seeking while the tab is hidden (events throttle to ~1Hz there, still enough to drive the ladder).
 export const autoSeekWhenHidden = gmSignal('autoSeekWhenHidden', false)
+// Rest at 0.99x instead of 1x on live: Chrome clicks on every switch between 1x and another rate. See `IDLE_SLOW_RATE`.
+export const autoSeekAvoidPops = gmSignal('autoSeekAvoidPops', true)
 // Auto-quality (自动原画): one-shot switch to 原画 (qn=10000) on page load, so later manual picks stay respected. Inert when `audioOnlyActive` (avoids ping-pong with its stopPlayback watchdog). See `lib/auto-quality.ts`.
 export const autoQualityEnabled = gmSignal('autoQualityEnabled', false)
 

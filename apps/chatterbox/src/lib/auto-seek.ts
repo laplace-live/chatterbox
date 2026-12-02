@@ -6,7 +6,8 @@
  *
  * - Event-driven (progress/waiting/timeupdate/playing), not interval-polled: zero wakeups while idle, throttled against event bursts.
  * - Round-play/轮播 (`live_status === 2`) serves a finite-duration VOD; the core holds 1x on finite `duration` so the ladder doesn't peg it at 1.3x. Real live reports non-finite duration.
- * - Skip while `document.hidden` unless `autoSeekWhenHidden`; `visibilitychange` re-ticks on foreground to trim the buffer grown while hidden.
+ * - With `autoSeekAvoidPops` (default) live rests at 0.99x, not 1x (see `IDLE_SLOW_RATE`): Chrome pops on every switch between 1x and any other rate.
+ * - While `document.hidden` without `autoSeekWhenHidden`, only the inaudible idle rates hold latency; `visibilitychange` re-ticks on every flip.
  * - Target element is swapped by B站 (quality/roundplay) and by audio-only engage/refresh; a `MutationObserver` re-attaches, every tick re-queries.
  */
 
@@ -16,6 +17,7 @@ import { decidePlaybackRate } from './auto-seek-rate'
 import { getAudioOnlyElement, getPlayerVideo } from './player-dom'
 import {
   audioOnlyActive,
+  autoSeekAvoidPops,
   autoSeekBufferThreshold,
   autoSeekCurrentBufferLen,
   autoSeekCurrentRate,
@@ -27,8 +29,8 @@ import {
 // `playbackRate` writes. 150ms: below the ~150ms perceptible window, above burst spacing (<16ms).
 const TICK_THROTTLE_MS = 150
 
-// `playbackRate` reads/writes carry FP noise; ignore sub-1% deltas to avoid spurious
-// browser-side "rate changed" work.
+// `playbackRate` reads/writes carry FP noise; ignore sub-0.5% deltas to avoid spurious
+// browser-side "rate changed" work. Must stay below the 1% idle offset or idle writes get skipped.
 const RATE_EPSILON = 0.005
 
 // === Element & listener tracking ========================================
@@ -85,10 +87,6 @@ function setRate(m: HTMLMediaElement, rate: number): void {
 
 /** Inspect the current media buffer and maybe adjust `playbackRate`. */
 function tick(): void {
-  // Backgrounded tabs throttle our event sources to ~1Hz — still enough to seek on when
-  // opted in; otherwise skip and trim on visibilitychange.
-  if (document.hidden && !autoSeekWhenHidden.value) return
-
   const m = getMediaTarget()
   if (!m) return
   if (m.paused) {
@@ -105,8 +103,12 @@ function tick(): void {
 
   // `null` = core declines (misconfigured threshold); leave the rate alone. The core's
   // round-play guard also holds 1x on finite `duration` (offline VOD, live_status === 2)
-  // so a recording's prebuffer doesn't pin playback at 1.3x.
-  const target = decidePlaybackRate(bufferLen, autoSeekBufferThreshold.value, m.duration)
+  // so a recording's prebuffer doesn't pin playback at 1.3x. Hidden tabs get ~1Hz events: enough for the
+  // full ladder when opted in, otherwise just the idle rates, so a rate left mid-chase can't stick there.
+  const target = decidePlaybackRate(bufferLen, autoSeekBufferThreshold.value, m.duration, {
+    idleOnly: document.hidden && !autoSeekWhenHidden.value,
+    avoidPops: autoSeekAvoidPops.value,
+  })
   if (target === null) {
     autoSeekCurrentRate.value = m.playbackRate
     return
@@ -207,9 +209,9 @@ effect(() => {
   }
 })
 
-// On tab-foreground, tick once to resync the buffer grown while hidden.
+// Re-tick on every visibility flip so the hidden idle-only mode starts or ends at once.
 function onVisibilityChange(): void {
-  if (!document.hidden) scheduleTick()
+  scheduleTick()
 }
 
 // === Public entrypoints =================================================
