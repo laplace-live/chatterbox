@@ -26,6 +26,8 @@ const IDLE_RATE_OFFSET = 0.01
 export const IDLE_SLOW_RATE = 1 - IDLE_RATE_OFFSET
 /** Inaudibly over 1x; trims an over-target buffer while only idle rates are allowed. */
 export const IDLE_FAST_RATE = 1 + IDLE_RATE_OFFSET
+/** `playbackRate` deltas below this are FP noise, not worth a write; half the idle offset so idle writes still land. */
+export const RATE_EPSILON = IDLE_RATE_OFFSET / 2
 
 /** Whether `rate` is 1x or an idle rate, i.e. not audibly catching up or slowing down. */
 export function isIdleRate(rate: number): boolean {
@@ -68,16 +70,14 @@ export function findHoleSkip(ranges: BufferedRanges, currentTime: number): numbe
 export const BUFFER_LOW_WINDOW_MS = 5000
 
 /** Sliding minimum of buffer readings, the level speed-ups are judged on (`bufferLow`). */
-export function createBufferLowTracker(windowMs = BUFFER_LOW_WINDOW_MS) {
+export function createBufferLowTracker() {
   let samples: Array<{ t: number; len: number }> = []
   return {
     /** Record `len` seconds read at `t` ms; returns the lowest reading within the window. */
     push(t: number, len: number): number {
       samples.push({ t, len })
-      while (samples[0].t <= t - windowMs) samples.shift()
-      let low = len
-      for (const s of samples) low = Math.min(low, s.len)
-      return low
+      while (samples[0].t <= t - BUFFER_LOW_WINDOW_MS) samples.shift()
+      return Math.min(...samples.map(s => s.len))
     },
     reset(): void {
       samples = []
@@ -108,7 +108,6 @@ export function decidePlaybackRate(
   duration: number,
   { bufferLow = bufferLen, idleOnly = false, avoidPops = true }: RateDecisionOptions = {}
 ): number | null {
-  // Recording / round-play guard: finite duration ⇒ not live ⇒ hold 1x.
   if (!isLiveDuration(duration)) return 1
 
   if (!Number.isFinite(threshold) || threshold <= 0) return null

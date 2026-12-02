@@ -6,10 +6,10 @@
  *
  * - Event-driven (progress/waiting/timeupdate/playing), not interval-polled: zero wakeups while idle, throttled against event bursts.
  * - Round-play/轮播 (`live_status === 2`) serves a finite-duration VOD; the core holds 1x on finite `duration` so the ladder doesn't peg it at 1.3x. Real live reports non-finite duration.
- * - Speed-ups key off the buffer's low over the last few seconds (`createBufferLowTracker`): B站's HLS lands ~2 s at once, and trimming those peaks drained the next gap's cushion.
- * - On a slow link B站's HLS player skips segments it can't fetch in time, leaving holes in `buffered`; Chrome freezes at each until B站's own seek (seconds later, sometimes into another hole), so a stalled live playhead jumps the hole at once (`findHoleSkip`) and the buffer reading excludes holes.
- * - With `autoSeekAvoidPops` (default) live rests at 0.99x, not 1x (see `IDLE_SLOW_RATE`): Chrome pops on every switch between 1x and any other rate.
- * - While `document.hidden` without `autoSeekWhenHidden`, only the inaudible idle rates hold latency; `visibilitychange` re-ticks on every flip.
+ * - Speed-ups key off the recent buffer low (`createBufferLowTracker`): B站's HLS lands media in ~2 s bursts.
+ * - On a slow link B站 skips segments, leaving holes Chrome freezes at for seconds; a stalled live playhead jumps them (`findHoleSkip`) and buffer readings exclude them.
+ * - With `autoSeekAvoidPops`, live rests at 0.99x instead of a click-prone 1x (`IDLE_SLOW_RATE`).
+ * - Hidden tab without `autoSeekWhenHidden`: idle rates only, so no rate sticks mid-chase; `visibilitychange` re-ticks on every flip.
  * - Target element is swapped by B站 (quality/roundplay) and by audio-only engage/refresh; a `MutationObserver` re-attaches, every tick re-queries.
  */
 
@@ -22,7 +22,9 @@ import {
   decidePlaybackRate,
   findHoleSkip,
   isLiveDuration,
+  RATE_EPSILON,
 } from './auto-seek-rate'
+import { isTabHidden } from './page-visibility'
 import { getAudioOnlyElement, getPlayerVideo } from './player-dom'
 import {
   audioOnlyActive,
@@ -38,10 +40,6 @@ import {
 // Throttle adjacent ticks so a `progress`+`timeupdate` burst doesn't cause multiple
 // `playbackRate` writes. 150ms: below the ~150ms perceptible window, above burst spacing (<16ms).
 const TICK_THROTTLE_MS = 150
-
-// `playbackRate` reads/writes carry FP noise; ignore sub-0.5% deltas to avoid spurious
-// browser-side "rate changed" work. Must stay below the 1% idle offset or idle writes get skipped.
-const RATE_EPSILON = 0.005
 
 // === Element & listener tracking ========================================
 
@@ -73,16 +71,13 @@ function getMediaTarget(): HTMLMediaElement | null {
   return audioOnlyActive.value ? getAudioOnlyElement() : getPlayerVideo()
 }
 
-/** `m.buffered` as pairs; `null` when nothing is buffered or the read failed. */
+/** `m.buffered` as pairs; `null` when nothing is buffered. */
 function readBuffered(m: HTMLMediaElement): BufferedRanges | null {
-  try {
-    const ranges: Array<[number, number]> = []
-    for (let i = 0; i < m.buffered.length; i++) ranges.push([m.buffered.start(i), m.buffered.end(i)])
-    return ranges.length > 0 ? ranges : null
-  } catch {
-    // `buffered.start/end(n)` can throw INDEX_SIZE_ERR if the ranges shifted between the length and index reads.
-    return null
-  }
+  // Read once: each `buffered` access is a new static snapshot, so its indices can't shift mid-loop.
+  const b = m.buffered
+  const ranges: Array<[number, number]> = []
+  for (let i = 0; i < b.length; i++) ranges.push([b.start(i), b.end(i)])
+  return ranges.length > 0 ? ranges : null
 }
 
 function setRate(m: HTMLMediaElement, rate: number): void {
@@ -137,13 +132,10 @@ function tick(): void {
   autoSeekCurrentBufferLen.value = bufferLen
   autoSeekCurrentBufferLow.value = bufferLow
 
-  // `null` = core declines (misconfigured threshold); leave the rate alone. The core's
-  // round-play guard also holds 1x on finite `duration` (offline VOD, live_status === 2)
-  // so a recording's prebuffer doesn't pin playback at 1.3x. Hidden tabs get ~1Hz events: enough for the
-  // full ladder when opted in, otherwise just the idle rates, so a rate left mid-chase can't stick there.
+  // `null` = core declines (misconfigured threshold); leave the rate alone.
   const target = decidePlaybackRate(bufferLen, autoSeekBufferThreshold.value, m.duration, {
     bufferLow,
-    idleOnly: document.hidden && !autoSeekWhenHidden.value,
+    idleOnly: isTabHidden() && !autoSeekWhenHidden.value,
     avoidPops: autoSeekAvoidPops.value,
   })
   if (target === null) {
@@ -245,11 +237,6 @@ effect(() => {
   }
 })
 
-// Re-tick on every visibility flip so the hidden idle-only mode starts or ends at once.
-function onVisibilityChange(): void {
-  scheduleTick()
-}
-
 // === Public entrypoints =================================================
 
 /** Wire up auto-seek. Idempotent; tracks `autoSeekEnabled` so toggling takes effect without reload. */
@@ -259,11 +246,11 @@ export function startAutoSeek(): void {
     const enabled = autoSeekEnabled.value
     if (enabled) {
       ensureContainerObserver()
-      document.addEventListener('visibilitychange', onVisibilityChange)
+      document.addEventListener('visibilitychange', scheduleTick)
     } else {
       destroyContainerObserver()
       detachListeners()
-      document.removeEventListener('visibilitychange', onVisibilityChange)
+      document.removeEventListener('visibilitychange', scheduleTick)
       if (pendingTickTimer !== null) {
         clearTimeout(pendingTickTimer)
         pendingTickTimer = null
@@ -289,7 +276,7 @@ export function stopAutoSeek(): void {
   }
   destroyContainerObserver()
   detachListeners()
-  document.removeEventListener('visibilitychange', onVisibilityChange)
+  document.removeEventListener('visibilitychange', scheduleTick)
   if (pendingTickTimer !== null) {
     clearTimeout(pendingTickTimer)
     pendingTickTimer = null

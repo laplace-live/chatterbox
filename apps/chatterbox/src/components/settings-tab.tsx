@@ -164,19 +164,15 @@ function remoteRulesStale(): boolean {
   return !ls || Date.now() - ls > SYNC_INTERVAL
 }
 
-interface AutoSeekMetricsProps {
-  bufferLen: number
-  bufferLow: number
-  rate: number
-  threshold: number
-}
-
 /**
- * Live readout for the auto-seek section; re-renders on signal-backed props.
+ * Live readout for the auto-seek section; reads the metric signals here so each tick re-renders only this.
  * Colour: red = below slowdown threshold, amber = above target, green = near target.
  */
-function AutoSeekMetrics(props: AutoSeekMetricsProps) {
-  const { bufferLen, bufferLow, rate, threshold } = props
+function AutoSeekMetrics() {
+  const bufferLen = autoSeekCurrentBufferLen.value
+  const bufferLow = autoSeekCurrentBufferLow.value
+  const rate = autoSeekCurrentRate.value
+  const threshold = autoSeekBufferThreshold.value
   // The target holds the recent low, not the instantaneous level (see `createBufferLowTracker`).
   const delta = bufferLow - threshold
   const bufferColor = bufferLen < 0.2 ? '#f44' : delta > 1 ? '#e8a200' : '#36a185'
@@ -1709,14 +1705,7 @@ export function SettingsTab() {
               />
               <Label htmlFor='autoSeekBufferThreshold'>秒（延迟过低容易卡顿）</Label>
             </div>
-            {autoSeekEnabled.value && (
-              <AutoSeekMetrics
-                bufferLen={autoSeekCurrentBufferLen.value}
-                bufferLow={autoSeekCurrentBufferLow.value}
-                rate={autoSeekCurrentRate.value}
-                threshold={autoSeekBufferThreshold.value}
-              />
-            )}
+            {autoSeekEnabled.value && <AutoSeekMetrics />}
           </div>
         </AccordionContent>
       </AccordionItem>

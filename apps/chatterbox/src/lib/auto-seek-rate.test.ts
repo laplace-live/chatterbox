@@ -19,6 +19,7 @@ import {
 
 // Default buffered-ahead target, seconds.
 const T = 1.7
+const LIVE = Number.POSITIVE_INFINITY
 
 describe('decidePlaybackRate', () => {
   describe('finite-duration recording (round-play / replay) holds 1x', () => {
@@ -56,7 +57,7 @@ describe('decidePlaybackRate', () => {
       { label: 'threshold negative', threshold: -1 },
       { label: 'threshold NaN', threshold: Number.NaN },
     ])('$label', ({ threshold }) => {
-      expect(decidePlaybackRate(5, threshold, Number.POSITIVE_INFINITY)).toBeNull()
+      expect(decidePlaybackRate(5, threshold, LIVE)).toBeNull()
     })
   })
 
@@ -68,11 +69,11 @@ describe('decidePlaybackRate', () => {
       { label: '0.7s buffer holds idle', bufferLen: 0.7 },
       { label: '0.8s buffer holds idle', bufferLen: 0.8 },
     ])('target 0.4s: $label', ({ bufferLen }) => {
-      expect(decidePlaybackRate(bufferLen, 0.4, Number.POSITIVE_INFINITY)).toBe(IDLE_SLOW_RATE)
+      expect(decidePlaybackRate(bufferLen, 0.4, LIVE)).toBe(IDLE_SLOW_RATE)
     })
 
     test('still slows a genuinely draining buffer (stall avoidance intact)', () => {
-      expect(decidePlaybackRate(0.5, 0.4, Number.POSITIVE_INFINITY)).toBe(0.6)
+      expect(decidePlaybackRate(0.5, 0.4, LIVE)).toBe(0.6)
     })
   })
 
@@ -84,7 +85,7 @@ describe('decidePlaybackRate', () => {
       { label: 'at target → idle slow', bufferLen: T, expected: IDLE_SLOW_RATE },
       { label: 'draining → idle slow (not 0.1x)', bufferLen: 0.1, expected: IDLE_SLOW_RATE },
     ])('$label', ({ bufferLen, expected }) => {
-      expect(decidePlaybackRate(bufferLen, T, Number.POSITIVE_INFINITY, { idleOnly: true })).toBe(expected)
+      expect(decidePlaybackRate(bufferLen, T, LIVE, { idleOnly: true })).toBe(expected)
     })
 
     test('finite-duration recording still holds 1x', () => {
@@ -92,7 +93,7 @@ describe('decidePlaybackRate', () => {
     })
 
     test('misconfigured threshold still declines', () => {
-      expect(decidePlaybackRate(5, 0, Number.POSITIVE_INFINITY, { idleOnly: true })).toBeNull()
+      expect(decidePlaybackRate(5, 0, LIVE, { idleOnly: true })).toBeNull()
     })
   })
 
@@ -106,15 +107,14 @@ describe('decidePlaybackRate', () => {
       },
       { label: 'whole window over target → 1.1x', bufferLen: T + 2, bufferLow: T + 0.5, expected: 1.1 },
       { label: 'whole window far over target → 1.3x', bufferLen: T + 4, bufferLow: T + 2.5, expected: 1.3 },
-      { label: 'draining now → slowdown regardless of low', bufferLen: 0.5, bufferLow: 0.5, expected: 0.6 },
+      { label: 'slowdown tier follows bufferLen, not the low', bufferLen: 0.5, bufferLow: 0.25, expected: 0.6 },
     ])('$label', ({ bufferLen, bufferLow, expected }) => {
-      expect(decidePlaybackRate(bufferLen, T, Number.POSITIVE_INFINITY, { bufferLow })).toBe(expected)
+      expect(decidePlaybackRate(bufferLen, T, LIVE, { bufferLow })).toBe(expected)
     })
 
     test('idleOnly trims only when the low is over target', () => {
-      const live = Number.POSITIVE_INFINITY
-      expect(decidePlaybackRate(22, T, live, { bufferLow: T - 0.1, idleOnly: true })).toBe(IDLE_SLOW_RATE)
-      expect(decidePlaybackRate(22, T, live, { bufferLow: T + 0.1, idleOnly: true })).toBe(IDLE_FAST_RATE)
+      expect(decidePlaybackRate(22, T, LIVE, { bufferLow: T - 0.1, idleOnly: true })).toBe(IDLE_SLOW_RATE)
+      expect(decidePlaybackRate(22, T, LIVE, { bufferLow: T + 0.1, idleOnly: true })).toBe(IDLE_FAST_RATE)
     })
   })
 
@@ -131,7 +131,7 @@ describe('decidePlaybackRate', () => {
         if (ms % 2000 === 0) buffered += 2
         if (ms % 250 === 0) {
           const bufferLow = tracker.push(ms, buffered)
-          rate = decidePlaybackRate(buffered, T, Number.POSITIVE_INFINITY, useLow ? { bufferLow } : {}) ?? rate
+          rate = decidePlaybackRate(buffered, T, LIVE, useLow ? { bufferLow } : {}) ?? rate
         }
         buffered = Math.max(0, buffered - rate * 0.05)
         if (ms >= 60_000) {
@@ -164,12 +164,12 @@ describe('decidePlaybackRate', () => {
       { label: 'hidden, over target', bufferLen: 22, threshold: T, idleOnly: true },
       { label: 'hidden, draining', bufferLen: 0.1, threshold: T, idleOnly: true },
     ])('$label', ({ bufferLen, threshold, idleOnly }) => {
-      expect(decidePlaybackRate(bufferLen, threshold, Number.POSITIVE_INFINITY, { idleOnly, avoidPops: false })).toBe(1)
+      expect(decidePlaybackRate(bufferLen, threshold, LIVE, { idleOnly, avoidPops: false })).toBe(1)
     })
 
     test('catch-up ladder unchanged', () => {
-      expect(decidePlaybackRate(T + 0.5, T, Number.POSITIVE_INFINITY, { avoidPops: false })).toBe(1.1)
-      expect(decidePlaybackRate(0.15, T, Number.POSITIVE_INFINITY, { avoidPops: false })).toBe(0.1)
+      expect(decidePlaybackRate(T + 0.5, T, LIVE, { avoidPops: false })).toBe(1.1)
+      expect(decidePlaybackRate(0.15, T, LIVE, { avoidPops: false })).toBe(0.1)
     })
   })
 
@@ -190,7 +190,7 @@ describe('decidePlaybackRate', () => {
     ])('$label', ({ idleOnly }) => {
       for (const threshold of [0.4, T, 5]) {
         for (const bufferLen of bufferLens) {
-          const rate = decidePlaybackRate(bufferLen, threshold, Number.POSITIVE_INFINITY, { idleOnly })
+          const rate = decidePlaybackRate(bufferLen, threshold, LIVE, { idleOnly })
           if (rate === null) throw new Error('unexpected null decision')
           for (const sampleRate of sampleRates) {
             expect(isChromePassthrough(rate, sampleRate)).toBe(false)
@@ -297,12 +297,7 @@ describe('findHoleSkip', () => {
       currentTime: 10,
       expected: null,
     },
-  ] satisfies Array<{
-    label: string
-    ranges: Array<[number, number]>
-    currentTime: number
-    expected: number | null
-  }>)('$label', ({ ranges, currentTime, expected }) => {
+  ])('$label', ({ ranges, currentTime, expected }) => {
     const skipTo = findHoleSkip(ranges, currentTime)
     if (expected === null) expect(skipTo).toBeNull()
     else expect(skipTo).toBeCloseTo(expected, 6)
@@ -311,7 +306,7 @@ describe('findHoleSkip', () => {
 
 describe('createBufferLowTracker', () => {
   test('returns the lowest reading inside the window, forgetting older ones', () => {
-    const tracker = createBufferLowTracker(5000)
+    const tracker = createBufferLowTracker()
     expect(tracker.push(0, 2)).toBe(2)
     expect(tracker.push(1000, 1)).toBe(1)
     expect(tracker.push(2000, 3)).toBe(1)
@@ -319,7 +314,7 @@ describe('createBufferLowTracker', () => {
   })
 
   test('reset drops history', () => {
-    const tracker = createBufferLowTracker(5000)
+    const tracker = createBufferLowTracker()
     tracker.push(0, 0.2)
     tracker.reset()
     expect(tracker.push(100, 2)).toBe(2)
