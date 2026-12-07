@@ -2,6 +2,7 @@ import { computed, effect, signal } from '@preact/signals'
 
 import type { BilibiliEmoticonPackage, FavoriteEmote } from '../types'
 import type { FloatingRect } from './floating-input-rect'
+import type { LiveEventSortOrder } from './live-event-rows'
 import type { LlmModel } from './llm'
 import type { SonioxModel } from './soniox-models'
 import type { SttModelOption, SttProvider, SttTranslationApi } from './stt/types'
@@ -117,6 +118,10 @@ export const memesEnabled = gmSignal('memesEnabled', false)
 export const giftTabHideRead = gmSignal('superChatHideRead', false)
 /** 礼物 tab: event kinds the viewer filtered out; hidden rather than shown, so a kind added later starts visible. */
 export const giftTabHiddenKinds = gmSignal<string[]>('giftTabHiddenKinds', [])
+/** 礼物 tab: row order (`desc` newest first, `asc` oldest first). */
+export const giftTabSortOrder = gmSignal<LiveEventSortOrder>('giftTabSortOrder', 'desc')
+/** 礼物 tab: auto-mark a 醒目留言 read once `relaySuperChat` sends every segment. */
+export const giftTabAutoMarkRead = gmSignal('giftTabAutoMarkRead', true)
 export const dialogOpen = gmSignal('dialogOpen', false)
 
 // Per-section open state for the Settings tab accordions; default closed.

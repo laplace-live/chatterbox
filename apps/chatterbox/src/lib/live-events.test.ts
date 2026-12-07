@@ -164,11 +164,18 @@ interface TabOptions {
   roomId?: number | null
   csrf?: string | null
   relay?: (text: string, options: RelayTextOptions) => RelayTextResult
+  autoMarkRead?: boolean
   waitLoaded?: boolean
 }
 
 /** A fresh copy of the module with its own tapped `JSON.parse`, stubbed sending, and `store` as storage. */
-async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf', relay }: TabOptions = {}) {
+async function loadLiveEvents({
+  store = newStore(),
+  roomId = ROOM,
+  csrf = 'csrf',
+  relay,
+  autoMarkRead = true,
+}: TabOptions = {}) {
   const liveMessages = await loadWithMocks<typeof import('./live-messages')>(
     new URL('./live-messages.ts', import.meta.url),
     { './utils': utils }
@@ -176,6 +183,7 @@ async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf'
   const json = { parse: JSON.parse }
   liveMessages.installLiveMessageTap(json)
   const cachedRoomId = signal<number | null>(roomId)
+  const giftTabAutoMarkRead = signal(autoMarkRead)
   const logs: string[] = []
   const relayText = mock(async (text: string, options: RelayTextOptions): Promise<RelayTextResult> => {
     if (relay) return relay(text, options)
@@ -194,7 +202,7 @@ async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf'
       },
     },
     './relay-send': { relayText },
-    './store': { cachedRoomId },
+    './store': { cachedRoomId, giftTabAutoMarkRead },
     './utils': utils,
   })
   return {
@@ -203,6 +211,7 @@ async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf'
     logs,
     relayText,
     cachedRoomId,
+    giftTabAutoMarkRead,
     deliver: (msg: object) => {
       json.parse(JSON.stringify(msg))
     },
@@ -507,8 +516,49 @@ describe('relaySuperChat', () => {
     expect(tab.events.superChatsSending.value.size).toBe(0)
   })
 
-  test('marks it sent once anything posts, even when the relay ends without full success', async () => {
+  test('marks sent and read in storage and decrements unread count when giftTabAutoMarkRead is enabled', async () => {
+    const store = newStore()
+    const tab = await openTab({ store })
+    tab.deliver(scMessage(1))
+    tab.deliver(scMessage(2))
+    await waitFor(() => tab.ids().length === 2)
+    expect(tab.events.superChatUnreadCount.value).toBe(2)
+
+    const target = tab.events.liveEvents.value[0]
+    expect(target.type).toBe('superchat')
+    if (target.type !== 'superchat') return
+
+    await tab.events.relaySuperChat(target)
+    const updated = tab.events.liveEvents.value.find(item => item.id === target.id)
+    expect(updated?.sentAt).toBeNumber()
+    expect(updated?.read).toBe(true)
+    expect(tab.events.superChatUnreadCount.value).toBe(1)
+
+    await waitFor(async () => {
+      const stored = (await store.listRoom(ROOM)).find(item => item.id === target.id)
+      return stored?.sentAt !== null && stored?.read === true
+    })
+  })
+
+  test('only marks sentAt and keeps read false when giftTabAutoMarkRead is disabled', async () => {
+    const store = newStore()
+    const tab = await openTab({ store, autoMarkRead: false })
+    tab.deliver(scMessage(1))
+    const sc = await listedSuperChat(tab)
+
+    await tab.events.relaySuperChat(sc)
+    expect(tab.events.liveEvents.value[0].sentAt).toBeNumber()
+    expect(tab.events.liveEvents.value[0].read).toBe(false)
+    expect(tab.events.superChatUnreadCount.value).toBe(1)
+
+    await waitFor(async () => (await store.listRoom(ROOM))[0].sentAt !== null)
+    expect((await store.listRoom(ROOM))[0].read).toBe(false)
+  })
+
+  test('marks it sent once anything posts, but keeps read false on partial relays', async () => {
+    const store = newStore()
     const tab = await openTab({
+      store,
       relay: (_text, options) => {
         options.onPosted?.()
         return { status: 'partial', sent: 0, total: 1, error: '内容违规' }
@@ -518,14 +568,24 @@ describe('relaySuperChat', () => {
     const sc = await listedSuperChat(tab)
     await tab.events.relaySuperChat(sc)
     expect(tab.events.liveEvents.value[0].sentAt).toBeNumber()
+    expect(tab.events.liveEvents.value[0].read).toBe(false)
+    await waitFor(async () => (await store.listRoom(ROOM))[0].sentAt !== null)
+    expect((await store.listRoom(ROOM))[0].read).toBe(false)
   })
 
-  test('a relay that posted nothing leaves it unsent', async () => {
-    const tab = await openTab({ relay: () => ({ status: 'failed', sent: 0, total: 1, error: '内容违规' }) })
+  test('a relay that posted nothing leaves it unsent and unread', async () => {
+    const store = newStore()
+    const tab = await openTab({
+      store,
+      relay: () => ({ status: 'failed', sent: 0, total: 1, error: '内容违规' }),
+    })
     tab.deliver(scMessage(1))
     const sc = await listedSuperChat(tab)
     await tab.events.relaySuperChat(sc)
     expect(tab.events.liveEvents.value[0].sentAt).toBeNull()
+    expect(tab.events.liveEvents.value[0].read).toBe(false)
+    await waitFor(async () => (await store.listRoom(ROOM)).length === 1)
+    expect((await store.listRoom(ROOM))[0]).toMatchObject({ sentAt: null, read: false })
   })
 
   test('says why when replacement rules empty the message', async () => {

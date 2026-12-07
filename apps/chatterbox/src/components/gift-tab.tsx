@@ -3,7 +3,7 @@ import { computed, signal, useSignal } from '@preact/signals'
 import { IconChevronDown, IconDots, IconHelp, IconTrash } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import { type ComponentChildren, Fragment } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 
 import { formatDateTime, zonedTimes } from '../lib/display-time'
 import {
@@ -13,7 +13,7 @@ import {
   type StoredLiveEvent,
   type StoredSuperChat,
 } from '../lib/live-event-db'
-import { toRows } from '../lib/live-event-rows'
+import { orderRows, toRows } from '../lib/live-event-rows'
 import { compileLiveEventSearch } from '../lib/live-event-search'
 import {
   countLiveEvents,
@@ -28,7 +28,16 @@ import {
 } from '../lib/live-events'
 import { appendLog } from '../lib/log'
 import { elapsedSince, formatRelativeTime, timeFromNow } from '../lib/relative-time'
-import { activeTab, cachedRoomId, dialogOpen, giftTabHiddenKinds, giftTabHideRead, optimizeLayout } from '../lib/store'
+import {
+  activeTab,
+  cachedRoomId,
+  dialogOpen,
+  giftTabAutoMarkRead,
+  giftTabHiddenKinds,
+  giftTabHideRead,
+  giftTabSortOrder,
+  optimizeLayout,
+} from '../lib/store'
 import { showConfirm } from './ui/alert-dialog'
 import { Button } from './ui/button'
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem } from './ui/dropdown-menu'
@@ -38,7 +47,7 @@ import { NativeSelect } from './ui/native-select'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { ScrollArea } from './ui/scroll-area'
 import { Tooltip } from './ui/tooltip'
-import { ViewportList } from './ui/viewport-list'
+import { ViewportList, type ViewportListHandle } from './ui/viewport-list'
 
 const nf = new Intl.NumberFormat('zh-CN')
 const DAY_MS = 86_400_000
@@ -68,7 +77,8 @@ const matched = computed(() => {
 })
 const shown = computed(() => {
   const hidden = new Set(giftTabHiddenKinds.value)
-  return matched.value.filter(({ event }) => !hidden.has(LIVE_EVENT_KIND[event.type]))
+  const filtered = matched.value.filter(({ event }) => !hidden.has(LIVE_EVENT_KIND[event.type]))
+  return orderRows(filtered, giftTabSortOrder.value === 'asc' ? 'asc' : 'desc')
 })
 
 function toggleRead(id: string): void {
@@ -571,20 +581,42 @@ function rowIdOf(target: EventTarget | null): string | null {
   return row instanceof HTMLElement ? (row.dataset.eventId ?? null) : null
 }
 
+interface ScrollAnchor {
+  id: string
+  index: number
+  offset: number
+}
+
 /** 礼物 tab: this room's paid events kept in IndexedDB, with filters, search, read marks, cleanup and 【】 relay. */
 export function GiftTab() {
   const viewportRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<ViewportListHandle>(null)
+  const savedAnchorRef = useRef<ScrollAnchor | null>(null)
+  const restoringRef = useRef(false)
   // The list polls layout every frame, and each capture rebuilds the rows, so both wait until someone can see them.
   const visible = dialogOpen.value && activeTab.value === 'gift'
   const all = liveEvents.value
   const list = visible ? shown.value : []
+  const latestListRef = useRef(list)
+  latestListRef.current = list
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
   const hideRead = giftTabHideRead.value
-  const filtering = query.value.trim() !== '' || giftTabHiddenKinds.value.length > 0
+  const sortAsc = giftTabSortOrder.value === 'asc'
+  const autoMarkRead = giftTabAutoMarkRead.value
+  const hiddenKindsKey = giftTabHiddenKinds.value.join()
+  const searchQuery = query.value
+  const listVersion = liveEventListVersion.value
+  const roomId = cachedRoomId.value
+  const viewKey = `${sortAsc}:${hideRead}:${hiddenKindsKey}:${searchQuery}:${listVersion}`
+  const filterKey = `${viewKey}:${roomId ?? ''}`
+  const prevVisibleRef = useRef(visible)
+  const prevFilterKeyRef = useRef(filterKey)
+  const filtering = searchQuery.trim() !== '' || giftTabHiddenKinds.value.length > 0
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
+  const viewNotices = [hideRead ? '已隐藏已读' : '', sortAsc ? '时间正序' : ''].filter(Boolean)
 
   useEffect(() => {
     if (!visible) return
@@ -594,6 +626,54 @@ export function GiftTab() {
     }, 1000)
     return () => clearInterval(timer)
   }, [visible])
+
+  useLayoutEffect(() => {
+    const wasVisible = prevVisibleRef.current
+    prevVisibleRef.current = visible
+
+    const filterChanged = prevFilterKeyRef.current !== filterKey
+    prevFilterKeyRef.current = filterKey
+
+    if (filterChanged) {
+      savedAnchorRef.current = null
+      restoringRef.current = false
+      if (viewportRef.current) viewportRef.current.scrollTop = 0
+      return
+    }
+
+    const currentList = latestListRef.current
+    if (!wasVisible && visible && savedAnchorRef.current && currentList.length > 0) {
+      const saved = savedAnchorRef.current
+      const byId = currentList.findIndex(item => item.event.id === saved.id)
+      const index = byId !== -1 ? byId : Math.min(saved.index, currentList.length - 1)
+      const offset = byId !== -1 ? saved.offset : 0
+      // Hold off onScroll capture until ViewportList's multi-frame scrollToIndex settles so scrollTop=0 doesn't clobber the anchor.
+      restoringRef.current = true
+      listRef.current?.scrollToIndex({ index, alignToTop: true, offset, prerender: 4 })
+
+      let frameId = 0
+      let timerId: ReturnType<typeof setTimeout> | undefined
+      let frames = 0
+      const finish = () => {
+        frameId = requestAnimationFrame(() => {
+          frames++
+          if (frames < 3) {
+            finish()
+            return
+          }
+          timerId = setTimeout(() => {
+            restoringRef.current = false
+          }, 50)
+        })
+      }
+      finish()
+      return () => {
+        cancelAnimationFrame(frameId)
+        if (timerId !== undefined) clearTimeout(timerId)
+        restoringRef.current = false
+      }
+    }
+  }, [visible, filterKey])
 
   return (
     <div class={cn('flex flex-col gap-1.5 pt-1 pb-1.5', optimized && 'h-full min-h-0')}>
@@ -622,8 +702,8 @@ export function GiftTab() {
                 size='icon'
                 variant='outline'
                 // Tinted while a view option is on, since the menu hides it.
-                className={cn(hideRead && 'border-brand bg-brand/10 text-brand')}
-                title={hideRead ? '更多（已隐藏已读）' : '更多'}
+                className={cn(viewNotices.length > 0 && 'border-brand bg-brand/10 text-brand')}
+                title={viewNotices.length > 0 ? `更多（${viewNotices.join('、')}）` : '更多'}
                 aria-label='更多操作'
               >
                 <IconDots size={14} aria-hidden='true' />
@@ -649,6 +729,22 @@ export function GiftTab() {
             >
               隐藏已读
             </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
+              checked={sortAsc}
+              onCheckedChange={checked => {
+                giftTabSortOrder.value = checked ? 'asc' : 'desc'
+              }}
+            >
+              按时间正序（最早在前）
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
+              checked={autoMarkRead}
+              onCheckedChange={checked => {
+                giftTabAutoMarkRead.value = checked
+              }}
+            >
+              发送后自动标为已读
+            </DropdownMenuCheckboxItem>
           </DropdownMenu>
         </div>
       </div>
@@ -667,6 +763,14 @@ export function GiftTab() {
           '-mx-2.5 scroll-fade px-2.5',
           optimized ? 'min-h-0 flex-1' : all.length > 0 ? 'h-[min(480px,60vh)]' : 'max-h-[min(480px,60vh)]'
         )}
+        onScroll={() => {
+          if (!visible || list.length === 0 || restoringRef.current) return
+          const viewport = viewportRef.current
+          if (!viewport || viewport.clientHeight <= 0) return
+          const pos = listRef.current?.getScrollPosition()
+          if (!pos || pos.index < 0 || pos.index >= list.length) return
+          savedAnchorRef.current = { id: list[pos.index].event.id, index: pos.index, offset: pos.offset }
+        }}
         // A double click would otherwise also select a word.
         onMouseDown={e => {
           if (e.detail > 1 && rowIdOf(e.target) !== null) e.preventDefault()
@@ -688,8 +792,9 @@ export function GiftTab() {
           </ListMessage>
         ) : (
           <ViewportList
-            // A new filter or a re-read list makes cached row heights stale, which can blank the view; start fresh.
-            key={`${hideRead}:${giftTabHiddenKinds.value.join()}:${query.value}:${liveEventListVersion.value}`}
+            ref={listRef}
+            // A new filter, sort order, or re-read list makes cached row heights stale, which can blank the view; start fresh.
+            key={viewKey}
             items={list}
             viewportRef={viewportRef}
             overscan={4}
