@@ -711,6 +711,32 @@ describe('supply check', () => {
     mod.stopAudioOnly()
   })
 
+  test.each([
+    ['an error', { code: -500, message: 'busy' }, 'code=-500'],
+    ['an off-air reply', { code: 0, data: { live_status: 0 } }, '直播流暂不可用'],
+  ])('retries a lag switch whose play-info request gets %s', async (_label, failedReply, ladderReason) => {
+    const loadedModule = await loadAudioOnly({
+      fakeTimers: true,
+      playInfoForCall: call => (call === 1 ? failedReply : bothTranscodes(call)),
+    })
+    const { mod, createdPlayers, audioOnlyMode, audioOnlyActive, waitForLog, waitForPlayers, advanceTimersBy } =
+      loadedModule
+    audioOnlyMode.value = 'on'
+    audioOnlyActive.value = true
+    mod.startAudioOnly()
+    await waitForLog(msg => msg.includes('已开启仅音频模式'))
+
+    loadedModule.setBufferedEnd(s => 9 + 0.82 * s)
+    await advanceTimersBy(20_000)
+    await waitForLog(msg => msg.includes(ladderReason) && msg.includes('重连'))
+    await advanceTimersBy(5_000)
+    await waitForPlayers(2)
+
+    expect(createdPlayers[1]?.url).toContain(HEVC)
+
+    mod.stopAudioOnly()
+  })
+
   test('stays on the only transcode when it lags, without reconnect churn', async () => {
     const loadedModule = await loadAudioOnly({ fakeTimers: true })
     const { mod, createdPlayers, logs, audioOnlyMode, audioOnlyActive, waitForLog, advanceTimersBy } = loadedModule

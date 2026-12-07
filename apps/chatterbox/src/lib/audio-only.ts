@@ -728,7 +728,7 @@ function startSupplyCheck(url: string, candidates: readonly string[], roomId: nu
       return
     }
     appendLog(`${behind}，正在切换到其他音频流…`)
-    void refreshStream(roomId, gen)
+    void refreshStream(roomId, gen, true)
   }, SUPPLY_CHECK_MS)
 }
 
@@ -743,14 +743,17 @@ function scheduleStreamRefresh(roomId: number, gen: number): void {
   }, STREAM_REFRESH_MS)
 }
 
-/** Re-fetch stream candidates and re-attach `mpegts.js` for periodic refresh or stream recovery. */
-async function refreshStream(roomId: number, gen: number): Promise<void> {
+/**
+ * Re-fetch stream candidates and re-attach `mpegts.js` for periodic refresh, stream recovery or a lag switch.
+ * `urgent` failures retry on the reconnect ladder instead of the refresh cadence: the stream being replaced is behind.
+ */
+async function refreshStream(roomId: number, gen: number, urgent = false): Promise<void> {
   try {
     const [{ urls, unavailable }, mpegts] = await Promise.all([fetchAudioOnlyStreamUrl(roomId), loadMpegts()])
     if (gen !== engagementGen) return
     if (unavailable || urls.length === 0) {
-      // Mid-reconnect, a stream that's briefly down is one failed attempt, not the end of the ladder.
-      if (streamRecoveryAttempts > 0) scheduleStreamRecovery(roomId, gen, '直播流暂不可用')
+      // Mid-reconnect or mid-switch, a stream that's briefly down is one failed attempt, not the end of the ladder.
+      if (urgent || streamRecoveryAttempts > 0) scheduleStreamRecovery(roomId, gen, '直播流暂不可用')
       else appendLog('⚠️ 仅音频流刷新失败：直播间未在直播')
       return
     }
@@ -764,9 +767,9 @@ async function refreshStream(roomId: number, gen: number): Promise<void> {
   } catch (err) {
     if (gen !== engagementGen) return
     const msg = err instanceof Error ? err.message : String(err)
-    // Mid-reconnect, stay on the backoff ladder (it logs the reason); otherwise
+    // Mid-reconnect or mid-switch, stay on the backoff ladder (it logs the reason); otherwise
     // retry on the refresh cadence so transient errors don't kill the mode.
-    if (streamRecoveryAttempts > 0) {
+    if (urgent || streamRecoveryAttempts > 0) {
       scheduleStreamRecovery(roomId, gen, msg)
     } else {
       appendLog(`⚠️ 仅音频流刷新失败：${msg}`)
