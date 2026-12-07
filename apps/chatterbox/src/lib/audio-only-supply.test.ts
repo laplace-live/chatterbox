@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import {
   createSupplyLagTracker,
   orderStreamCandidates,
+  SUPPLY_CHECK_MS,
   SUPPLY_LAG_LIMIT_S,
   SUPPLY_LAG_WINDOW_MS,
   streamEdgeKey,
@@ -21,10 +22,10 @@ const HEVC_B =
   'https://d1--ov-gotcha07b.bilivideo.com/live-bvc/943480/live_ye7f9jj572_SJpnCAu_1b17rk_minihevc.flv?ptype=1'
 
 describe('createSupplyLagTracker', () => {
-  /** Feed the newest media time `supply(s)` at wall second `s` every 2 s; the first second the limit trips, or `null`. */
+  /** Feed the newest media time `supply(s)` at wall second `s`, once per check; the first second the limit trips, or `null`. */
   function firstTrip(supply: (s: number) => number, seconds: number): number | null {
     const tracker = createSupplyLagTracker()
-    for (let s = 0; s <= seconds; s += 2) {
+    for (let s = 0; s <= seconds; s += SUPPLY_CHECK_MS / 1000) {
       if (tracker.push(s * 1000, supply(s)) >= SUPPLY_LAG_LIMIT_S) return s
     }
     return null
@@ -64,13 +65,6 @@ describe('createSupplyLagTracker', () => {
     tracker.push(0, 20)
     expect(tracker.push(150_000, 165)).toBeCloseTo(5, 6)
     expect(tracker.push(301_000, 316)).toBeCloseTo(0, 6)
-  })
-
-  test('reset drops history', () => {
-    const tracker = createSupplyLagTracker()
-    tracker.push(0, 20)
-    tracker.reset()
-    expect(tracker.push(60_000, 1)).toBe(0)
   })
 })
 

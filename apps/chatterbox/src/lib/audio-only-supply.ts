@@ -1,5 +1,10 @@
 /** Audio-only stream health: arrival lag and candidate ordering, split out for unit testing. */
 
+import { createSlidingMin } from './auto-seek-rate'
+
+/** How often the arrival lag is sampled; the window and limit were tuned at this cadence. */
+export const SUPPLY_CHECK_MS = 2000
+
 /** Span the arrival lag is judged over; at {@link SUPPLY_LAG_LIMIT_S} it flags any stream slower than ~0.99x. */
 export const SUPPLY_LAG_WINDOW_MS = 300_000
 
@@ -8,17 +13,12 @@ export const SUPPLY_LAG_LIMIT_S = 3
 
 /** Tracks how far a live stream's newest media has fallen behind the wall clock within {@link SUPPLY_LAG_WINDOW_MS}. */
 export function createSupplyLagTracker() {
-  let samples: Array<{ t: number; lateness: number }> = []
+  const lowestLateness = createSlidingMin(SUPPLY_LAG_WINDOW_MS)
   return {
     /** Record the buffered end `mediaEnd` (s) seen at `t` (ms); returns the seconds lost to real time within the window. */
     push(t: number, mediaEnd: number): number {
       const lateness = t / 1000 - mediaEnd
-      samples.push({ t, lateness })
-      while (samples[0].t <= t - SUPPLY_LAG_WINDOW_MS) samples.shift()
-      return lateness - Math.min(...samples.map(s => s.lateness))
-    },
-    reset(): void {
-      samples = []
+      return lateness - lowestLateness.push(t, lateness)
     },
   }
 }

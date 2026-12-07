@@ -68,20 +68,25 @@ export function findHoleSkip(ranges: BufferedRanges, currentTime: number): numbe
 /** Span of {@link createBufferLowTracker}; must cover a full HLS burst cycle (B站 lands ~2 s of media every ~2 s, gaps up to ~4 s). */
 export const BUFFER_LOW_WINDOW_MS = 5000
 
-/** Sliding minimum of buffer readings, the level speed-ups are judged on (`bufferLow`). */
-export function createBufferLowTracker() {
-  let samples: Array<{ t: number; len: number }> = []
+/** Sliding minimum of the readings taken within the last `windowMs`. */
+export function createSlidingMin(windowMs: number) {
+  let samples: Array<{ t: number; value: number }> = []
   return {
-    /** Record `len` seconds read at `t` ms; returns the lowest reading within the window. */
-    push(t: number, len: number): number {
-      samples.push({ t, len })
-      while (samples[0].t <= t - BUFFER_LOW_WINDOW_MS) samples.shift()
-      return Math.min(...samples.map(s => s.len))
+    /** Record `value` read at `t` ms; returns the lowest reading within the window. */
+    push(t: number, value: number): number {
+      samples.push({ t, value })
+      while (samples[0].t <= t - windowMs) samples.shift()
+      return Math.min(...samples.map(s => s.value))
     },
     reset(): void {
       samples = []
     },
   }
+}
+
+/** Sliding minimum of buffer readings, the level speed-ups are judged on (`bufferLow`). */
+export function createBufferLowTracker() {
+  return createSlidingMin(BUFFER_LOW_WINDOW_MS)
 }
 
 /** Options for {@link decidePlaybackRate}. */
