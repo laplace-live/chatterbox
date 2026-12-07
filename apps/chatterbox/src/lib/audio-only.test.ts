@@ -4,6 +4,7 @@ import { signal } from '@preact/signals'
 import type { RoomPlayInfoResponse } from './audio-only'
 import type { AudioOnlyMode } from './store'
 
+import * as audioOnlySupply from './audio-only-supply'
 import * as audioOnlyVolume from './audio-only-volume'
 import * as constants from './const'
 import * as playerDom from './player-dom'
@@ -44,8 +45,23 @@ function makePlayInfo(
   }
 }
 
+/** One FLV codec slot served by the primary and backup hosts. */
+function flvCodec(baseUrl: string) {
+  return {
+    current_qn: 250,
+    accept_qn: [250],
+    is_pushing: true,
+    base_url: baseUrl,
+    url_info: [
+      { host: `http://${PRIMARY_HOST}`, extra: 'ptype=1&order=1' },
+      { host: `http://${BACKUP_HOST}`, extra: 'ptype=1&order=2' },
+    ],
+  }
+}
+
 interface LoadAudioOnlyOptions {
-  playInfoResponse?: unknown
+  /** Reply to the n-th (0-based) play-info request; by default each carries a new `/live-bvc/<n>/` path, as B站's do. */
+  playInfoForCall?: (call: number) => unknown
   playImpl?: (url: string) => Promise<void>
   fakeTimers?: boolean
 }
@@ -66,6 +82,7 @@ interface FakeMpegtsPlayer {
 interface FakeAudioElement {
   id: string
   style: { display: string }
+  readonly buffered: { length: number; end: (i: number) => number }
   volume: number
   muted: boolean
   paused: boolean
@@ -81,6 +98,7 @@ interface ScheduledTimer {
   dueAt: number
   delay: number
   fn: () => void
+  repeat?: boolean
 }
 
 /** Load an isolated `audio-only` module instance with mocked DOM, fetch, timers, and `mpegts.js`. */
@@ -114,6 +132,16 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
     clearTimeout(id as ReturnType<typeof setTimeout>)
   }) as typeof clearTimeout
 
+  const fakeSetInterval = (fn: () => void, ms = 0): number => {
+    const id = nextTimerId++
+    scheduledTimers.set(id, { id, dueAt: nowMs + ms, delay: ms, fn, repeat: true })
+    return id
+  }
+
+  const fakeClearInterval = (id: unknown): void => {
+    if (typeof id === 'number') scheduledTimers.delete(id)
+  }
+
   async function flushMicrotasks(ticks = 6): Promise<void> {
     for (let i = 0; i < ticks; i++) {
       await Promise.resolve()
@@ -133,6 +161,7 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
       if (!earliest) break
       scheduledTimers.delete(earliest.id)
       nowMs = earliest.dueAt
+      if (earliest.repeat) scheduledTimers.set(earliest.id, { ...earliest, dueAt: nowMs + earliest.delay })
       earliest.fn()
     }
     nowMs = targetMs
@@ -183,9 +212,15 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
   const audioOnlyVolumeSig = signal(1)
   const audioOnlyMutedSig = signal(false)
 
+  // Newest buffered media time (s) as a function of the fake clock; `null` = nothing buffered.
+  let bufferedEndAt: (nowMs: number) => number | null = () => null
   const fakeAudio: FakeAudioElement = {
     id: '',
     style: { display: '' },
+    get buffered() {
+      const end = bufferedEndAt(nowMs)
+      return { length: end === null ? 0 : 1, end: () => end ?? 0 }
+    },
     volume: 1,
     muted: false,
     paused: true,
@@ -268,23 +303,10 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
     },
   }
 
-  const fetchMock = mock(async () =>
-    Response.json(
-      opts.playInfoResponse ??
-        makePlayInfo([
-          {
-            current_qn: 10000,
-            accept_qn: [10000],
-            is_pushing: true,
-            base_url: '/live-bvc/123/live_1_2.flv?',
-            url_info: [
-              { host: `http://${PRIMARY_HOST}`, extra: 'ptype=1&order=1' },
-              { host: `http://${BACKUP_HOST}`, extra: 'ptype=1&order=2' },
-            ],
-          },
-        ])
-    )
-  )
+  let playInfoCalls = 0
+  const playInfoForCall =
+    opts.playInfoForCall ?? ((call: number) => makePlayInfo([flvCodec(`/live-bvc/${123 + call}/live_1_2.flv?`)]))
+  const fetchMock = mock(async () => Response.json(playInfoForCall(playInfoCalls++)))
 
   const dependencies: Record<string, unknown> = {
     '@preact/signals': {
@@ -295,6 +317,7 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
     },
     $: { unsafeWindow: { livePlayer } },
     './api': { ensureRoomId: async () => 959831 },
+    './audio-only-supply': audioOnlySupply,
     './audio-only-volume': audioOnlyVolume,
     './const': constants,
     './load-script': { loadUmdScript: async () => mpegts },
@@ -326,13 +349,16 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
     Date: fakeDate,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
+    setInterval: opts.fakeTimers ? fakeSetInterval : setInterval,
+    clearInterval: opts.fakeTimers ? fakeClearInterval : clearInterval,
+    performance: opts.fakeTimers ? { now: () => nowMs } : performance,
     dependencies,
   })
   const injected = transpiled.replace(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?/g, (_match, names, path) => {
     if (!(path in dependencies)) throw new Error(`Unmocked import: ${path}`)
     return `const {${names}} = globalThis[${JSON.stringify(key)}].dependencies[${JSON.stringify(path)}];`
   })
-  const code = `const { fetch, document, Date, setTimeout, clearTimeout } = globalThis[${JSON.stringify(key)}];\n${injected}`
+  const code = `const { fetch, document, Date, setTimeout, clearTimeout, setInterval, clearInterval, performance } = globalThis[${JSON.stringify(key)}];\n${injected}`
   try {
     const mod: typeof import('./audio-only') = await import(
       `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
@@ -354,6 +380,11 @@ async function loadAudioOnly(opts: LoadAudioOnlyOptions = {}) {
       waitForLog,
       waitForPlayers,
       getNowMs: () => nowMs,
+      /** Newest buffered media time (s) as a function of seconds since this call. */
+      setBufferedEnd(fn: (s: number) => number) {
+        const t0 = nowMs
+        bufferedEndAt = now => fn((now - t0) / 1000)
+      },
       setPendingPlayReject(reject: (err: unknown) => void) {
         pendingPlayReject = reject
       },
@@ -642,6 +673,101 @@ describe('engageAudioOnly candidate failover', () => {
 
     expect(createdPlayers).toHaveLength(2)
     expect(new URL(createdPlayers[1]?.url ?? '').hostname).toBe(BACKUP_HOST)
+
+    mod.stopAudioOnly()
+  })
+})
+
+describe('supply check', () => {
+  // Room 26832833: the avc FLV edge fed 0.80–0.96x for minutes while the hevc FLV kept up.
+  const AVC = 'live_1_2500.flv'
+  const HEVC = 'live_1_minihevc.flv'
+  const bothTranscodes = (call: number) =>
+    makePlayInfo([flvCodec(`/live-bvc/${100 + call}/${AVC}?`), flvCodec(`/live-bvc/${200 + call}/${HEVC}?`)])
+
+  test('switches to another transcode once the playing one falls behind real time', async () => {
+    const loadedModule = await loadAudioOnly({ fakeTimers: true, playInfoForCall: bothTranscodes })
+    const { mod, createdPlayers, logs, audioOnlyMode, audioOnlyActive, waitForLog, waitForPlayers, advanceTimersBy } =
+      loadedModule
+    audioOnlyMode.value = 'on'
+    audioOnlyActive.value = true
+    mod.startAudioOnly()
+    await waitForLog(msg => msg.includes('已开启仅音频模式'))
+    expect(createdPlayers[0]?.url).toContain(AVC)
+
+    loadedModule.setBufferedEnd(s => 9 + 0.82 * s)
+    await advanceTimersBy(20_000)
+    await waitForPlayers(2)
+
+    expect(logs.some(msg => msg.includes('跟不上直播') && msg.includes('正在切换到其他音频流'))).toBe(true)
+    expect(createdPlayers[0]?.destroyed).toBe(true)
+    expect(createdPlayers[1]?.url).toContain(HEVC)
+
+    // The new transcode keeps pace, so it stays.
+    loadedModule.setBufferedEnd(s => 9 + s)
+    await advanceTimersBy(300_000)
+    expect(createdPlayers).toHaveLength(2)
+
+    mod.stopAudioOnly()
+  })
+
+  test.each([
+    ['an error', { code: -500, message: 'busy' }, 'code=-500'],
+    ['an off-air reply', { code: 0, data: { live_status: 0 } }, '直播流暂不可用'],
+  ])('retries a lag switch whose play-info request gets %s', async (_label, failedReply, ladderReason) => {
+    const loadedModule = await loadAudioOnly({
+      fakeTimers: true,
+      playInfoForCall: call => (call === 1 ? failedReply : bothTranscodes(call)),
+    })
+    const { mod, createdPlayers, audioOnlyMode, audioOnlyActive, waitForLog, waitForPlayers, advanceTimersBy } =
+      loadedModule
+    audioOnlyMode.value = 'on'
+    audioOnlyActive.value = true
+    mod.startAudioOnly()
+    await waitForLog(msg => msg.includes('已开启仅音频模式'))
+
+    loadedModule.setBufferedEnd(s => 9 + 0.82 * s)
+    await advanceTimersBy(20_000)
+    await waitForLog(msg => msg.includes(ladderReason) && msg.includes('重连'))
+    await advanceTimersBy(5_000)
+    await waitForPlayers(2)
+
+    expect(createdPlayers[1]?.url).toContain(HEVC)
+
+    mod.stopAudioOnly()
+  })
+
+  test('stays on the only transcode when it lags, without reconnect churn', async () => {
+    const loadedModule = await loadAudioOnly({ fakeTimers: true })
+    const { mod, createdPlayers, logs, audioOnlyMode, audioOnlyActive, waitForLog, advanceTimersBy } = loadedModule
+    audioOnlyMode.value = 'on'
+    audioOnlyActive.value = true
+    mod.startAudioOnly()
+    await waitForLog(msg => msg.includes('已开启仅音频模式'))
+
+    loadedModule.setBufferedEnd(s => 9 + 0.82 * s)
+    await advanceTimersBy(300_000)
+
+    expect(logs.filter(msg => msg.includes('跟不上直播'))).toEqual([expect.stringContaining('没有其他音频流可切换')])
+    expect(createdPlayers).toHaveLength(1)
+
+    mod.stopAudioOnly()
+  })
+
+  test('leaves a real-time stream with network stalls alone', async () => {
+    const loadedModule = await loadAudioOnly({ fakeTimers: true, playInfoForCall: bothTranscodes })
+    const { mod, createdPlayers, logs, audioOnlyMode, audioOnlyActive, waitForLog, advanceTimersBy } = loadedModule
+    audioOnlyMode.value = 'on'
+    audioOnlyActive.value = true
+    mod.startAudioOnly()
+    await waitForLog(msg => msg.includes('已开启仅音频模式'))
+
+    // Stalls 1.1 s every 10 s, then bursts back.
+    loadedModule.setBufferedEnd(s => 9 + s - Math.min(s % 10, 1.1))
+    await advanceTimersBy(300_000)
+
+    expect(logs.some(msg => msg.includes('跟不上直播'))).toBe(false)
+    expect(createdPlayers).toHaveLength(1)
 
     mod.stopAudioOnly()
   })
