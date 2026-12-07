@@ -12,6 +12,8 @@
  *   user changes are saved back into B站's player settings, so reloads keep them.
  * - Swaps are make-before-break: the incoming stream starts beside the
  *   outgoing one and only takes over once it's actually playing.
+ * - Some CDN edges feed a transcode slower than real time; a stream that
+ *   falls behind is swapped for another transcode (`startSupplyCheck`).
  */
 
 import { effect } from '@preact/signals'
@@ -21,6 +23,13 @@ import type Mpegts from 'mpegts.js'
 
 import { unsafeWindow } from '$'
 import { ensureRoomId } from './api'
+import {
+  createSupplyLagTracker,
+  orderStreamCandidates,
+  SUPPLY_LAG_LIMIT_S,
+  streamEdgeKey,
+  streamName,
+} from './audio-only-supply'
 import { applyAudioOnlyVolume } from './audio-only-volume'
 import { MPEGTS_CDN_URL } from './const'
 import { loadUmdScript } from './load-script'
@@ -60,6 +69,8 @@ export const AUTO_ENGAGE_DELAY_MS = 3000
 
 // Max wait for the incoming stream to start playing before a swap gives up on overlapping.
 const SWAP_TIMEOUT_MS = 10_000
+
+const SUPPLY_CHECK_MS = 2000
 
 const STYLE = `
 /* Hide the actual video element while audio keeps playing. The static
@@ -342,7 +353,19 @@ let prerolling = false
 /** In-flight hand-back to the native player; settles once ours is dropped. */
 let handoff: Promise<void> | null = null
 let lastAttachError: string | null = null
+/** `streamEdgeKey` of the last stream that dropped mid-play; tried last on reconnect. */
 let lastFailedStreamKey: string | null = null
+let supplyCheckTimer: ReturnType<typeof setInterval> | null = null
+const supplyLag = createSupplyLagTracker()
+/** Transcodes (`streamName`) seen falling behind real time this engagement; tried last from then on. */
+const laggingStreamNames = new Set<string>()
+
+function clearSupplyCheck(): void {
+  if (supplyCheckTimer !== null) {
+    clearInterval(supplyCheckTimer)
+    supplyCheckTimer = null
+  }
+}
 
 function clearStreamRefreshTimer(): void {
   if (streamRefreshTimer !== null) {
@@ -512,6 +535,7 @@ function destroyMpegtsPlayer(): void {
 function destroyAudioPipeline(): void {
   clearStreamRefreshTimer()
   clearStreamRecoveryTimer()
+  clearSupplyCheck()
   clearWatchdog()
   destroyMpegtsPlayer()
   if (audioEl) {
@@ -536,6 +560,7 @@ function scheduleStreamRecovery(roomId: number, gen: number, reason: string): vo
     return
   }
   clearStreamRecoveryTimer()
+  clearSupplyCheck()
 
   if (streamRecoveryAttempts >= STREAM_RECOVERY_MAX_ATTEMPTS) {
     appendLog(
@@ -567,8 +592,9 @@ async function attachMpegtsPlayer(
   gen: number,
   timeoutMs: number
 ): Promise<boolean> {
-  // A fresh attach supersedes any pending reconnect.
+  // A fresh attach supersedes any pending reconnect, and resets the timeline the supply check reads.
   clearStreamRecoveryTimer()
+  clearSupplyCheck()
 
   if (!audioEl) {
     audioEl = document.createElement('audio')
@@ -599,7 +625,7 @@ async function attachMpegtsPlayer(
       audioEl?.pause()
       return
     }
-    lastFailedStreamKey = url.split('?')[0]
+    lastFailedStreamKey = streamEdgeKey(url)
     scheduleStreamRecovery(roomId, gen, reason)
   }
 
@@ -658,32 +684,57 @@ async function attachMpegtsPlayer(
   }
 }
 
-/** Try candidate stream URLs in order within `totalTimeoutMs`, falling back to backup CDN edges on failure. */
+/**
+ * Try candidate stream URLs in order within `totalTimeoutMs`, falling back to backup CDN edges on failure.
+ * @returns The URL now playing, or `null` if none started.
+ */
 async function attachFirstPlayableStream(
   urls: readonly string[],
   mpegts: typeof Mpegts,
   roomId: number,
   gen: number,
   totalTimeoutMs = SWAP_TIMEOUT_MS
-): Promise<boolean> {
+): Promise<string | null> {
   lastAttachError = null
-  const orderedUrls = lastFailedStreamKey
-    ? [
-        ...urls.filter(u => u.split('?')[0] !== lastFailedStreamKey),
-        ...urls.filter(u => u.split('?')[0] === lastFailedStreamKey),
-      ]
-    : urls
+  const orderedUrls = orderStreamCandidates(urls, lastFailedStreamKey, laggingStreamNames)
   const deadline = Date.now() + totalTimeoutMs
   for (let i = 0; i < orderedUrls.length; i++) {
-    if (gen !== engagementGen) return false
+    if (gen !== engagementGen) return null
     const remainingBudget = Math.max(0, deadline - Date.now())
     const attemptTimeout = Math.ceil(remainingBudget / (orderedUrls.length - i))
-    if (attemptTimeout <= 0) return false
+    if (attemptTimeout <= 0) return null
     const playing = await attachMpegtsPlayer(orderedUrls[i], mpegts, roomId, gen, attemptTimeout)
-    if (gen !== engagementGen) return false
-    if (playing) return true
+    if (gen !== engagementGen) return null
+    if (playing) return orderedUrls[i]
   }
-  return false
+  return null
+}
+
+/**
+ * Switch transcodes once the playing stream falls behind real time: some CDN edges feed one at 0.8–0.96x,
+ * which drains the buffer into auto-seek's slowdowns while true latency keeps growing.
+ */
+function startSupplyCheck(url: string, candidates: readonly string[], roomId: number, gen: number): void {
+  clearSupplyCheck()
+  supplyLag.reset()
+  // Already known to lag: it only got picked because nothing better started.
+  if (laggingStreamNames.has(streamName(url))) return
+  supplyCheckTimer = setInterval(() => {
+    if (gen !== engagementGen || !audioEl) return
+    const buffered = audioEl.buffered
+    if (buffered.length === 0) return
+    const lag = supplyLag.push(performance.now(), buffered.end(buffered.length - 1))
+    if (lag < SUPPLY_LAG_LIMIT_S) return
+    clearSupplyCheck()
+    laggingStreamNames.add(streamName(url))
+    const behind = `⚠️ 仅音频流跟不上直播（已落后 ${lag.toFixed(1)} 秒）`
+    if (candidates.every(u => laggingStreamNames.has(streamName(u)))) {
+      appendLog(`${behind}，没有其他音频流可切换`)
+      return
+    }
+    appendLog(`${behind}，正在切换到其他音频流…`)
+    void refreshStream(roomId, gen)
+  }, SUPPLY_CHECK_MS)
 }
 
 /** Schedule the periodic signed-URL refresh timer before the current stream URL expires. */
@@ -708,13 +759,14 @@ async function refreshStream(roomId: number, gen: number): Promise<void> {
       else appendLog('⚠️ 仅音频流刷新失败：直播间未在直播')
       return
     }
-    const playing = await attachFirstPlayableStream(urls, mpegts, roomId, gen)
+    const playingUrl = await attachFirstPlayableStream(urls, mpegts, roomId, gen)
     if (gen !== engagementGen) return
-    if (!playing) {
+    if (!playingUrl) {
       scheduleStreamRecovery(roomId, gen, lastAttachError ?? '直播流连接失败')
       return
     }
     scheduleStreamRefresh(roomId, gen)
+    startSupplyCheck(playingUrl, urls, roomId, gen)
   } catch (err) {
     if (gen !== engagementGen) return
     const msg = err instanceof Error ? err.message : String(err)
@@ -764,15 +816,16 @@ async function engageAudioOnly(gen: number): Promise<void> {
   // Fresh engage, not a reconnect — start the backoff ladder from the top.
   streamRecoveryAttempts = 0
   lastFailedStreamKey = null
+  laggingStreamNames.clear()
   prerolling = true
-  const playing = await attachFirstPlayableStream(info.urls, mpegts, roomId, gen)
+  const playingUrl = await attachFirstPlayableStream(info.urls, mpegts, roomId, gen)
   if (gen !== engagementGen) {
     // Gen bumped during preroll = disengage ran and tore ours down (the
     // native player never stopped). Do NOT destroyAudioPipeline() here — a
     // subsequent engage may own the current handles.
     return
   }
-  if (!playing) throw new Error('仅音频流未能开始播放')
+  if (!playingUrl) throw new Error('仅音频流未能开始播放')
 
   // Swap in one task: stop the native pull, then unsilence ours.
   if (player?.stopPlayback) {
@@ -790,6 +843,7 @@ async function engageAudioOnly(gen: number): Promise<void> {
 
   startWatchdog()
   scheduleStreamRefresh(roomId, gen)
+  startSupplyCheck(playingUrl, info.urls, roomId, gen)
   appendLog(audioOnlyMode.value === 'auto' ? '🎧 页面在后台，已自动切换为仅音频' : '🎧 已开启仅音频模式')
 }
 
@@ -822,6 +876,7 @@ function disengageAudioOnly(): void {
   clearWatchdog()
   clearStreamRefreshTimer()
   clearStreamRecoveryTimer()
+  clearSupplyCheck()
   try {
     player.reload()
   } catch (err) {
@@ -972,6 +1027,7 @@ export function stopAudioOnly(): void {
   clearPendingApply()
   destroyAudioPipeline()
   lastFailedStreamKey = null
+  laggingStreamNames.clear()
   // Clear so a later `startAudioOnly()` (HMR remount) doesn't owe a reload.
   nativePlayerStopped = false
   document.documentElement.classList.remove(HTML_FLAG_CLASS)
