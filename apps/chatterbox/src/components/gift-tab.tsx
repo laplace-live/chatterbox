@@ -616,7 +616,7 @@ export function GiftTab() {
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
-  const viewNotices = [hideRead ? '已隐藏已读' : '', sortAsc ? '时间正序' : ''].filter(Boolean)
+  const viewNotices = [hideRead ? '已隐藏已读' : '', sortAsc ? '时间倒序' : ''].filter(Boolean)
 
   useEffect(() => {
     if (!visible) return
@@ -735,7 +735,7 @@ export function GiftTab() {
                 giftTabSortOrder.value = checked ? 'asc' : 'desc'
               }}
             >
-              按时间正序（最早在前）
+              时间倒序（早发 SC 在前）
             </DropdownMenuCheckboxItem>
             <DropdownMenuCheckboxItem
               checked={autoMarkRead}
