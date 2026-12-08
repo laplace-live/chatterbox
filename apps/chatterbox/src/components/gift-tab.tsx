@@ -751,7 +751,7 @@ export function GiftTab() {
                 giftTabSortOrder.value = 'asc'
               }}
             >
-              默认（越老越在上）
+              默认
             </DropdownMenuRadioItem>
             <DropdownMenuRadioItem
               checked={sortNewest}
@@ -759,7 +759,7 @@ export function GiftTab() {
                 giftTabSortOrder.value = 'desc'
               }}
             >
-              最新（新发在最上）
+              最新
             </DropdownMenuRadioItem>
           </DropdownMenu>
         </div>
