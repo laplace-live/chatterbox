@@ -93,6 +93,18 @@ export function DropdownMenuItem({ onSelect, disabled, children }: DropdownMenuI
   )
 }
 
+function CheckSlot({ checked }: { checked: boolean }) {
+  return (
+    <span class='flex size-3.5 shrink-0 items-center justify-center'>
+      {checked && <IconCheck size={14} aria-hidden='true' />}
+    </span>
+  )
+}
+
+export function DropdownMenuSeparator() {
+  return <hr class='my-1 border-0 border-t border-ga2' />
+}
+
 export interface DropdownMenuCheckboxItemProps {
   checked: boolean
   onCheckedChange: (checked: boolean) => void
@@ -112,9 +124,32 @@ export function DropdownMenuCheckboxItem({ checked, onCheckedChange, children }:
         close()
       }}
     >
-      <span class='flex size-3.5 shrink-0 items-center justify-center'>
-        {checked && <IconCheck size={14} aria-hidden='true' />}
-      </span>
+      <CheckSlot checked={checked} />
+      {children}
+    </button>
+  )
+}
+
+export interface DropdownMenuRadioItemProps {
+  checked: boolean
+  onSelect: () => void
+  children: ComponentChildren
+}
+
+export function DropdownMenuRadioItem({ checked, onSelect, children }: DropdownMenuRadioItemProps) {
+  const close = useContext(CloseMenu)
+  return (
+    <button
+      type='button'
+      role='menuitemradio'
+      aria-checked={checked}
+      class={ITEM_CLASS}
+      onClick={() => {
+        onSelect()
+        close()
+      }}
+    >
+      <CheckSlot checked={checked} />
       {children}
     </button>
   )

@@ -40,7 +40,13 @@ import {
 } from '../lib/store'
 import { showConfirm } from './ui/alert-dialog'
 import { Button } from './ui/button'
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem } from './ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuItem,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+} from './ui/dropdown-menu'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
 import { NativeSelect } from './ui/native-select'
@@ -78,7 +84,7 @@ const matched = computed(() => {
 const shown = computed(() => {
   const hidden = new Set(giftTabHiddenKinds.value)
   const filtered = matched.value.filter(({ event }) => !hidden.has(LIVE_EVENT_KIND[event.type]))
-  return orderRows(filtered, giftTabSortOrder.value === 'asc' ? 'asc' : 'desc')
+  return orderRows(filtered, giftTabSortOrder.value === 'desc' ? 'desc' : 'asc')
 })
 
 function toggleRead(id: string): void {
@@ -602,13 +608,13 @@ export function GiftTab() {
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
   const hideRead = giftTabHideRead.value
-  const sortAsc = giftTabSortOrder.value === 'asc'
+  const sortNewest = giftTabSortOrder.value === 'desc'
   const autoMarkRead = giftTabAutoMarkRead.value
   const hiddenKindsKey = giftTabHiddenKinds.value.join()
   const searchQuery = query.value
   const listVersion = liveEventListVersion.value
   const roomId = cachedRoomId.value
-  const viewKey = `${sortAsc}:${hideRead}:${hiddenKindsKey}:${searchQuery}:${listVersion}`
+  const viewKey = `${sortNewest}:${hideRead}:${hiddenKindsKey}:${searchQuery}:${listVersion}`
   const filterKey = `${viewKey}:${roomId ?? ''}`
   const prevVisibleRef = useRef(visible)
   const prevFilterKeyRef = useRef(filterKey)
@@ -616,7 +622,7 @@ export function GiftTab() {
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
-  const viewNotices = [hideRead ? '已隐藏已读' : '', sortAsc ? '时间倒序' : ''].filter(Boolean)
+  const viewNotices = [hideRead ? '已隐藏已读' : '', sortNewest ? '最新在前' : ''].filter(Boolean)
 
   useEffect(() => {
     if (!visible) return
@@ -721,6 +727,7 @@ export function GiftTab() {
             >
               全部标为已读
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
               checked={hideRead}
               onCheckedChange={checked => {
@@ -730,14 +737,6 @@ export function GiftTab() {
               隐藏已读
             </DropdownMenuCheckboxItem>
             <DropdownMenuCheckboxItem
-              checked={sortAsc}
-              onCheckedChange={checked => {
-                giftTabSortOrder.value = checked ? 'asc' : 'desc'
-              }}
-            >
-              时间倒序（早发 SC 在前）
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem
               checked={autoMarkRead}
               onCheckedChange={checked => {
                 giftTabAutoMarkRead.value = checked
@@ -745,6 +744,23 @@ export function GiftTab() {
             >
               发送后自动标为已读
             </DropdownMenuCheckboxItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuRadioItem
+              checked={!sortNewest}
+              onSelect={() => {
+                giftTabSortOrder.value = 'asc'
+              }}
+            >
+              默认（越老越在上）
+            </DropdownMenuRadioItem>
+            <DropdownMenuRadioItem
+              checked={sortNewest}
+              onSelect={() => {
+                giftTabSortOrder.value = 'desc'
+              }}
+            >
+              最新（新发在最上）
+            </DropdownMenuRadioItem>
           </DropdownMenu>
         </div>
       </div>

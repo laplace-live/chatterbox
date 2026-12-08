@@ -118,8 +118,8 @@ export const memesEnabled = gmSignal('memesEnabled', false)
 export const giftTabHideRead = gmSignal('superChatHideRead', false)
 /** 礼物 tab: event kinds the viewer filtered out; hidden rather than shown, so a kind added later starts visible. */
 export const giftTabHiddenKinds = gmSignal<string[]>('giftTabHiddenKinds', [])
-/** 礼物 tab: row order (`desc` newest first, `asc` oldest first). */
-export const giftTabSortOrder = gmSignal<LiveEventSortOrder>('giftTabSortOrder', 'desc')
+/** 礼物 tab: row order (`asc` default oldest first, `desc` newest first). */
+export const giftTabSortOrder = gmSignal<LiveEventSortOrder>('giftTabSortOrder', 'asc')
 /** 礼物 tab: auto-mark a 醒目留言 read once `relaySuperChat` sends every segment. */
 export const giftTabAutoMarkRead = gmSignal('giftTabAutoMarkRead', true)
 export const dialogOpen = gmSignal('dialogOpen', false)
