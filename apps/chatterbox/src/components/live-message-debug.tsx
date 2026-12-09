@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 
 import { type DanmakuEvent, danmakuFromMessage, getDanmakuStreamStats } from '../lib/danmaku-stream'
 import { getLiveMessageStats, onLiveMessage } from '../lib/live-messages'
+import { getSelfDanmakuBorderStats } from '../lib/self-danmaku-border'
 
 const RECENT_DANMAKU = 5
 const TOP_COMMANDS = 8
@@ -56,6 +57,13 @@ export function LiveMessageDebug() {
   else if (stream.socketDanmaku > 0) source = 'WebSocket'
   else source = '等待数据'
 
+  const border = getSelfDanmakuBorderStats()
+  let borderStatus: string
+  if (!border.enabled) borderStatus = '未开启'
+  else if (border.incompatible) borderStatus = 'B站 弹幕引擎已变化，无法加框'
+  else if (border.patched) borderStatus = `已接管弹幕引擎，已加框 ${border.boxed} 条`
+  else borderStatus = '等待 B站 弹幕引擎'
+
   return (
     <div class='flex flex-col gap-2'>
       <div class='rounded border border-solid border-ga2 bg-ga1 p-2'>
@@ -73,6 +81,7 @@ export function LiveMessageDebug() {
           功能弹幕来源：{source}
           {stream.running && `；聊天行 ${stream.rowsFromSocket} 条匹配连接，${stream.rowsFromDom} 条读自页面`}
         </div>
+        <div class='text-ga6'>自己弹幕边框：{borderStatus}</div>
       </div>
 
       <div>

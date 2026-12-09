@@ -60,6 +60,7 @@ import {
   remoteKeywordsLastSync,
   remoteRulesEnabled,
   removeLlmProvider,
+  selfDanmakuBorder,
   settingsAutoSeekOpen,
   settingsBlacklistOpen,
   settingsDebugOpen,
@@ -1006,6 +1007,14 @@ export function SettingsTab() {
                 forceScrollDanmaku.value = e.currentTarget.checked
               }}
               label='脚本载入时强制配置弹幕位置为滚动方向'
+            />
+            <Checkbox
+              id='selfDanmakuBorder'
+              checked={selfDanmakuBorder.value}
+              onInput={e => {
+                selfDanmakuBorder.value = e.currentTarget.checked
+              }}
+              label='为自己发送的弹幕显示边框（收到服务器回显后绘制）'
             />
             <Checkbox
               id='optimizeLayout'

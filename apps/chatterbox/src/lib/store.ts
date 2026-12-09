@@ -57,6 +57,8 @@ export const normalSendYolo = gmSignal('normalSendYolo', false)
 // YOLO mode for 独轮车 (auto-send): polish upfront per round (one LLM call per non-emote template line) before the send loop, keeping the per-send `msgSendInterval` cadence untouched.
 export const autoSendYolo = gmSignal('autoSendYolo', false)
 export const forceScrollDanmaku = gmSignal('forceScrollDanmaku', false)
+/** Box this account's danmaku on the video like B站's own sends; see `lib/self-danmaku-border.ts`. */
+export const selfDanmakuBorder = gmSignal('selfDanmakuBorder', false)
 export const optimizeLayout = gmSignal('optimizeLayout', false)
 export const hideUidWatermark = gmSignal('hideUidWatermark', false)
 // One-shot default flip: v4.13.0 persisted `floatingInputEnabled: false` for everyone, so enable existing users once while letting later opt-outs stick.
