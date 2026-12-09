@@ -16,7 +16,10 @@ const SELF_BORDER_COLOR = 0x66ffff
 
 const patchedPrototypes = new WeakSet<object>()
 const boxingLayers = new WeakSet<object>()
-const stats = { patched: false, incompatible: false, boxed: 0 }
+const stats = { patched: false, boxed: 0 }
+let engineIncompatible = false
+/** Set by the latest own echo whose danmaku layer had no `add` to box. */
+let layerIncompatible = false
 /** True while the engine handles an own echo, so the layer's `add` boxes what it gets. */
 let boxing = false
 
@@ -24,7 +27,7 @@ export interface SelfDanmakuBorderStats {
   enabled: boolean
   /** B站's danmaku engine is wrapped. */
   patched: boolean
-  /** The engine loaded without the method the wrap needs. */
+  /** The engine or its danmaku layer lacks what the wrap needs. */
   incompatible: boolean
   /** Danmaku boxed since page load. */
   boxed: number
@@ -32,7 +35,7 @@ export interface SelfDanmakuBorderStats {
 
 /** Hook status for the settings 调试 section. */
 export function getSelfDanmakuBorderStats(): SelfDanmakuBorderStats {
-  return { enabled: selfDanmakuBorder.value, ...stats }
+  return { enabled: selfDanmakuBorder.value, ...stats, incompatible: engineIncompatible || layerIncompatible }
 }
 
 function idString(value: unknown): string | undefined {
@@ -97,13 +100,14 @@ function patchEngine(engineNamespace: unknown): void {
   const engineClass = readPath(engineNamespace, 'default')
   const proto: unknown = typeof engineClass === 'function' ? engineClass.prototype : undefined
   const handleSocketMessage = readPath(proto, 'handleSocketMessage')
-  stats.incompatible = typeof handleSocketMessage !== 'function'
+  engineIncompatible = typeof handleSocketMessage !== 'function'
   if (!isRecord(proto) || typeof handleSocketMessage !== 'function' || patchedPrototypes.has(proto)) return
   patchedPrototypes.add(proto)
   stats.patched = true
   proto.handleSocketMessage = function (this: unknown, ...args: unknown[]) {
     const layer = boxTarget(this, args[0])
-    if (!layer || !interceptAdds(layer)) return Reflect.apply(handleSocketMessage, this, args)
+    if (layer) layerIncompatible = !interceptAdds(layer)
+    if (!layer || layerIncompatible) return Reflect.apply(handleSocketMessage, this, args)
     boxing = true
     try {
       return Reflect.apply(handleSocketMessage, this, args)

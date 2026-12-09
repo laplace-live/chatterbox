@@ -70,7 +70,7 @@ async function setup(options: { enabled?: boolean; anonUid?: string } = {}) {
   mod.installSelfDanmakuBorder()
   const engine = new Engine()
   // Socket order: the tap's listeners run while the message is parsed, then the engine handles it.
-  const deliver = (msg: unknown, target: FakeEngine = engine) => {
+  const deliver = (msg: unknown, target: { handleSocketMessage(msg: unknown): void } = engine) => {
     for (const listener of listeners) listener()
     target.handleSocketMessage(msg)
   }
@@ -189,5 +189,33 @@ describe('installSelfDanmakuBorder', () => {
       deliver(msg)
     expect(getSelfDanmakuBorderStats()).toMatchObject({ patched: true, incompatible: false, boxed: 0 })
     expect(engine.handled).toBe(4)
+  })
+
+  test('reports a danmaku layer it cannot box, until one it can box takes an own echo', async () => {
+    const { page, Engine, engine, deliver, borders, getSelfDanmakuBorderStats } = await setup()
+    // As if B站 renamed the layer's `add`.
+    class RenamedAddLayer {
+      appended: unknown[] = []
+      append(item: unknown) {
+        this.appended.push(item)
+      }
+    }
+    class RenamedAddEngine {
+      opts: Record<string, unknown> = { userId: SELF, rnd: PAGE_RND }
+      danmaku = new RenamedAddLayer()
+      handleSocketMessage(msg: unknown) {
+        this.danmaku.append({ text: readPath(msg, 'info', '1') })
+      }
+    }
+    page.LiveDanmakuEngine = { default: RenamedAddEngine }
+    const renamed = new RenamedAddEngine()
+    deliver(danmu(SELF, 'a'), renamed)
+    expect(renamed.danmaku.appended).toEqual([{ text: 'a' }])
+    expect(getSelfDanmakuBorderStats()).toMatchObject({ patched: true, incompatible: true, boxed: 0 })
+
+    page.LiveDanmakuEngine = { default: Engine }
+    deliver(danmu(SELF, 'b'))
+    expect(borders(engine)).toEqual([true])
+    expect(getSelfDanmakuBorderStats()).toMatchObject({ incompatible: false, boxed: 1 })
   })
 })

@@ -500,17 +500,20 @@ async function checkRoom(cdp: Cdp, room: Room, sources: string[], outDir: string
     if (!flag(ownBox, 'found') && !flag(otherBox, 'found') && !flag(nativeBox, 'found')) {
       return done('skip', '! the engine drew none of the test danmaku (hidden danmaku layer?)')
     }
-    if (flag(nativeBox, 'boxed')) lines.push(`✓ B站's own send is boxed: ${border(nativeBox)}`)
-    else lines.push(`! B站's own send ${flag(nativeBox, 'found') ? 'has no box any more' : 'was not drawn'}`)
+    // B站's own send is the reference box; without it this room can't tell whether ours still matches.
+    if (!flag(nativeBox, 'found'))
+      return done('skip', "! B站's own test send was not drawn, so there is nothing to compare")
+    if (!flag(nativeBox, 'boxed')) return done('fail', "✗ B站's own send has no box any more")
+    lines.push(`✓ B站's own send is boxed: ${border(nativeBox)}`)
     if (!flag(otherBox, 'found')) return done('fail', "✗ another viewer's test danmaku was not drawn")
     if (flag(otherBox, 'boxed')) return done('fail', `✗ another viewer's danmaku got a box too: ${border(otherBox)}`)
     lines.push("✓ another viewer's danmaku has no box")
     if (!flag(ownBox, 'found')) return done('fail', "✗ this viewer's echo was not drawn at all")
     if (!flag(ownBox, 'boxed')) return done('fail', "✗ this viewer's echo was drawn without a box")
-    lines.push(`✓ this viewer's echo is boxed: ${border(ownBox)}`)
-    if (flag(nativeBox, 'boxed') && border(nativeBox) !== border(ownBox)) {
-      lines.push(`! the box differs from B站's own (${border(nativeBox)}); update SELF_BORDER_COLOR`)
+    if (border(ownBox) !== border(nativeBox)) {
+      return done('fail', `✗ this viewer's box (${border(ownBox)}) differs from B站's own; update SELF_BORDER_COLOR`)
     }
+    lines.push(`✓ this viewer's echo has the same box: ${border(ownBox)}`)
     return done('pass', 'PASS')
   } finally {
     await cdp.send('Target.closeTarget', { targetId }).catch(() => {})
