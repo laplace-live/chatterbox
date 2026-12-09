@@ -11,7 +11,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
-import { isRecord, readPath } from '../src/lib/utils'
+import { isHttpUrl, isRecord, readPath } from '../src/lib/utils'
 
 const APP_ROOT = join(import.meta.dir, '..')
 const UA =
@@ -104,7 +104,6 @@ function pageAgent(): void {
       opts: isObject(opts) && 'userId' in opts && 'rnd' in opts,
       template: template !== undefined,
       danmakuAfterEngine,
-      chatterboxMounted: document.getElementById('laplace-chatterbox-host') !== null,
       engineSrc: document.querySelector<HTMLScriptElement>('script[src*="/live-pkg/danmaku/"]')?.src ?? null,
     }
   }
@@ -157,7 +156,7 @@ function pageAgent(): void {
     const delivered = deliver(texts.own, fakeUid) && deliver(texts.other, fakeUid + 1)
     const userSend = current.userSendDanmaku
     if (typeof userSend === 'function') Reflect.apply(userSend, current, [{ msg: texts.native }])
-    return { texts, delivered, nativeSent: typeof userSend === 'function' }
+    return { texts, delivered }
   }
 
   const boxes = (texts: string[]) => {
@@ -165,16 +164,16 @@ function pageAgent(): void {
     const nodes = Array.from(root.querySelectorAll<HTMLElement>('*'))
     return texts.map(text => {
       const deepest = nodes.filter(node => node.textContent === text).at(-1)
-      if (!deepest) return { text, found: false, boxed: false, border: '', right: 0 }
+      if (!deepest) return { found: false, boxed: false, border: '', right: 0 }
       const right = deepest.getBoundingClientRect().right
       // The box may sit on a wrapper of the text node.
       for (let el: HTMLElement | null = deepest; el && el !== root; el = el.parentElement) {
         const style = getComputedStyle(el)
         if (style.borderTopStyle === 'none' || Number.parseFloat(style.borderTopWidth) === 0) continue
         const border = `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`
-        return { text, found: true, boxed: true, border, right }
+        return { found: true, boxed: true, border, right }
       }
-      return { text, found: true, boxed: false, border: '', right }
+      return { found: true, boxed: false, border: '', right }
     })
   }
 
@@ -355,7 +354,7 @@ async function pickRooms(): Promise<Room[]> {
 
 async function loadDist(source: string): Promise<{ code: string; version: string }> {
   let code: string
-  if (/^https?:\/\//.test(source)) {
+  if (isHttpUrl(source)) {
     code = await (await fetch(source, { signal: AbortSignal.timeout(30_000) })).text()
   } else {
     const path = resolve(source)

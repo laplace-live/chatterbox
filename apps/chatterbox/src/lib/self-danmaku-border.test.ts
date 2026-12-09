@@ -61,7 +61,6 @@ async function setup(options: { enabled?: boolean; anonUid?: string } = {}) {
       './live-messages': {
         onLiveMessage: (_cmd: string, listener: () => void) => {
           listeners.push(listener)
-          return () => {}
         },
       },
       './store': { selfDanmakuBorder: enabled },

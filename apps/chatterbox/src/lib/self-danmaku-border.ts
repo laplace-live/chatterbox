@@ -78,13 +78,15 @@ function interceptAdds(layer: Record<string, unknown>): boolean {
   const add = layer.add
   if (typeof add !== 'function') return false
   boxingLayers.add(layer)
-  layer.add = function (this: unknown, item: unknown, ...rest: unknown[]) {
-    if (!boxing || !isRecord(item)) return Reflect.apply(add, this, [item, ...rest])
+  layer.add = function (this: unknown, ...args: unknown[]) {
+    const item = args[0]
+    if (!boxing || !isRecord(item)) return Reflect.apply(add, this, args)
     item.border = true
     item.borderColor = SELF_BORDER_COLOR
     stats.boxed++
     // Render at once like B站's own sends; the render queue drops its oldest items under heavy traffic.
-    return Reflect.apply(add, this, [item, true, ...rest.slice(1)])
+    args[1] = true
+    return Reflect.apply(add, this, args)
   }
   return true
 }
@@ -94,7 +96,7 @@ function patchEngine(engineNamespace: unknown): void {
   if (engineNamespace === undefined) return
   const engineClass = readPath(engineNamespace, 'default')
   const proto: unknown = typeof engineClass === 'function' ? engineClass.prototype : undefined
-  const handleSocketMessage = isRecord(proto) ? proto.handleSocketMessage : undefined
+  const handleSocketMessage = readPath(proto, 'handleSocketMessage')
   stats.incompatible = typeof handleSocketMessage !== 'function'
   if (!isRecord(proto) || typeof handleSocketMessage !== 'function' || patchedPrototypes.has(proto)) return
   patchedPrototypes.add(proto)
@@ -115,8 +117,8 @@ function patchEngine(engineNamespace: unknown): void {
  * Box this viewer's danmaku on the video the way B站 boxes its own sends, drawn when the echo arrives. The engine loads late,
  * so it's patched while a DANMU_MSG is parsed, right before the engine handles that message.
  */
-export function installSelfDanmakuBorder(): () => void {
-  return onLiveMessage('DANMU_MSG', () => {
+export function installSelfDanmakuBorder(): void {
+  onLiveMessage('DANMU_MSG', () => {
     if (selfDanmakuBorder.value) patchEngine(unsafeWindow.LiveDanmakuEngine)
   })
 }
