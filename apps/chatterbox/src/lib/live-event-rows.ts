@@ -33,11 +33,13 @@ export function toRows(events: readonly StoredLiveEvent[]): LiveEventRow[] {
       continue
     }
     combo.ids.push(event.id)
+    const price = combo.event.price + event.price
     combo.event = {
       ...combo.event,
       giftAmount: combo.event.giftAmount + event.giftAmount,
-      price: combo.event.price + event.price,
-      priceNormalized: combo.event.priceNormalized + event.priceNormalized,
+      price,
+      // From the integer 金瓜子 total, as the parsers derive it; summed floats drift (0.1 × 3 ≠ 0.3).
+      priceNormalized: price / 1000,
       read: combo.event.read && event.read,
     }
   }

@@ -26,7 +26,7 @@ describe('toRows', () => {
       ['2:1001:b:31036:0.1'],
     ])
     expect(rows[0].event).toMatchObject({ id: '4:1001:a:31036:0.3', giftAmount: 3, price: 300 })
-    expect(rows[0].event.type === 'gift' && rows[0].event.priceNormalized).toBeCloseTo(0.3)
+    expect(rows[0].event.type === 'gift' && rows[0].event.priceNormalized).toBe(0.3)
   })
 
   test('a combo is read once every hit is', () => {
