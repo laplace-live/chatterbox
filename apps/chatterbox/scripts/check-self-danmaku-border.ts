@@ -1,9 +1,6 @@
 /**
- * Prod check for 为自己发送的弹幕显示边框. Runs a built userscript in headless Chrome on a busy live room, then hands B站's danmaku
- * engine an echo from this viewer, one from another viewer and one of B站's own local sends. The page stays logged out and
- * `/msg/send` is blocked, so nothing is ever posted.
- *
- *   bun run check:self-danmaku-border [--room <id>] [--dist <path|url>] [--chrome <path>] [--out <dir>] [--headful]
+ * Prod check for 为自己发送的弹幕显示边框: feeds B站's engine own, other and native test danmaku while logged out; nothing posts.
+ * Usage: bun run check:self-danmaku-border [--room <id>] [--dist <path|url>] [--chrome <path>] [--out <dir>] [--headful]
  */
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -19,6 +16,7 @@ const UA =
 /** Stands in for the logged-in viewer's uid on B站's engine. */
 const FAKE_UID = 900_000_000_115
 const ROOM_TIMEOUT_MS = 60_000
+const CDP_TIMEOUT_MS = 30_000
 const MAX_ROOMS = 3
 /** 虚拟主播 rooms by viewer count, busy enough that live danmaku arrive within seconds. */
 const ROOM_LIST_URL =
@@ -218,6 +216,10 @@ class Cdp {
   constructor(ws: WebSocket) {
     this.#ws = ws
     ws.addEventListener('message', event => this.#receive(String(event.data)))
+    ws.addEventListener('close', () => {
+      for (const pending of this.#pending.values()) pending.reject(new Error('DevTools socket closed'))
+      this.#pending.clear()
+    })
   }
 
   static async connect(url: string): Promise<Cdp> {
@@ -231,8 +233,24 @@ class Cdp {
 
   send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<unknown> {
     const id = this.#nextId++
-    this.#ws.send(JSON.stringify({ id, method, params, sessionId }))
-    return new Promise((resolve, reject) => this.#pending.set(id, { resolve, reject }))
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#pending.delete(id)
+        reject(new Error(`${method} timed out`))
+      }, CDP_TIMEOUT_MS)
+      const settle = () => clearTimeout(timer)
+      this.#pending.set(id, {
+        resolve: result => {
+          settle()
+          resolve(result)
+        },
+        reject: error => {
+          settle()
+          reject(error)
+        },
+      })
+      this.#ws.send(JSON.stringify({ id, method, params, sessionId }))
+    })
   }
 
   on(method: string, listener: Listener): void {
@@ -422,7 +440,11 @@ async function checkRoom(cdp: Cdp, room: Room, sources: string[], outDir: string
       const liveTraffic = flag(probe, 'patched') || Number(readPath(probe, 'danmakuAfterEngine')) > 0
       if (flag(probe, 'engineCaptured') && flag(probe, 'template') && liveTraffic) break
     }
-    if (probe === undefined) return done('fail', "✗ the check's own page scripts never ran in the tab")
+    if (probe === undefined) {
+      const host = await evaluate('location.hostname')
+      if (host !== 'live.bilibili.com') return done('skip', `! the room left live.bilibili.com (${String(host)})`)
+      return done('fail', "✗ the check's own page scripts never ran in the tab")
+    }
     lines.push(`  engine: ${await engineBanner(readPath(probe, 'engineSrc'))}`)
     if (!flag(probe, 'engineLoaded')) return done('skip', '! B站 never loaded window.LiveDanmakuEngine here')
     if (!flag(probe, 'engineCaptured')) return done('skip', '! the engine loaded but never started')
