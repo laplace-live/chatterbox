@@ -518,6 +518,24 @@ describe('relaySuperChat', () => {
     expect(tab.events.superChatsSending.value.size).toBe(0)
   })
 
+  test('does not mark an already-read 醒目留言 read again', async () => {
+    const inner = newStore()
+    const marks: unknown[] = []
+    const store: LiveEventStore = {
+      ...inner,
+      mark: (ids, fields) => {
+        marks.push(fields)
+        return inner.mark(ids, fields)
+      },
+    }
+    const tab = await openTab({ store })
+    tab.deliver(scMessage(1))
+    const sc = await listedSuperChat(tab)
+    tab.events.markLiveEvents([sc.id], { read: true })
+    await tab.events.relaySuperChat(sc)
+    expect(marks).toEqual([{ read: true }, { sentAt: expect.any(Number) }])
+  })
+
   test('leaves it unread with auto-read off', async () => {
     const tab = await openTab({ autoMarkRead: false })
     tab.deliver(scMessage(1))
