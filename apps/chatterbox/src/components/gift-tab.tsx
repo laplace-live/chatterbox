@@ -3,7 +3,7 @@ import { computed, signal, useSignal } from '@preact/signals'
 import { IconChevronDown, IconDots, IconHelp, IconTrash } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import { type ComponentChildren, Fragment } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 
 import { formatDateTime, zonedTimes } from '../lib/display-time'
 import {
@@ -696,7 +696,13 @@ export function GiftTab() {
   // The list polls layout and every capture rebuilds the rows, so while hidden it pauses on the rows last shown;
   // staying mounted keeps its scroll position for when it shows again.
   const visible = dialogOpen.value && activeTab.value === 'gift'
-  if (visible) lastShown.current = shown.value
+  // Shown again, those rows stay for one layout, so rows that arrived meanwhile go in under scroll anchoring.
+  const resumed = useSignal(visible)
+  useLayoutEffect(() => {
+    if (visible) void viewportRef.current?.scrollTop
+    resumed.value = visible
+  }, [visible])
+  if (visible && resumed.value) lastShown.current = shown.value
   const list = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
