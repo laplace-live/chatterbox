@@ -126,12 +126,14 @@ export interface ViewportListProps<T> {
   scrollThreshold?: number
   /** Running count of rows prepended to `items`, so the rendered range follows the rows it showed. */
   indexesShift?: number
+  /** Stops polling layout, e.g. while hidden; the rendered rows, and so the scroll position, stay. */
+  paused?: boolean
   ref?: Ref<ViewportListHandle>
 }
 
 /**
  * Virtualized list for rows of varying height: renders only the rows near the viewport between two spacers.
- * Polls layout every animation frame (cheaply while idle), so mount it only while it is visible.
+ * Polls layout every animation frame (cheaply while idle), so pause or unmount it while it is hidden.
  */
 export function ViewportList<T>({
   items,
@@ -145,6 +147,7 @@ export function ViewportList<T>({
   withCache = true,
   scrollThreshold = 0,
   indexesShift = 0,
+  paused = false,
   ref,
 }: ViewportListProps<T>) {
   const maxIndex = items.length - 1
@@ -535,6 +538,7 @@ export function ViewportList<T>({
   }, [startIndex])
 
   useLayoutEffect(() => {
+    if (paused) return
     let frameId = 0
     const frame = () => {
       frameId = requestAnimationFrame(frame)
@@ -544,8 +548,9 @@ export function ViewportList<T>({
     return () => {
       cancelAnimationFrame(frameId)
       if (scrollToIndexTimeoutIdRef.current) clearTimeout(scrollToIndexTimeoutIdRef.current)
+      scrollToIndexTimeoutIdRef.current = null
     }
-  }, [])
+  }, [paused])
 
   useImperativeHandle(
     ref ?? null,

@@ -2,7 +2,4 @@
 "laplace-chatterbox": patch
 ---
 
-Add sort order toggle, scroll position restoration, and post-relay auto-read to the 礼物 tab:
-
-- **Sort order switch (`默认` / `最新`)**: show oldest items first by default (`'asc'`, `默认`) and allow switching to newest-first (`'desc'`, `最新`) from the `⋯` menu without disturbing gift combo folding; also preserve the scroll position when switching tabs or reopening the panel.
-- **Auto-mark Super Chats read (`发送后自动标为已读`)**: enabled by default in the `⋯` menu; marks a 醒目留言 read once `relaySuperChat` finishes sending every segment, updating the tab badge, IndexedDB and other open tabs.
+The 礼物 tab keeps its scroll position when you switch tabs or close the panel, instead of jumping back to the top. Its ⋯ menu now follows LAPLACE Chat's: 隐藏已读, 倒序 to flip the order, 事件排序 with 按时间排序 or 按价格排序 (highest first), 全部标为已读, and 隐藏金额 ≤ ¥N 的礼物, a field and slider that hide 礼物 worth at most that much (0, the default, hides none). 发送后自动标为已读, at the bottom and on by default, marks a 醒目留言 read once 发送 has posted all of it.

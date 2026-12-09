@@ -2,9 +2,6 @@ import type { StoredLiveEvent } from './live-event-db'
 
 type StoredGift = Extract<StoredLiveEvent, { type: 'gift' }>
 
-/** Display order of rows in the 礼物 list. */
-export type LiveEventSortOrder = 'desc' | 'asc'
-
 /** One line of the 礼物 list: an event, or a gift combo's hits folded together. */
 export interface LiveEventRow {
   /** The newest record; a combo's carries the summed amount and price, and is read once every hit is. */
@@ -45,9 +42,4 @@ export function toRows(events: readonly StoredLiveEvent[]): LiveEventRow[] {
     }
   }
   return rows
-}
-
-/** Reorder folded rows (`desc` = newest first, `asc` = oldest first) without disturbing gift combo anchors. */
-export function orderRows(rows: readonly LiveEventRow[], order: LiveEventSortOrder): LiveEventRow[] {
-  return order === 'asc' ? [...rows].reverse() : [...rows]
 }

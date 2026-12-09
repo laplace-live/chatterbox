@@ -2,7 +2,6 @@ import { computed, effect, signal } from '@preact/signals'
 
 import type { BilibiliEmoticonPackage, FavoriteEmote } from '../types'
 import type { FloatingRect } from './floating-input-rect'
-import type { LiveEventSortOrder } from './live-event-rows'
 import type { LlmModel } from './llm'
 import type { SonioxModel } from './soniox-models'
 import type { SttModelOption, SttProvider, SttTranslationApi } from './stt/types'
@@ -118,9 +117,13 @@ export const memesEnabled = gmSignal('memesEnabled', false)
 export const giftTabHideRead = gmSignal('superChatHideRead', false)
 /** 礼物 tab: event kinds the viewer filtered out; hidden rather than shown, so a kind added later starts visible. */
 export const giftTabHiddenKinds = gmSignal<string[]>('giftTabHiddenKinds', [])
-/** 礼物 tab: row order (`asc` default oldest first, `desc` newest first). */
-export const giftTabSortOrder = gmSignal<LiveEventSortOrder>('giftTabSortOrder', 'asc')
-/** 礼物 tab: auto-mark a 醒目留言 read once `relaySuperChat` sends every segment. */
+/** 礼物 tab: LAPLACE Chat's 倒序, flipping the list's order (oldest or cheapest first). */
+export const giftTabSortReverse = gmSignal('giftTabSortReverse', false)
+/** 礼物 tab: LAPLACE Chat's 按价格排序, highest price first instead of newest first. */
+export const giftTabSortByPrice = gmSignal('giftTabSortByPrice', false)
+/** 礼物 tab: LAPLACE Chat's 隐藏金额 ≤ ¥n 的礼物, in CNY, for the 礼物 kind only; 0 hides none. */
+export const giftTabGiftFilterByPrice = gmSignal('giftTabGiftFilterByPrice', 0)
+/** 礼物 tab: mark a 醒目留言 read once its relay has posted all of it. */
 export const giftTabAutoMarkRead = gmSignal('giftTabAutoMarkRead', true)
 export const dialogOpen = gmSignal('dialogOpen', false)
 

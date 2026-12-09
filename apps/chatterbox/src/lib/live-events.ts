@@ -326,13 +326,7 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
         markLiveEvents([sc.id], { sentAt: Date.now() })
       },
     })
-    if (
-      result.status === 'sent' &&
-      giftTabAutoMarkRead.value &&
-      !liveEvents.peek().find(item => item.id === sc.id)?.read
-    ) {
-      markLiveEvents([sc.id], { read: true })
-    }
+    if (result.status === 'sent' && giftTabAutoMarkRead.peek()) markLiveEvents([sc.id], { read: true })
     if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
   } catch (err) {
     appendLog(`🔴 ${LOG_LABEL}发送出错：${err instanceof Error ? err.message : String(err)}`)
