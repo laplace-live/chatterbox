@@ -128,25 +128,40 @@ describe('installSelfDanmakuBorder', () => {
     expect(borders()).toEqual([undefined, true, undefined])
   })
 
-  test("restores the layer's add, even when B站's handler throws", async () => {
-    const { engine, deliver } = await setup()
-    deliver(danmu(SELF, 'a'))
+  test('leaves the layer alone until the first own echo, then keeps one add that boxes only own echoes', async () => {
+    const { engine, deliver, borders } = await setup()
+    deliver(danmu(7, 'a'))
     expect(Object.hasOwn(engine.danmaku, 'add')).toBe(false)
-
-    const ownAdd = (item: Record<string, unknown>, immediate = false) => {
-      engine.danmaku.added.push({ item, immediate })
-    }
-    engine.danmaku.add = ownAdd
     deliver(danmu(SELF, 'b'))
-    expect(engine.danmaku.add).toBe(ownAdd)
+    const installed = engine.danmaku.add
+    deliver(danmu(7, 'c'))
+    deliver(danmu(SELF, 'd'))
+    expect(engine.danmaku.add).toBe(installed)
+    expect(borders()).toEqual([undefined, true, undefined, true])
+    expect(engine.danmaku.added.map(({ immediate }) => immediate)).toEqual([false, true, false, true])
+  })
 
+  test("stops boxing after B站's handler throws mid-echo, and wraps a layer's own add", async () => {
+    const { engine, deliver, borders } = await setup()
     engine.danmaku = new (class extends FakeLayer {
-      add() {
-        throw new Error('boom')
+      add(item: Record<string, unknown>, immediate = false) {
+        super.add(item, immediate)
+        if (item.text === 'boom') throw new Error('boom')
       }
     })()
-    expect(() => deliver(danmu(SELF, 'c'))).toThrow('boom')
-    expect(Object.hasOwn(engine.danmaku, 'add')).toBe(false)
+    expect(() => deliver(danmu(SELF, 'boom'))).toThrow('boom')
+    deliver(danmu(7, 'after'))
+    expect(borders()).toEqual([true, undefined])
+
+    const layer = new FakeLayer()
+    layer.add = (item: Record<string, unknown>, immediate = false) => {
+      layer.added.push({ item, immediate })
+    }
+    engine.danmaku = layer
+    deliver(danmu(SELF, 'own'))
+    expect(layer.added).toEqual([
+      { item: { uid: SELF, text: 'own', border: true, borderColor: 0x66ffff }, immediate: true },
+    ])
   })
 
   test('patches each engine build once, a reloaded one included', async () => {

@@ -15,7 +15,10 @@ declare global {
 const SELF_BORDER_COLOR = 0x66ffff
 
 const patchedPrototypes = new WeakSet<object>()
+const boxingLayers = new WeakSet<object>()
 const stats = { patched: false, incompatible: false, boxed: 0 }
+/** True while the engine handles an own echo, so the layer's `add` boxes what it gets. */
+let boxing = false
 
 export interface SelfDanmakuBorderStats {
   enabled: boolean
@@ -66,6 +69,26 @@ function boxTarget(engine: unknown, msg: unknown): Record<string, unknown> | und
   }
 }
 
+/**
+ * Give `layer` an `add` that boxes items while `boxing` is set. Installed at the first own echo and kept, since deleting
+ * it again would drop B站's danmaku layer into V8's slow dictionary mode.
+ */
+function interceptAdds(layer: Record<string, unknown>): boolean {
+  if (boxingLayers.has(layer)) return true
+  const add = layer.add
+  if (typeof add !== 'function') return false
+  boxingLayers.add(layer)
+  layer.add = function (this: unknown, item: unknown, ...rest: unknown[]) {
+    if (!boxing || !isRecord(item)) return Reflect.apply(add, this, [item, ...rest])
+    item.border = true
+    item.borderColor = SELF_BORDER_COLOR
+    stats.boxed++
+    // Render at once like B站's own sends; the render queue drops its oldest items under heavy traffic.
+    return Reflect.apply(add, this, [item, true, ...rest.slice(1)])
+  }
+  return true
+}
+
 /** Wrap `handleSocketMessage` so the items it adds for an own echo carry B站's self box. */
 function patchEngine(engineNamespace: unknown): void {
   if (engineNamespace === undefined) return
@@ -78,23 +101,12 @@ function patchEngine(engineNamespace: unknown): void {
   stats.patched = true
   proto.handleSocketMessage = function (this: unknown, ...args: unknown[]) {
     const layer = boxTarget(this, args[0])
-    const add = layer?.add
-    if (!layer || typeof add !== 'function') return Reflect.apply(handleSocketMessage, this, args)
-    const hadOwnAdd = Object.hasOwn(layer, 'add')
-    layer.add = function (this: unknown, item: unknown, _immediate?: unknown, ...rest: unknown[]) {
-      if (isRecord(item)) {
-        item.border = true
-        item.borderColor = SELF_BORDER_COLOR
-        stats.boxed++
-      }
-      // Render at once like B站's own sends; the render queue drops its oldest items under heavy traffic.
-      return Reflect.apply(add, this, [item, true, ...rest])
-    }
+    if (!layer || !interceptAdds(layer)) return Reflect.apply(handleSocketMessage, this, args)
+    boxing = true
     try {
       return Reflect.apply(handleSocketMessage, this, args)
     } finally {
-      if (hadOwnAdd) layer.add = add
-      else Reflect.deleteProperty(layer, 'add')
+      boxing = false
     }
   }
 }
