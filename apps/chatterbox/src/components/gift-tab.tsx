@@ -3,7 +3,7 @@ import { computed, signal, useSignal } from '@preact/signals'
 import { IconChevronDown, IconDots, IconHelp, IconTrash } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import { type ComponentChildren, Fragment } from 'preact'
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 
 import { formatDateTime, zonedTimes } from '../lib/display-time'
 import {
@@ -13,7 +13,7 @@ import {
   type StoredLiveEvent,
   type StoredSuperChat,
 } from '../lib/live-event-db'
-import { toRows } from '../lib/live-event-rows'
+import { type LiveEventRow, toRows } from '../lib/live-event-rows'
 import { compileLiveEventSearch } from '../lib/live-event-search'
 import {
   countLiveEvents,
@@ -28,10 +28,28 @@ import {
 } from '../lib/live-events'
 import { appendLog } from '../lib/log'
 import { elapsedSince, formatRelativeTime, timeFromNow } from '../lib/relative-time'
-import { activeTab, cachedRoomId, dialogOpen, giftTabHiddenKinds, giftTabHideRead, optimizeLayout } from '../lib/store'
+import {
+  activeTab,
+  cachedRoomId,
+  dialogOpen,
+  giftTabAutoMarkRead,
+  giftTabGiftFilterByPrice,
+  giftTabHiddenKinds,
+  giftTabHideRead,
+  giftTabSortByPrice,
+  giftTabSortReverse,
+  optimizeLayout,
+} from '../lib/store'
 import { showConfirm } from './ui/alert-dialog'
 import { Button } from './ui/button'
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuItem } from './ui/dropdown-menu'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+} from './ui/dropdown-menu'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
 import { NativeSelect } from './ui/native-select'
@@ -60,16 +78,40 @@ const openWinners = signal<{ draw: Draw; anchor: HTMLElement } | null>(null)
 const query = signal('')
 const matcher = computed(() => compileLiveEventSearch(query.value))
 const rows = computed(() => toRows(liveEvents.value))
-/** Rows passing the search and the read filter, before the kind filter, so each kind can show its count. */
+/** Whether the room has records at all; a boolean, so each new one doesn't re-render a hidden tab. */
+const hasRecords = computed(() => liveEvents.value.length > 0)
+/** Rows passing the search, read and gift price filters, before the kind filter, so each kind can show its count. */
 const matched = computed(() => {
   const match = matcher.value
   const hideRead = giftTabHideRead.value
-  return rows.value.filter(({ event }) => !(hideRead && event.read) && (match === null || match(event)))
+  const giftFloor = giftTabGiftFilterByPrice.value
+  return rows.value.filter(
+    ({ event }) =>
+      !(hideRead && event.read) &&
+      // A combo goes by its total, the price its row shows.
+      !(event.type === 'gift' && priceOf(event) <= giftFloor) &&
+      (match === null || match(event))
+  )
 })
 const shown = computed(() => {
   const hidden = new Set(giftTabHiddenKinds.value)
-  return matched.value.filter(({ event }) => !hidden.has(LIVE_EVENT_KIND[event.type]))
+  const kept = matched.value.filter(({ event }) => !hidden.has(LIVE_EVENT_KIND[event.type]))
+  // Stable, so equal prices stay newest first, as in LAPLACE Chat.
+  if (giftTabSortByPrice.value) kept.sort((a, b) => priceOf(b.event) - priceOf(a.event))
+  return giftTabSortReverse.value ? kept.reverse() : kept
 })
+/** Every input of {@link matched} and {@link shown}, plus re-reads; the list remounts when it changes. */
+const listKey = computed(() =>
+  [
+    giftTabHideRead.value,
+    giftTabSortReverse.value,
+    giftTabSortByPrice.value,
+    giftTabGiftFilterByPrice.value,
+    giftTabHiddenKinds.value.join(),
+    query.value,
+    liveEventListVersion.value,
+  ].join(':')
+)
 
 function toggleRead(id: string): void {
   const row = shown.peek().find(item => item.event.id === id)
@@ -527,6 +569,82 @@ function SearchHelp() {
   )
 }
 
+// A bordered box around a borderless Input, so an addon or button can sit inside the field.
+const FIELD_SHELL =
+  'flex h-6 items-center rounded border border-solid border-ga4 bg-bg1 transition focus-within:border-brand'
+const FIELD_INPUT = 'h-full min-w-0 flex-1 border-none bg-transparent px-1.5'
+
+// LAPLACE Chat's slider: up to a 舰长's ¥138, with its marks.
+const GIFT_FLOOR_MAX = 138
+const GIFT_FLOOR_MARKS = [1, 10, 30, 138] as const
+
+const giftFloorLabel = (floor: number) => `隐藏金额 ≤ ¥${nf.format(floor)} 的礼物`
+
+/** LAPLACE Chat's 隐藏金额 ≤ ¥n 的礼物: a CNY field and a slider for {@link giftTabGiftFilterByPrice}. */
+function GiftPriceFilter() {
+  const floor = giftTabGiftFilterByPrice.value
+  // A string draft, as in 设置's 目标延迟, so a half-typed `1.` keeps its dot.
+  const draft = useSignal(String(floor))
+  const setFloor = (value: number) => {
+    giftTabGiftFilterByPrice.value = Math.max(0, value || 0)
+  }
+
+  return (
+    <div class='flex flex-col gap-1.5 px-2 pt-1.5 pb-1'>
+      <Label htmlFor='giftPriceFilter'>{giftFloorLabel(floor)}</Label>
+      <div class={FIELD_SHELL}>
+        <span class='pl-1.5 text-ga5'>CN¥</span>
+        <Input
+          id='giftPriceFilter'
+          type='number'
+          min={0}
+          value={draft.value}
+          className={FIELD_INPUT}
+          onInput={e => {
+            draft.value = e.currentTarget.value
+            if (!e.currentTarget.validity.badInput) setFloor(e.currentTarget.valueAsNumber)
+          }}
+          onBlur={() => {
+            draft.value = String(giftTabGiftFilterByPrice.value)
+          }}
+        />
+      </div>
+      <input
+        type='range'
+        min={0}
+        max={GIFT_FLOOR_MAX}
+        value={Math.min(floor, GIFT_FLOOR_MAX)}
+        list='giftPriceMarks'
+        aria-label='隐藏金额上限'
+        // A shade darker than brand: against brand itself Chrome draws the unfilled track dark instead of light.
+        class='m-0 w-full cursor-pointer accent-[color-mix(in_srgb,var(--color-brand),black_15%)]'
+        onInput={e => {
+          setFloor(e.currentTarget.valueAsNumber)
+          draft.value = e.currentTarget.value
+        }}
+      />
+      <datalist id='giftPriceMarks'>
+        {GIFT_FLOOR_MARKS.map(mark => (
+          <option key={mark} value={mark} />
+        ))}
+      </datalist>
+      {/* Under the ticks: native thumbs are 16px, so tick centers run 8px in from each end. The first label sits
+          flush left so it doesn't run into 10. */}
+      <div aria-hidden='true' class='relative h-3 text-[11px] leading-none text-ga5 tabular-nums'>
+        {GIFT_FLOOR_MARKS.map((mark, i) => (
+          <span
+            key={mark}
+            class={cn('absolute', i > 0 && '-translate-x-1/2')}
+            style={{ left: i > 0 ? `calc(8px + (100% - 16px) * ${mark / GIFT_FLOOR_MAX})` : '0px' }}
+          >
+            {mark}
+          </span>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function KindFilter() {
   const hidden = giftTabHiddenKinds.value
   const counts = new Map<LiveEventKind, number>()
@@ -574,14 +692,33 @@ function rowIdOf(target: EventTarget | null): string | null {
 /** 礼物 tab: this room's paid events kept in IndexedDB, with filters, search, read marks, cleanup and 【】 relay. */
 export function GiftTab() {
   const viewportRef = useRef<HTMLDivElement>(null)
-  // The list polls layout every frame, and each capture rebuilds the rows, so both wait until someone can see them.
+  const lastShown = useRef<readonly LiveEventRow[]>([])
+  // The list polls layout and every capture rebuilds the rows, so while hidden it pauses on the rows last shown;
+  // staying mounted keeps its scroll position for when it shows again.
   const visible = dialogOpen.value && activeTab.value === 'gift'
-  const all = liveEvents.value
-  const list = visible ? shown.value : []
+  // Shown again, those rows stay for one layout, so rows that arrived meanwhile go in under scroll anchoring.
+  const resumed = useSignal(visible)
+  useLayoutEffect(() => {
+    if (visible) void viewportRef.current?.scrollTop
+    resumed.value = visible
+  }, [visible])
+  if (visible && resumed.value) lastShown.current = shown.value
+  const list = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
   const hideRead = giftTabHideRead.value
-  const filtering = query.value.trim() !== '' || giftTabHiddenKinds.value.length > 0
+  const sortReverse = giftTabSortReverse.value
+  const sortByPrice = giftTabSortByPrice.value
+  const giftFloor = giftTabGiftFilterByPrice.value
+  const viewOptions = [
+    hideRead && '已隐藏已读',
+    sortReverse && '倒序',
+    sortByPrice && '按价格排序',
+    giftFloor > 0 && giftFloorLabel(giftFloor),
+  ]
+    .filter(Boolean)
+    .join('、')
+  const filtering = query.value.trim() !== '' || giftTabHiddenKinds.value.length > 0 || giftFloor > 0
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
@@ -598,10 +735,10 @@ export function GiftTab() {
   return (
     <div class={cn('flex flex-col gap-1.5 pt-1 pb-1.5', optimized && 'h-full min-h-0')}>
       <div class='flex flex-wrap items-center gap-1'>
-        <div class='flex h-6 min-w-24 flex-1 items-center rounded border border-solid border-ga4 bg-bg1 transition focus-within:border-brand'>
+        <div class={cn(FIELD_SHELL, 'min-w-24 flex-1')}>
           <Input
             type='search'
-            className='h-full min-w-0 flex-1 border-none bg-transparent px-1.5'
+            className={FIELD_INPUT}
             placeholder='搜索用户名、内容…'
             aria-label='搜索记录'
             value={query.value}
@@ -622,14 +759,49 @@ export function GiftTab() {
                 size='icon'
                 variant='outline'
                 // Tinted while a view option is on, since the menu hides it.
-                className={cn(hideRead && 'border-brand bg-brand/10 text-brand')}
-                title={hideRead ? '更多（已隐藏已读）' : '更多'}
+                className={cn(viewOptions && 'border-brand bg-brand/10 text-brand')}
+                title={viewOptions ? `更多（${viewOptions}）` : '更多'}
                 aria-label='更多操作'
               >
                 <IconDots size={14} aria-hidden='true' />
               </Button>
             }
           >
+            <DropdownMenuCheckboxItem
+              checked={hideRead}
+              onCheckedChange={checked => {
+                giftTabHideRead.value = checked
+              }}
+            >
+              隐藏已读
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuCheckboxItem
+              checked={sortReverse}
+              onCheckedChange={checked => {
+                giftTabSortReverse.value = checked
+              }}
+            >
+              倒序
+            </DropdownMenuCheckboxItem>
+            <DropdownMenuRadioGroup label='事件排序'>
+              <DropdownMenuRadioItem
+                checked={!sortByPrice}
+                onSelect={() => {
+                  giftTabSortByPrice.value = false
+                }}
+              >
+                按时间排序
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem
+                checked={sortByPrice}
+                onSelect={() => {
+                  giftTabSortByPrice.value = true
+                }}
+              >
+                按价格排序
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
             <DropdownMenuItem
               disabled={unread.length === 0}
               onSelect={() =>
@@ -641,13 +813,16 @@ export function GiftTab() {
             >
               全部标为已读
             </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <GiftPriceFilter />
+            <DropdownMenuSeparator />
             <DropdownMenuCheckboxItem
-              checked={hideRead}
+              checked={giftTabAutoMarkRead.value}
               onCheckedChange={checked => {
-                giftTabHideRead.value = checked
+                giftTabAutoMarkRead.value = checked
               }}
             >
-              隐藏已读
+              发送后自动标为已读
             </DropdownMenuCheckboxItem>
           </DropdownMenu>
         </div>
@@ -665,7 +840,7 @@ export function GiftTab() {
         // records, so filtering doesn't resize the bottom-anchored dialog under the pointer.
         className={cn(
           '-mx-2.5 scroll-fade px-2.5',
-          optimized ? 'min-h-0 flex-1' : all.length > 0 ? 'h-[min(480px,60vh)]' : 'max-h-[min(480px,60vh)]'
+          optimized ? 'min-h-0 flex-1' : hasRecords.value ? 'h-[min(480px,60vh)]' : 'max-h-[min(480px,60vh)]'
         )}
         // A double click would otherwise also select a word.
         onMouseDown={e => {
@@ -680,7 +855,7 @@ export function GiftTab() {
           <ListMessage>加载中…</ListMessage>
         ) : list.length === 0 ? (
           <ListMessage>
-            {all.length === 0
+            {!hasRecords.value
               ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
               : filtering
                 ? '没有符合条件的记录'
@@ -689,10 +864,11 @@ export function GiftTab() {
         ) : (
           <ViewportList
             // A new filter or a re-read list makes cached row heights stale, which can blank the view; start fresh.
-            key={`${hideRead}:${giftTabHiddenKinds.value.join()}:${query.value}:${liveEventListVersion.value}`}
+            key={listKey.value}
             items={list}
             viewportRef={viewportRef}
             overscan={4}
+            paused={!visible}
           >
             {({ event }) =>
               event.type === 'superchat' ? (
@@ -705,7 +881,7 @@ export function GiftTab() {
         )}
       </ScrollArea>
 
-      {all.length > 0 && (
+      {hasRecords.value && (
         <div class='text-[11px] text-ga6 tabular-nums'>
           {nf.format(list.length)} 条 · 未读 {nf.format(unread.length)} · ¥{nf.format(totalPrice)}
         </div>

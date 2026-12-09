@@ -164,11 +164,18 @@ interface TabOptions {
   roomId?: number | null
   csrf?: string | null
   relay?: (text: string, options: RelayTextOptions) => RelayTextResult
+  autoMarkRead?: boolean
   waitLoaded?: boolean
 }
 
 /** A fresh copy of the module with its own tapped `JSON.parse`, stubbed sending, and `store` as storage. */
-async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf', relay }: TabOptions = {}) {
+async function loadLiveEvents({
+  store = newStore(),
+  roomId = ROOM,
+  csrf = 'csrf',
+  relay,
+  autoMarkRead = true,
+}: TabOptions = {}) {
   const liveMessages = await loadWithMocks<typeof import('./live-messages')>(
     new URL('./live-messages.ts', import.meta.url),
     { './utils': utils }
@@ -176,6 +183,7 @@ async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf'
   const json = { parse: JSON.parse }
   liveMessages.installLiveMessageTap(json)
   const cachedRoomId = signal<number | null>(roomId)
+  const giftTabAutoMarkRead = signal(autoMarkRead)
   const logs: string[] = []
   const relayText = mock(async (text: string, options: RelayTextOptions): Promise<RelayTextResult> => {
     if (relay) return relay(text, options)
@@ -194,7 +202,7 @@ async function loadLiveEvents({ store = newStore(), roomId = ROOM, csrf = 'csrf'
       },
     },
     './relay-send': { relayText },
-    './store': { cachedRoomId },
+    './store': { cachedRoomId, giftTabAutoMarkRead },
     './utils': utils,
   })
   return {
@@ -486,7 +494,7 @@ describe('paid events', () => {
 })
 
 describe('relaySuperChat', () => {
-  test('sends the message wrapped in 【】 as a 醒目留言 relay and marks it sent', async () => {
+  test('sends the message wrapped in 【】 as a 醒目留言 relay and marks it sent and read', async () => {
     const store = newStore()
     const tab = await openTab({ store })
     tab.deliver(scMessage(1, { message: '主播加油' }))
@@ -502,12 +510,40 @@ describe('relaySuperChat', () => {
       source: 'superchat',
       wrapBrackets: true,
     })
-    expect(tab.events.liveEvents.value[0].sentAt).toBeNumber()
-    await waitFor(async () => (await store.listRoom(ROOM))[0].sentAt !== null)
+    expect(tab.events.liveEvents.value[0]).toMatchObject({ sentAt: expect.any(Number), read: true })
+    await waitFor(async () => {
+      const [stored] = await store.listRoom(ROOM)
+      return stored.sentAt !== null && stored.read
+    })
     expect(tab.events.superChatsSending.value.size).toBe(0)
   })
 
-  test('marks it sent once anything posts, even when the relay ends without full success', async () => {
+  test('does not mark an already-read 醒目留言 read again', async () => {
+    const inner = newStore()
+    const marks: unknown[] = []
+    const store: LiveEventStore = {
+      ...inner,
+      mark: (ids, fields) => {
+        marks.push(fields)
+        return inner.mark(ids, fields)
+      },
+    }
+    const tab = await openTab({ store })
+    tab.deliver(scMessage(1))
+    const sc = await listedSuperChat(tab)
+    tab.events.markLiveEvents([sc.id], { read: true })
+    await tab.events.relaySuperChat(sc)
+    expect(marks).toEqual([{ read: true }, { sentAt: expect.any(Number) }])
+  })
+
+  test('leaves it unread with auto-read off', async () => {
+    const tab = await openTab({ autoMarkRead: false })
+    tab.deliver(scMessage(1))
+    await tab.events.relaySuperChat(await listedSuperChat(tab))
+    expect(tab.events.liveEvents.value[0]).toMatchObject({ sentAt: expect.any(Number), read: false })
+  })
+
+  test('marks it sent once anything posts, but read only when all of it does', async () => {
     const tab = await openTab({
       relay: (_text, options) => {
         options.onPosted?.()
@@ -517,7 +553,7 @@ describe('relaySuperChat', () => {
     tab.deliver(scMessage(1))
     const sc = await listedSuperChat(tab)
     await tab.events.relaySuperChat(sc)
-    expect(tab.events.liveEvents.value[0].sentAt).toBeNumber()
+    expect(tab.events.liveEvents.value[0]).toMatchObject({ sentAt: expect.any(Number), read: false })
   })
 
   test('a relay that posted nothing leaves it unsent', async () => {

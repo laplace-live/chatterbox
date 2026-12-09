@@ -2,6 +2,8 @@
 export function moveListFocus(e: KeyboardEvent, list: ParentNode | null, itemSelector: string): void {
   const items = Array.from(list?.querySelectorAll<HTMLElement>(itemSelector) ?? [])
   const at = e.target instanceof HTMLElement ? items.indexOf(e.target) : -1
+  // Keys from anything else in the list, such as a field, keep their default.
+  if (at === -1) return
   const last = items.length - 1
   const targets: Partial<Record<string, number>> = {
     ArrowDown: at >= last ? 0 : at + 1,
