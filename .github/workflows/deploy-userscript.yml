@@ -52,10 +52,25 @@ jobs:
           DIST: apps/chatterbox/dist
         run: |
           # A rerun of an older release must not roll R2 back past a newer one.
+          # Only a missing object counts as a first upload; any other failed read stops.
           built=$(sed -n 's#^// @version *##p' "$DIST/laplace-chatterbox.meta.js")
-          live=$(aws s3 cp "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.meta.js" - --endpoint-url "$R2_ENDPOINT" 2>/dev/null | sed -n 's#^// @version *##p' || true)
-          if [ -n "$live" ] && [ "$(printf '%s\n%s\n' "$live" "$built" | sort -V | tail -n 1)" != "$built" ]; then
-            echo "::error::R2 serves $live, newer than this build's $built; not rolling it back"
+          if [ -z "$built" ]; then
+            echo "::error::No @version in the built meta.js"
+            exit 1
+          fi
+          if live_meta=$(aws s3 cp "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.meta.js" - --endpoint-url "$R2_ENDPOINT" 2>"$RUNNER_TEMP/r2-read.err"); then
+            live=$(printf '%s\n' "$live_meta" | sed -n 's#^// @version *##p')
+            if [ -z "$live" ]; then
+              echo "::error::No @version in the meta.js R2 serves"
+              exit 1
+            fi
+            if [ "$(printf '%s\n%s\n' "$live" "$built" | sort -V | tail -n 1)" != "$built" ]; then
+              echo "::error::R2 serves $live, newer than this build's $built; not rolling it back"
+              exit 1
+            fi
+          elif ! grep -q '(404)' "$RUNNER_TEMP/r2-read.err"; then
+            cat "$RUNNER_TEMP/r2-read.err"
+            echo "::error::Couldn't read the version R2 serves"
             exit 1
           fi
           # Short cache on meta.js so update checks see new versions quickly;
