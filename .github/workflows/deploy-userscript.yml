@@ -12,14 +12,12 @@ permissions:
   id-token: write
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
+    # One at a time, so an older release can't overwrite a newer one on R2.
     concurrency:
-      group: pages
+      group: userscript-mirror
       cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -33,15 +31,8 @@ jobs:
 
       - run: bun run build
 
-      - uses: actions/configure-pages@v6
-
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: apps/chatterbox/dist
-
-      - id: deployment
-        uses: actions/deploy-pages@v5
-
+      # R2 serves the update URL, so it goes before Pages: a failed Pages
+      # deploy no longer keeps every user on the previous version.
       - name: Mirror to Cloudflare R2
         env:
           # R2 bucket-scoped tokens are rejected by the REST route wrangler
@@ -67,3 +58,25 @@ jobs:
             --endpoint-url "$R2_ENDPOINT" \
             --content-type "text/javascript; charset=utf-8" \
             --cache-control "public, max-age=60"
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: apps/chatterbox/dist
+
+  # Deploying from the uploading job sometimes listed artifacts before the new
+  # one showed up ("No artifacts named github-pages"). Its own job also reruns
+  # without uploading a second artifact.
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
