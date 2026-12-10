@@ -12,14 +12,17 @@ permissions:
   id-token: write
 
 jobs:
-  deploy:
+  build:
+    # The github-pages branch policy only covers the pages job, so R2 is gated to master here.
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    # Serialized so the version check and upload below can't interleave across runs.
     concurrency:
-      group: pages
+      group: userscript-mirror
       cancel-in-progress: false
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      # Per attempt, so rerunning every job can't leave deploy-pages two artifacts by one name.
+      pages-artifact: github-pages-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v7
 
@@ -33,15 +36,7 @@ jobs:
 
       - run: bun run build
 
-      - uses: actions/configure-pages@v6
-
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: apps/chatterbox/dist
-
-      - id: deployment
-        uses: actions/deploy-pages@v5
-
+      # R2 serves the update URL, so it goes first: a failed Pages deploy can't hold users back.
       - name: Mirror to Cloudflare R2
         env:
           # R2 bucket-scoped tokens are rejected by the REST route wrangler
@@ -49,21 +44,66 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
+          AWS_ENDPOINT_URL: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
           # R2 doesn't support the CRC32 streaming checksums newer aws CLIs
           # send by default.
           AWS_REQUEST_CHECKSUM_CALCULATION: when_required
           AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-          R2_ENDPOINT: https://${{ secrets.CLOUDFLARE_ACCOUNT_ID }}.r2.cloudflarestorage.com
-          R2_BUCKET: downloads
+          R2_DIR: s3://downloads/chatterbox
           DIST: apps/chatterbox/dist
         run: |
+          version() { sed -n 's#^// @version *##p'; }
+          fail() { echo "::error::$*"; exit 1; }
+          # Never roll R2 back past a newer release; only a missing meta.js counts as a first upload.
+          built=$(version < "$DIST/laplace-chatterbox.meta.js")
+          [ -n "$built" ] || fail "No @version in the built meta.js"
+          if live_meta=$(aws s3 cp "$R2_DIR/laplace-chatterbox.meta.js" - 2>"$RUNNER_TEMP/r2-read.err"); then
+            live=$(version <<<"$live_meta")
+            [ -n "$live" ] || fail "No @version in the meta.js R2 serves"
+            printf '%s\n%s\n' "$live" "$built" | sort -VC || fail "R2 serves $live, newer than this build's $built; not rolling it back"
+          elif ! grep -q '(404)' "$RUNNER_TEMP/r2-read.err"; then
+            cat "$RUNNER_TEMP/r2-read.err"
+            fail "Couldn't read the version R2 serves"
+          fi
           # Short cache on meta.js so update checks see new versions quickly;
           # user.js is only fetched after a version bump so it can cache longer.
-          aws s3 cp "$DIST/laplace-chatterbox.user.js" "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.user.js" \
-            --endpoint-url "$R2_ENDPOINT" \
+          aws s3 cp "$DIST/laplace-chatterbox.user.js" "$R2_DIR/laplace-chatterbox.user.js" \
             --content-type "text/javascript; charset=utf-8" \
             --cache-control "public, max-age=120"
-          aws s3 cp "$DIST/laplace-chatterbox.meta.js" "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.meta.js" \
-            --endpoint-url "$R2_ENDPOINT" \
+          aws s3 cp "$DIST/laplace-chatterbox.meta.js" "$R2_DIR/laplace-chatterbox.meta.js" \
             --content-type "text/javascript; charset=utf-8" \
             --cache-control "public, max-age=60"
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: apps/chatterbox/dist
+
+  # The artifact listing can lag a fresh upload by up to ~1 min (actions/deploy-pages#451),
+  # so deploy from a separate job and retry once.
+  pages:
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+        with:
+          artifact_name: ${{ needs.build.outputs.pages-artifact }}
+
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
+        uses: actions/deploy-pages@v5
+        with:
+          artifact_name: ${{ needs.build.outputs.pages-artifact }}
