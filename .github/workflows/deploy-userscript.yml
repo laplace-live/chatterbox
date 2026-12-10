@@ -13,6 +13,9 @@ permissions:
 
 jobs:
   build:
+    # Only master reaches production; the github-pages environment enforced
+    # this while the R2 upload shared its job.
+    if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     # One at a time, so an older release can't overwrite a newer one on R2.
     concurrency:
@@ -48,6 +51,13 @@ jobs:
           R2_BUCKET: downloads
           DIST: apps/chatterbox/dist
         run: |
+          # A rerun of an older release must not roll R2 back past a newer one.
+          built=$(sed -n 's#^// @version *##p' "$DIST/laplace-chatterbox.meta.js")
+          live=$(aws s3 cp "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.meta.js" - --endpoint-url "$R2_ENDPOINT" 2>/dev/null | sed -n 's#^// @version *##p' || true)
+          if [ -n "$live" ] && [ "$(printf '%s\n%s\n' "$live" "$built" | sort -V | tail -n 1)" != "$built" ]; then
+            echo "::error::R2 serves $live, newer than this build's $built; not rolling it back"
+            exit 1
+          fi
           # Short cache on meta.js so update checks see new versions quickly;
           # user.js is only fetched after a version bump so it can cache longer.
           aws s3 cp "$DIST/laplace-chatterbox.user.js" "s3://$R2_BUCKET/chatterbox/laplace-chatterbox.user.js" \
@@ -65,9 +75,9 @@ jobs:
         with:
           path: apps/chatterbox/dist
 
-  # Deploying from the uploading job sometimes listed artifacts before the new
-  # one showed up ("No artifacts named github-pages"). Its own job also reruns
-  # without uploading a second artifact.
+  # GitHub's artifact listing can lag a finished upload by seconds, up to about
+  # a minute (actions/deploy-pages#451), so deploy from a separate job and retry
+  # once. Rerunning this job alone also uploads no second artifact.
   pages:
     needs: build
     runs-on: ubuntu-latest
@@ -76,7 +86,15 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.retry.outputs.page_url }}
     steps:
       - id: deployment
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+
+      - if: steps.deployment.outcome == 'failure'
+        run: sleep 60
+
+      - id: retry
+        if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v5
