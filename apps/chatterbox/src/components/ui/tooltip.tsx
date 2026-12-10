@@ -23,9 +23,16 @@ export interface TooltipProps {
   children: VNode<TriggerProps>
 }
 
+/** Whether the trigger moved, not just resized: new text moves one horizontal edge at most. */
+function moved(from: DOMRect, to: DOMRect): boolean {
+  // Scroll anchoring lands on whole pixels, so a row it holds still can drift by half of one.
+  const apart = (a: number, b: number) => Math.abs(a - b) >= 1
+  return apart(from.top, to.top) || (apart(from.left, to.left) && apart(from.right, to.right))
+}
+
 /**
  * A hover tooltip. It renders in the top layer, so no ancestor's overflow, mask, opacity or filter can clip,
- * dim or move it, and it hides on scroll or resize rather than following its trigger.
+ * dim or move it, and it hides once its trigger moves or the window resizes rather than following it.
  */
 export function Tooltip({ content, side = 'top', align = 'center', children }: TooltipProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
@@ -47,6 +54,7 @@ export function Tooltip({ content, side = 'top', align = 'center', children }: T
     const tip = tipRef.current
     if (!anchor || !tip) return
     tip.showPopover()
+    const openedAt = anchor.getBoundingClientRect()
     const place = () => {
       const { left, top } = computePopoverPosition(
         anchor.getBoundingClientRect(),
@@ -58,18 +66,24 @@ export function Tooltip({ content, side = 'top', align = 'center', children }: T
       tip.style.top = `${top}px`
     }
     place()
-    // Content can change size while open, e.g. a ticking clock.
+    // Either can change size while open, e.g. a ticking clock.
     const observer = new ResizeObserver(place)
     observer.observe(tip)
+    observer.observe(anchor)
+    // Watches the trigger, not scroll events: B站's chat list scrolls with every danmaku, and rows landing above a
+    // trigger move it without one.
+    let frame = requestAnimationFrame(function watch() {
+      if (moved(openedAt, anchor.getBoundingClientRect())) hide()
+      else frame = requestAnimationFrame(watch)
+    })
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') hide()
     }
-    document.addEventListener('scroll', hide, true)
     window.addEventListener('resize', hide)
     document.addEventListener('keydown', onKey)
     return () => {
+      cancelAnimationFrame(frame)
       observer.disconnect()
-      document.removeEventListener('scroll', hide, true)
       window.removeEventListener('resize', hide)
       document.removeEventListener('keydown', onKey)
     }

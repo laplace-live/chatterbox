@@ -870,11 +870,12 @@ export function GiftTab() {
             overscan={4}
             paused={!visible}
           >
-            {({ event }) =>
+            {({ event, ids }) =>
               event.type === 'superchat' ? (
                 <SuperChatRow key={event.id} sc={event} sending={sending.has(event.id)} />
               ) : (
-                <EventRow key={event.id} event={event} />
+                // By its oldest record, so a combo's row, and a tooltip open on it, outlast each new hit.
+                <EventRow key={ids.at(-1)} event={event} />
               )
             }
           </ViewportList>
