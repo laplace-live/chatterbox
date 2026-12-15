@@ -1,4 +1,4 @@
-import { type ReadonlySignal, type Signal, signal } from '@preact/signals'
+import { signal } from '@preact/signals'
 
 import type { LumaSample, SceneCutEvent, VisionAvailability, VisionFrame } from './types'
 
@@ -6,6 +6,7 @@ import { appendLog } from '../log'
 import { isTabHidden } from '../page-visibility'
 import { getStreamingPlayerVideo } from '../player-dom'
 import { audioOnlyActive, visionMaxEdge } from '../store'
+import { errorMessage } from '../utils'
 import { fitLongEdge, resolveVisionEdge } from './config'
 import {
   BLANK_VARIANCE,
@@ -59,23 +60,9 @@ export interface FrameSamplerDeps<V extends SamplerVideo> {
   log: (message: string) => void
 }
 
-/** One sampler; the module-level functions drive the page's shared instance. */
-export interface FrameSampler {
-  readonly availability: ReadonlySignal<VisionAvailability>
-  start: () => void
-  stop: () => void
-  keptFrames: () => readonly VisionFrame[]
-  grabCurrentFrame: () => Promise<VisionFrame | null>
-  /** Capture time and luma of the newest 'ok' sample, kept or not. */
-  latestSample: () => LumaSample | null
-  onSceneCut: (listener: (event: SceneCutEvent) => void) => () => void
-}
-
 /** Ref-counted ~1 Hz sampler of the player picture; reports its state through `availability`. */
-export function createFrameSampler<V extends SamplerVideo>(
-  deps: FrameSamplerDeps<V>,
-  availability: Signal<VisionAvailability> = signal('off')
-): FrameSampler {
+export function createFrameSampler<V extends SamplerVideo>(deps: FrameSamplerDeps<V>) {
+  const availability = signal<VisionAvailability>('off')
   const listeners = new Set<(event: SceneCutEvent) => void>()
   let refs = 0
   // Bumped on the final stop so work still in flight from the old run is dropped.
@@ -170,7 +157,7 @@ export function createFrameSampler<V extends SamplerVideo>(
       availability.value = 'error'
       if (errorLogged) return
       errorLogged = true
-      deps.log(`⚠️ [画面识别] 无法读取直播画面：${err instanceof Error ? err.message : String(err)}`)
+      deps.log(`⚠️ [画面识别] 无法读取直播画面：${errorMessage(err)}`)
     }
   }
 
@@ -206,8 +193,8 @@ export function createFrameSampler<V extends SamplerVideo>(
       errorLogged = false
       availability.value = 'off'
     },
-    keptFrames: () => kept,
-    async grabCurrentFrame() {
+    keptFrames: (): readonly VisionFrame[] => kept,
+    async grabCurrentFrame(): Promise<VisionFrame | null> {
       if (refs === 0) return null
       const current = run
       const now = deps.now()
@@ -222,14 +209,28 @@ export function createFrameSampler<V extends SamplerVideo>(
         return null
       }
     },
+    /** Capture time and luma of the newest 'ok' sample, kept or not. */
     latestSample: () => latestSample,
-    onSceneCut(listener) {
+    onSceneCut(listener: (event: SceneCutEvent) => void) {
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
       }
     },
   }
+}
+
+/** `blob` as a `data:` URL; rejects with `failure` when it can't be read. */
+export function readDataUrl(blob: Blob, failure: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error(failure))
+    }
+    reader.onerror = () => reject(reader.error ?? new Error(failure))
+    reader.readAsDataURL(blob)
+  })
 }
 
 async function toJpegDataUrl(
@@ -242,16 +243,7 @@ async function toJpegDataUrl(
   if (!context) throw new Error('无法创建画布')
   context.imageSmoothingQuality = 'high'
   context.drawImage(image, 0, 0, size.width, size.height)
-  const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality })
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result)
-      else reject(new Error('无法编码画面'))
-    }
-    reader.onerror = () => reject(reader.error ?? new Error('无法编码画面'))
-    reader.readAsDataURL(blob)
-  })
+  return readDataUrl(await canvas.convertToBlob({ type: 'image/jpeg', quality }), '无法编码画面')
 }
 
 async function encodeVideoFrame(video: HTMLVideoElement, longEdge: number) {
@@ -304,45 +296,20 @@ function browserDeps(): FrameSamplerDeps<HTMLVideoElement> {
   }
 }
 
+const pageSampler = createFrameSampler(browserDeps())
+pageSampler.onSceneCut(event => recordSceneCut(event.at))
+
 /** Current availability; 'off' while stopped. */
-export const visionAvailability = signal<VisionAvailability>('off')
-
-let pageSampler: FrameSampler | null = null
-
-function sampler(): FrameSampler {
-  if (!pageSampler) {
-    pageSampler = createFrameSampler(browserDeps(), visionAvailability)
-    pageSampler.onSceneCut(event => recordSceneCut(event.at))
-  }
-  return pageSampler
-}
-
+export const visionAvailability = pageSampler.availability
 /** Ref-counted start; samples ~1 Hz while running. */
-export function startFrameSampler(): void {
-  sampler().start()
-}
-
+export const startFrameSampler = pageSampler.start
 /** Ref-counted stop; at zero clears the buffer and sets 'off'. */
-export function stopFrameSampler(): void {
-  sampler().stop()
-}
-
+export const stopFrameSampler = pageSampler.stop
 /** Kept distinct frames from the last ~30 s, oldest first. */
-export function getKeptFrames(): readonly VisionFrame[] {
-  return sampler().keptFrames()
-}
-
+export const getKeptFrames = pageSampler.keptFrames
 /** Capture the current frame now (JPEG + thumb + luma), or null when unavailable or stopped. */
-export function grabCurrentFrame(): Promise<VisionFrame | null> {
-  return sampler().grabCurrentFrame()
-}
-
+export const grabCurrentFrame = pageSampler.grabCurrentFrame
 /** Capture time and luma of the latest successful sample, or null. */
-export function getLatestSample(): LumaSample | null {
-  return sampler().latestSample()
-}
-
+export const getLatestSample = pageSampler.latestSample
 /** Subscribe to scene cuts; returns unsubscribe. */
-export function onSceneCut(listener: (event: SceneCutEvent) => void): () => void {
-  return sampler().onSceneCut(listener)
-}
+export const onSceneCut = pageSampler.onSceneCut

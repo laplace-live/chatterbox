@@ -5,41 +5,26 @@ const SEND_JITTER_SIGMA = 0.2
 
 const graphemeSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 
-/**
- * Splits a string into grapheme clusters (user-perceived characters).
- */
+/** Splits a string into grapheme clusters (user-perceived characters). */
 export function getGraphemes(str: string): string[] {
   return Array.from(graphemeSegmenter.segment(str), ({ segment }) => segment)
 }
 
-/**
- * Emoji-safe split of text into parts by maximum grapheme length.
- */
+/** Emoji-safe split of text into parts by maximum grapheme length. */
 export function trimText(text: string, maxLength: number): string[] {
-  if (!text) return [text]
-
   const graphemes = getGraphemes(text)
   if (graphemes.length <= maxLength) return [text]
 
   const parts: string[] = []
   let currentPart: string[] = []
-  let currentLength = 0
-
   for (const char of graphemes) {
-    if (currentLength >= maxLength) {
+    if (currentPart.length >= maxLength) {
       parts.push(currentPart.join(''))
-      currentPart = [char]
-      currentLength = 1
-    } else {
-      currentPart.push(char)
-      currentLength++
+      currentPart = []
     }
+    currentPart.push(char)
   }
-
-  if (currentPart.length > 0) {
-    parts.push(currentPart.join(''))
-  }
-
+  parts.push(currentPart.join(''))
   return parts
 }
 
@@ -61,8 +46,7 @@ export function getDanmakuUnits(text: string): number {
  * unless a single cluster exceeds `maxUnits` (fallen back to code-point cuts; a 2-unit code point wider than `maxUnits = 1` is emitted whole).
  */
 export function trimDanmakuByUnits(text: string, maxUnits: number): string[] {
-  if (!text || maxUnits <= 0) return [text]
-  if (getDanmakuUnits(text) <= maxUnits) return [text]
+  if (!text || maxUnits <= 0 || getDanmakuUnits(text) <= maxUnits) return [text]
 
   const parts: string[] = []
   let current: string[] = []
@@ -94,11 +78,8 @@ export function trimDanmakuByUnits(text: string, maxUnits: number): string[] {
   return parts
 }
 
-/**
- * Strips trailing punctuation (for live captions).
- */
+/** Strips trailing punctuation (for live captions). */
 export function stripTrailingPunctuation(text: string): string {
-  if (!text) return text
   return text.replace(/[.,!?;:。，、！？；：…]+$/, '')
 }
 
@@ -110,18 +91,14 @@ const CLAUSE_PUNCT = new Set([',', ';', ':', '、', '，', '；', '：'])
  * clause punct, then whitespace within `lookback`) over a blind cut at `maxLen`.
  * Tail smaller than `minTail` steals graphemes from the previous chunk; `maxLen` still holds.
  */
-export function splitTextSmart(
-  text: string,
-  maxLen: number,
-  opts: { lookback?: number; minTail?: number } = {}
-): string[] {
+export function splitTextSmart(text: string, maxLen: number): string[] {
   if (!text || maxLen <= 0) return [text]
   const graphemes = getGraphemes(text)
   if (graphemes.length <= maxLen) return [text]
 
-  const lookback = opts.lookback ?? Math.max(4, Math.floor(maxLen / 3))
+  const lookback = Math.max(4, Math.floor(maxLen / 3))
   // Cap minTail at maxLen so the rebalance can't grow a chunk past maxLen.
-  const minTail = Math.min(maxLen, opts.minTail ?? Math.max(3, Math.floor(maxLen / 8)))
+  const minTail = Math.min(maxLen, Math.max(3, Math.floor(maxLen / 8)))
 
   const isWs = (g: string): boolean => g.length === 1 && /\s/.test(g)
 
@@ -132,42 +109,23 @@ export function splitTextSmart(
     while (i < graphemes.length && isWs(graphemes[i])) i++
     if (i >= graphemes.length) break
 
-    const remaining = graphemes.length - i
-    if (remaining <= maxLen) {
+    if (graphemes.length - i <= maxLen) {
       parts.push(graphemes.slice(i).join(''))
       break
     }
     const windowEnd = i + maxLen
     const minBreak = Math.max(i + 1, windowEnd - lookback)
-    let cut = -1
-    let skipNext = 0
-    for (let j = windowEnd - 1; j >= minBreak; j--) {
-      if (SENTENCE_PUNCT.has(graphemes[j])) {
-        cut = j + 1
-        break
-      }
+    const lastBreak = (isBreak: (g: string) => boolean): number => {
+      for (let j = windowEnd - 1; j >= minBreak; j--) if (isBreak(graphemes[j])) return j
+      return -1
     }
-    if (cut === -1) {
-      for (let j = windowEnd - 1; j >= minBreak; j--) {
-        if (CLAUSE_PUNCT.has(graphemes[j])) {
-          cut = j + 1
-          break
-        }
-      }
-    }
-    if (cut === -1) {
-      for (let j = windowEnd - 1; j >= minBreak; j--) {
-        if (isWs(graphemes[j])) {
-          // consume the whitespace so it lands in neither chunk
-          cut = j
-          skipNext = 1
-          break
-        }
-      }
-    }
-    if (cut === -1) cut = windowEnd
+    const sentence = lastBreak(g => SENTENCE_PUNCT.has(g))
+    const punct = sentence !== -1 ? sentence : lastBreak(g => CLAUSE_PUNCT.has(g))
+    const space = punct === -1 ? lastBreak(isWs) : -1
+    // Cut after punctuation, else at whitespace (consumed so it lands in neither chunk), else blindly.
+    const cut = punct !== -1 ? punct + 1 : space !== -1 ? space : windowEnd
     parts.push(graphemes.slice(i, cut).join(''))
-    i = cut + skipNext
+    i = space !== -1 ? space + 1 : cut
   }
 
   if (parts.length >= 2) {
@@ -185,13 +143,13 @@ export function splitTextSmart(
   return parts
 }
 
-/**
- * Extracts the room number from a Bilibili live room URL.
- */
+function pathSegments(url: string): string[] {
+  return new URL(url).pathname.split('/').filter(segment => segment !== '')
+}
+
+/** Extracts the room number from a Bilibili live room URL. */
 export function extractRoomNumber(url: string): string | undefined {
-  const urlObj = new URL(url)
-  const pathSegments = urlObj.pathname.split('/').filter(segment => segment !== '')
-  return pathSegments.find(segment => Number.isInteger(Number(segment)))
+  return pathSegments(url).find(segment => Number.isInteger(Number(segment)))
 }
 
 /**
@@ -199,9 +157,7 @@ export function extractRoomNumber(url: string): string | undefined {
  * @returns undefined for paths with no BV id (e.g. legacy `/video/av170001`).
  */
 export function extractBvid(url: string): string | undefined {
-  const urlObj = new URL(url)
-  const pathSegments = urlObj.pathname.split('/').filter(segment => segment !== '')
-  return pathSegments.find(segment => /^BV[0-9A-Za-z]+$/.test(segment))
+  return pathSegments(url).find(segment => /^BV[0-9A-Za-z]+$/.test(segment))
 }
 
 /** True when `raw` is an absolute http(s) URL. Protocol is checked because `new URL` parses schemeless `host:port` with a bogus protocol. */
@@ -226,6 +182,17 @@ export function readPath(value: unknown, ...keys: string[]): unknown {
     current = current[key]
   }
   return current
+}
+
+/** Own data property `key` of untyped `value` (no prototype or getter reads); undefined when absent. */
+export function readField(value: unknown, key: string): unknown {
+  return isRecord(value) ? Object.getOwnPropertyDescriptor(value, key)?.value : undefined
+}
+
+/** `readField` narrowed to a string (or `undefined` if absent / not a string). */
+export function readStringField(value: unknown, key: string): string | undefined {
+  const field = readField(value, key)
+  return typeof field === 'string' ? field : undefined
 }
 
 /** JSON.parse of the outermost `{…}` in `text`, for JSON wrapped in prose or a code fence; undefined when absent or invalid. */
@@ -286,14 +253,11 @@ export function formatRelativeDate(ts: number): string {
   if (!Number.isFinite(ts) || ts <= 0) return '未知'
   const diff = Date.now() - ts
   if (diff < 0) return '未来'
-  const day = 86400_000
-  const days = Math.floor(diff / day)
+  const days = Math.floor(diff / 86400_000)
   if (days < 1) return '今天'
   if (days < 30) return `${days} 天前`
-  const months = Math.floor(days / 30)
-  if (days < 365) return `${months} 个月前`
-  const years = Math.floor(days / 365)
-  return `${years} 年前`
+  if (days < 365) return `${Math.floor(days / 30)} 个月前`
+  return `${Math.floor(days / 365)} 年前`
 }
 
 /**
@@ -347,11 +311,7 @@ function allowedInsertIndices(graphemes: string[]): number[] {
       openAt = -1
     }
   }
-  const allowed: number[] = []
-  for (let k = 0; k <= graphemes.length; k++) {
-    if (!forbidden.has(k)) allowed.push(k)
-  }
-  return allowed
+  return Array.from({ length: graphemes.length + 1 }, (_, k) => k).filter(k => !forbidden.has(k))
 }
 
 /**
@@ -360,25 +320,17 @@ function allowedInsertIndices(graphemes: string[]): number[] {
  * @returns the new text and the chosen grapheme index (offset into the ORIGINAL `text`; -1 for empty input).
  */
 export function insertRandomChar(text: string, char: string, avoidIndex?: number): { text: string; index: number } {
-  if (!text || text.length === 0) return { text, index: -1 }
+  if (!text) return { text, index: -1 }
 
   const graphemes = getGraphemes(text)
-  let allowed = allowedInsertIndices(graphemes)
-  if (allowed.length === 0) allowed = [graphemes.length]
-  if (avoidIndex !== undefined && allowed.length > 1) {
-    const pruned = allowed.filter(k => k !== avoidIndex)
-    if (pruned.length > 0) allowed = pruned
-  }
-
-  const idx = allowed[Math.floor(Math.random() * allowed.length)] ?? graphemes.length
+  // Both outer slots are always allowed, so skipping `avoidIndex` still leaves at least one.
+  const allowed = allowedInsertIndices(graphemes).filter(k => k !== avoidIndex)
+  const idx = allowed[Math.floor(Math.random() * allowed.length)]
   graphemes.splice(idx, 0, char)
   return { text: graphemes.join(''), index: idx }
 }
 
-/**
- * Inserts `char` at a random position for dedup-bypass. Grapheme-safe and emote-safe:
- * never lands inside a balanced `[...]` bracket (would break B站 emote rendering). Falls back to appending.
- */
+/** Inserts `char` at a random grapheme- and emote-safe position for dedup-bypass. */
 export function addRandomCharacter(text: string, char: string): string {
   return insertRandomChar(text, char).text
 }
@@ -451,9 +403,24 @@ export function abortableSleep(ms: number, signal: AbortSignal): Promise<boolean
   })
 }
 
-/**
- * Maps Bilibili danmaku error codes to human-readable messages.
- */
+/** A caught value's message: `err.message` for an `Error`, else `String(err)`. */
+export function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/** Save `payload` as a pretty-printed JSON download named `fileName`. */
+export function downloadJson(fileName: string, payload: unknown): void {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  URL.revokeObjectURL(url)
+}
+
+/** Maps Bilibili danmaku error codes to human-readable messages. */
 export function formatDanmakuError(error: string | undefined): string {
   if (!error) return '未知错误'
   if (error === 'f') return 'f - 包含全局屏蔽词'
@@ -465,14 +432,10 @@ export function formatDanmakuError(error: string | undefined): string {
 export function processDanmakuMessages(text: string, maxUnits: number, randomChar?: string): string[] {
   return text
     .split('\n')
-    .flatMap(line => {
-      let l = line
-      if (randomChar && l?.trim()) {
-        l = addRandomCharacter(l, randomChar)
-      }
-      return trimDanmakuByUnits(l, maxUnits)
-    })
-    .filter(line => line?.trim())
+    .flatMap(line =>
+      trimDanmakuByUnits(randomChar && line.trim() ? addRandomCharacter(line, randomChar) : line, maxUnits)
+    )
+    .filter(line => line.trim())
 }
 
 /** Counts how many danmaku messages `text` produces under `maxUnits` (shared by 独轮车 and 常规发送 `x 条` readouts). */
@@ -505,13 +468,7 @@ export function countDanmakuMessages(
         continue
       }
       const line = opts.randomChar ? opts.randomChar + subLine : subLine
-      if (maxUnits <= 0 || getDanmakuUnits(line) <= maxUnits) {
-        count += 1
-      } else {
-        for (const chunk of trimDanmakuByUnits(line, maxUnits)) {
-          if (chunk.trim()) count += 1
-        }
-      }
+      count += trimDanmakuByUnits(line, maxUnits).filter(chunk => chunk.trim()).length
     }
   }
   return count
@@ -522,12 +479,7 @@ export function countDanmakuMessages(
  * Matches IPv4 (with optional port) and bracketed IPv6; hostnames with a non-numeric label return false.
  */
 export function isIpHost(host: string): boolean {
-  // Strip scheme + port + path so we're left with just the authority.
-  let authority = host.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
-  // Bracketed IPv6 literal.
+  const authority = host.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
   if (authority.startsWith('[') && authority.includes(']')) return true
-  // Drop trailing `:port` for IPv4 / hostname comparison.
-  authority = authority.replace(/:\d+$/, '')
-  // Bare IPv4: four dot-separated decimal octets and nothing else.
-  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(authority)
+  return /^\d{1,3}(?:\.\d{1,3}){3}$/.test(authority.replace(/:\d+$/, ''))
 }

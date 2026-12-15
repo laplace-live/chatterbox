@@ -1,7 +1,6 @@
 import { GEMINI_API_BASE } from './const'
 import { gmFetch } from './gm-fetch'
-import { readStringField } from './stt/normalize'
-import { readPath } from './utils'
+import { readPath, readStringField } from './utils'
 
 export type DecisionProtocol = 'gemini' | 'typesafe' | 'openrouter' | 'perplexity' | 'openai' | 'cloudflare'
 

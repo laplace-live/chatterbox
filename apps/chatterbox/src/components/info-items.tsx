@@ -6,16 +6,11 @@ import { useLayoutEffect } from 'preact/hooks'
 
 import {
   type BilibiliUserData,
-  bilibiliUserData,
-  bilibiliUserError,
-  bilibiliUserLoading,
-  ensureBilibiliUserData,
-  ensureFertilityData,
+  bilibiliUserInfo,
+  FERTILITY_DISPLAY,
   type FertilityData,
-  fertilityData,
-  fertilityError,
-  fertilityLoading,
-  getFertilityDisplay,
+  fertilityInfo,
+  type InfoResource,
   infoCurrentUid,
   infoOpusMeta,
   isFertilityProjected,
@@ -28,13 +23,13 @@ import {
   statusBarInfoCollapsed,
 } from '../lib/store'
 import { getUserNote } from '../lib/user-notes'
-import { buildOvuContributeUrl, formatRelativeDate, getGraphemes, trimText } from '../lib/utils'
+import { buildOvuContributeUrl, formatRelativeDate, getGraphemes } from '../lib/utils'
 import { STATUS_BAR_BUTTON_CLASS, StatusBarCollapsible, StatusBarFold } from './status-bar'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { UserNoteEditor } from './user-note-editor'
 
 /** Status bar items for `infoCurrentUid`: 魔法期 / 公会 / MCN (each toggle-gated) plus the always-on local 备注. */
-export function InfoItems() {
+function InfoItems() {
   // Live-page identity bridge; no-op on space/opus pages (main.tsx sets infoCurrentUid before mount).
   useLayoutEffect(() => {
     const uid = cachedStreamerUid.value
@@ -69,17 +64,11 @@ export function InfoItems() {
   )
 }
 
-interface FoldableInfoItemsProps {
-  children?: ComponentChildren
-  foldLabel?: string
-}
-
 /** `InfoItems` with the fold toggle; the fold state carries over across pages and reloads. */
-export function FoldableInfoItems({ children, foldLabel }: FoldableInfoItemsProps = {}) {
-  const collapsed = statusBarInfoCollapsed.value
+export function FoldableInfoItems({ children, foldLabel }: { children?: ComponentChildren; foldLabel?: string }) {
   return (
     <StatusBarFold
-      collapsed={collapsed}
+      collapsed={statusBarInfoCollapsed.value}
       label={foldLabel}
       onToggle={() => (statusBarInfoCollapsed.value = !statusBarInfoCollapsed.value)}
     >
@@ -93,36 +82,34 @@ type NoData = { state: 'loading' | 'empty' } | { state: 'failed'; error: string 
 type LoadState<T> = { state: 'ready'; data: T } | NoData
 
 /** Precedence: unresolved uid or first load > error > 404 > data. */
-function loadState<T>(uid: number | null, loading: boolean, error: string | null, data: T | null): LoadState<T> {
+function loadState<T>(uid: number | null, resource: InfoResource<T>): LoadState<T> {
+  const loading = resource.loading.value
+  const error = resource.error.value
+  const data = resource.data.value
   if (uid === null || (loading && data === null)) return { state: 'loading' }
   if (error) return { state: 'failed', error }
   return data === null ? { state: 'empty' } : { state: 'ready', data }
 }
 
-/** Start an item's fetch in a layout effect, so a newly shown item paints 加载中 instead of flashing 暂无数据. */
-function useInfoFetch(ensure: (uid: number | null) => void, uid: number | null): void {
-  useLayoutEffect(() => ensure(uid), [ensure, uid])
+/** `resource` for the current uid, fetched in a layout effect so a newly shown item paints 加载中 instead of flashing 暂无数据. */
+function useInfoResource<T>(resource: InfoResource<T>): { uid: number | null; result: LoadState<T> } {
+  const uid = infoCurrentUid.value
+  useLayoutEffect(() => resource.ensure(uid), [resource, uid])
+  return { uid, result: loadState(uid, resource) }
 }
-
-type Tone = 'dim' | 'error'
 
 interface ChipFace {
   /** Inline text beside the icon; dropped when the status bar is compact. */
   label?: ComponentChildren
   /** Tooltip and accessible-name text after the `topic：` prefix; carries the full text when `label` truncates. */
   detail: string
-  tone?: Tone
-}
-
-const NO_DATA_FACE: Record<NoData['state'], { text: string; tone: Tone }> = {
-  loading: { text: '加载中…', tone: 'dim' },
-  failed: { text: '加载失败', tone: 'error' },
-  empty: { text: '暂无数据', tone: 'dim' },
+  tone?: 'dim' | 'error'
 }
 
 function noDataFace(status: NoData): ChipFace {
-  const { text, tone } = NO_DATA_FACE[status.state]
-  return { label: text, detail: status.state === 'failed' ? `${text}（${status.error}）` : text, tone }
+  if (status.state === 'failed') return { label: '加载失败', detail: `加载失败（${status.error}）`, tone: 'error' }
+  const text = status.state === 'loading' ? '加载中…' : '暂无数据'
+  return { label: text, detail: text, tone: 'dim' }
 }
 
 interface InfoChipProps {
@@ -210,14 +197,12 @@ function PanelStatus({ status }: { status: NoData }) {
 }
 
 function FertilityItem() {
-  const uid = infoCurrentUid.value
-  useInfoFetch(ensureFertilityData, uid)
-  const result = loadState(uid, fertilityLoading.value, fertilityError.value, fertilityData.value)
+  const { uid, result } = useInfoResource(fertilityInfo)
 
   let icon: ComponentChildren = <IconDroplet size={16} stroke={2} />
   let face: ChipFace
   if (result.state === 'ready') {
-    const display = getFertilityDisplay(result.data.status)
+    const display = FERTILITY_DISPLAY[result.data.status]
     const projected = isFertilityProjected(result.data)
     icon = <span class='text-base leading-none'>{display.emoji}</span>
     face = {
@@ -242,7 +227,7 @@ function FertilityItem() {
       panelClass='w-96'
       // Shown regardless of data state so viewers can contribute when there's no data yet.
       headerExtra={uid => <ContributeLink uid={uid} />}
-      onOpen={() => ensureFertilityData(uid)}
+      onOpen={() => fertilityInfo.ensure(uid)}
     >
       {() => (result.state === 'ready' ? <FertilityCard data={result.data} /> : <PanelStatus status={result} />)}
     </InfoChip>
@@ -250,11 +235,10 @@ function FertilityItem() {
 }
 
 function ContributeLink({ uid }: { uid: number }) {
-  // `source`/`date` only populated on /opus/* pages; off-opus the link carries just `?uid=…`.
-  const opus = infoOpusMeta.value
   return (
     <a
-      href={buildOvuContributeUrl(uid, { source: opus?.source, date: opus?.date })}
+      // `infoOpusMeta` is null off /opus/* pages, where the link carries just `?uid=…`.
+      href={buildOvuContributeUrl(uid, infoOpusMeta.value ?? {})}
       target='_blank'
       rel='noopener'
       class='text-brand no-underline'
@@ -265,14 +249,12 @@ function ContributeLink({ uid }: { uid: number }) {
 }
 
 function FertilityCard({ data }: { data: FertilityData }) {
-  const display = getFertilityDisplay(data.status)
+  const display = FERTILITY_DISPLAY[data.status]
   // ISO `YYYY-MM-DD` parses as UTC midnight; format in UTC so the day can't shift.
-  let nextPeriodText = data.nextPeriod
-  const parsed = new Date(data.nextPeriod)
-  if (!Number.isNaN(parsed.getTime())) {
-    nextPeriodText = parsed.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', timeZone: 'UTC' })
-  }
-
+  const nextPeriod = new Date(data.nextPeriod)
+  const nextPeriodText = Number.isNaN(nextPeriod.getTime())
+    ? data.nextPeriod
+    : nextPeriod.toLocaleDateString('zh-CN', { month: 'short', day: 'numeric', timeZone: 'UTC' })
   const projected = isFertilityProjected(data)
 
   return (
@@ -315,9 +297,7 @@ interface AffiliationItemProps {
 
 /** 公会 / MCN chip: the current one on the bar, full history in the popover; both share the BilibiliUser fetch. */
 function AffiliationItem({ id, topic, icon, noneLabel, noneDetail, selectHistory }: AffiliationItemProps) {
-  const uid = infoCurrentUid.value
-  useInfoFetch(ensureBilibiliUserData, uid)
-  const result = loadState(uid, bilibiliUserLoading.value, bilibiliUserError.value, bilibiliUserData.value)
+  const { uid, result } = useInfoResource(bilibiliUserInfo)
   // Upstream order isn't guaranteed; sort newest-first so entry 0 is the current one.
   const history =
     result.state === 'ready' ? [...selectHistory(result.data)].sort((a, b) => b.updatedAt - a.updatedAt) : []
@@ -335,7 +315,7 @@ function AffiliationItem({ id, topic, icon, noneLabel, noneDetail, selectHistory
       icon={icon}
       face={face}
       panelClass='w-80'
-      onOpen={() => ensureBilibiliUserData(uid)}
+      onOpen={() => bilibiliUserInfo.ensure(uid)}
     >
       {() =>
         result.state === 'ready' ? (
@@ -367,15 +347,10 @@ const NOTE_DETAIL_MAX_GRAPHEMES = 200
 
 function NoteItem() {
   const text = getUserNote(infoCurrentUid.value)?.note.trim() ?? ''
-  const face: ChipFace = text
-    ? {
-        label: text.split(/\r?\n/, 1)[0],
-        detail:
-          getGraphemes(text).length > NOTE_DETAIL_MAX_GRAPHEMES
-            ? `${trimText(text, NOTE_DETAIL_MAX_GRAPHEMES)[0]}…`
-            : text,
-      }
-    : { detail: '点击添加', tone: 'dim' }
+  const graphemes = getGraphemes(text)
+  const detail =
+    graphemes.length > NOTE_DETAIL_MAX_GRAPHEMES ? `${graphemes.slice(0, NOTE_DETAIL_MAX_GRAPHEMES).join('')}…` : text
+  const face: ChipFace = text ? { label: text.split(/\r?\n/, 1)[0], detail } : { detail: '点击添加', tone: 'dim' }
 
   return (
     <InfoChip

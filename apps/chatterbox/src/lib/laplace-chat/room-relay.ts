@@ -13,7 +13,7 @@ import { appendLog } from '../log'
 import { isTabHidden } from '../page-visibility'
 import { relayText } from '../relay-send'
 import { cachedRoomId, laplaceChatRelayEnabled } from '../store'
-import { extractRoomNumber } from '../utils'
+import { errorMessage, extractRoomNumber } from '../utils'
 import {
   isRoomId,
   REQUESTS_KEY_PREFIX,
@@ -100,7 +100,7 @@ async function handleRequest(request: RelayRequest, requestsKey: string): Promis
   try {
     outcome = await relay(request, requestsKey)
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    const message = errorMessage(err)
     appendLog(`🔴 ${LOG_LABEL}发送出错：${message}`)
     outcome = { status: 'failed', sent: 0, total: 0, error: clipError(message) }
   }
@@ -153,7 +153,7 @@ export function stopLaplaceChatRelay(): void {
   if (!tabId) return
   if (ringListener !== null) GM_removeValueChangeListener(ringListener)
   window.removeEventListener('pagehide', forget)
-  GM_deleteValue(TAB_KEY_PREFIX + tabId)
+  forget()
   tabId = null
   ringListener = null
 }

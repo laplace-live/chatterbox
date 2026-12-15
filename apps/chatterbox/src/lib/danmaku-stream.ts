@@ -41,11 +41,9 @@ export interface DanmakuSubscription {
 
 export interface DanmakuRowSubscription {
   /** Called once with `.chat-items` as soon as it's available (immediately if already attached). */
-  onAttach?: (container: HTMLElement) => void
-  /** Called for each danmaku row added to the chat. */
-  onRow?: (row: DanmakuRow) => void
-  /** Also call `onRow` for every row already rendered at attach time. */
-  emitExisting?: boolean
+  onAttach: (container: HTMLElement) => void
+  /** Called for each danmaku row in the chat: those already rendered at attach time, then each one added. */
+  onRow: (row: DanmakuRow) => void
 }
 
 // B站 tags emote rows with these; they don't make a row anything other than a viewer danmaku.
@@ -61,12 +59,12 @@ export function isValidDanmakuClassList(classes: readonly string[]): boolean {
   return false
 }
 
-export function isValidDanmakuNode(node: HTMLElement): boolean {
+function isValidDanmakuNode(node: HTMLElement): boolean {
   return isValidDanmakuClassList(Array.from(node.classList))
 }
 
 /** Danmaku shown by a chat row; the DOM fallback for {@link danmakuFromMessage}. */
-export function extractDanmakuInfo(node: HTMLElement): DanmakuEvent | null {
+function extractDanmakuInfo(node: HTMLElement): DanmakuEvent | null {
   const text = node.dataset.danmaku
   const replymid = node.dataset.replymid
   if (text === undefined || replymid === undefined) return null
@@ -142,27 +140,22 @@ export function danmakuFromMessage(msg: LiveMessageMap['DANMU_MSG']): DanmakuEve
 const FALLBACK_MIN_ROWS = 5
 const FALLBACK_MIN_MS = 10_000
 
-export interface DomFallbackGate {
-  /** Record a danmaku delivered by the socket. */
-  socketDanmaku(): void
-  /** Whether a row the socket didn't deliver should reach data subscribers. */
-  unmatchedRow(): boolean
-}
-
 /**
  * Decides when chat rows must feed data subscribers. B站 parses a socket message before it renders the
  * row, so rows that keep arriving while the tap has seen no danmaku mean the tap is blind. The time
  * floor keeps the history rows B站 renders on load from tripping it.
  */
-export function createDomFallbackGate(now: () => number = Date.now): DomFallbackGate {
+export function createDomFallbackGate(now: () => number = Date.now) {
   let socketSeen = false
   let blindRows = 0
   let firstBlindAt = 0
   return {
+    /** Record a danmaku delivered by the socket. */
     socketDanmaku() {
       socketSeen = true
     },
-    unmatchedRow() {
+    /** Whether a row the socket didn't deliver should reach data subscribers. */
+    unmatchedRow(): boolean {
       if (socketSeen) return false
       const at = now()
       if (blindRows++ === 0) firstBlindAt = at
@@ -180,31 +173,24 @@ const subscriptions = new Set<DanmakuSubscription>()
 const rowSubscriptions = new Set<DanmakuRowSubscription>()
 const recentByCt = new Map<string, { event: DanmakuEvent; at: number }>()
 const gate = createDomFallbackGate()
-let fallbackLogged = false
 const counts = { socketDanmaku: 0, rowsFromSocket: 0, rowsFromDom: 0, fallbackEvents: 0 }
 let stopSocket: (() => void) | null = null
 let observer: MutationObserver | null = null
-let pollTimer: ReturnType<typeof setInterval> | null = null
+let pollTimer: ReturnType<typeof setInterval> | undefined
 let attached: HTMLElement | null = null
 
-function emit(event: DanmakuEvent): void {
-  for (const sub of subscriptions) {
-    if (!sub.onMessage) continue
-    try {
-      sub.onMessage(event)
-    } catch (err) {
-      console.error('[danmaku-stream] onMessage error:', err)
-    }
+/** Run a subscriber callback; one that throws mustn't break the stream. */
+function notify<T>(name: string, callback: ((arg: T) => void) | undefined, arg: T): void {
+  if (!callback) return
+  try {
+    callback(arg)
+  } catch (err) {
+    console.error(`[danmaku-stream] ${name} error:`, err)
   }
 }
 
-function emitRow(sub: DanmakuRowSubscription, row: DanmakuRow): void {
-  if (!sub.onRow) return
-  try {
-    sub.onRow(row)
-  } catch (err) {
-    console.error('[danmaku-stream] onRow error:', err)
-  }
+function emit(event: DanmakuEvent): void {
+  for (const sub of subscriptions) notify('onMessage', sub.onMessage, event)
 }
 
 function handleSocketDanmaku(msg: LiveMessageMap['DANMU_MSG']): void {
@@ -224,45 +210,34 @@ function handleSocketDanmaku(msg: LiveMessageMap['DANMU_MSG']): void {
   emit(event)
 }
 
-/** The row's danmaku and whether the socket already delivered it. */
-function resolveRow(node: HTMLElement): { event: DanmakuEvent; fromSocket: boolean } | null {
+/** The socket's danmaku for a chat row, matched by `data-ct`. */
+function socketEventFor(node: HTMLElement): DanmakuEvent | undefined {
   const ct = node.dataset.ct
-  const fromSocket = ct ? recentByCt.get(ct)?.event : undefined
-  if (fromSocket) return { event: fromSocket, fromSocket: true }
-  const event = extractDanmakuInfo(node)
-  return event ? { event, fromSocket: false } : null
+  return ct ? recentByCt.get(ct)?.event : undefined
 }
 
 function handleAddedRow(node: HTMLElement): void {
-  const resolved = resolveRow(node)
-  if (!resolved) return
-  const { event, fromSocket } = resolved
-  if (fromSocket) counts.rowsFromSocket++
+  const socketEvent = socketEventFor(node)
+  const event = socketEvent ?? extractDanmakuInfo(node)
+  if (!event) return
+  if (socketEvent) counts.rowsFromSocket++
   else counts.rowsFromDom++
-  if (!fromSocket && subscriptions.size > 0 && gate.unmatchedRow()) {
-    if (!fallbackLogged) {
-      fallbackLogged = true
+  if (!socketEvent && subscriptions.size > 0 && gate.unmatchedRow()) {
+    if (counts.fallbackEvents === 0) {
       console.warn('[LAPLACE Chatterbox] JSON.parse tap sees no danmaku; reading chat rows instead')
     }
     counts.fallbackEvents++
     emit(event)
   }
-  for (const sub of rowSubscriptions) emitRow(sub, { node, event })
+  for (const sub of rowSubscriptions) notify('onRow', sub.onRow, { node, event })
 }
 
 function notifyAttach(container: HTMLElement, sub: DanmakuRowSubscription): void {
-  if (sub.onAttach) {
-    try {
-      sub.onAttach(container)
-    } catch (err) {
-      console.error('[danmaku-stream] onAttach error:', err)
-    }
-  }
-  if (!sub.emitExisting) return
+  notify('onAttach', sub.onAttach, container)
   for (const node of container.querySelectorAll<HTMLElement>('.chat-item.danmaku-item')) {
     if (!isValidDanmakuNode(node)) continue
-    const resolved = resolveRow(node)
-    if (resolved) emitRow(sub, { node, event: resolved.event })
+    const event = socketEventFor(node) ?? extractDanmakuInfo(node)
+    if (event) notify('onRow', sub.onRow, { node, event })
   }
 }
 
@@ -275,8 +250,7 @@ function tryAttach(): boolean {
 
   observer = new MutationObserver(mutations => {
     for (const m of mutations) {
-      for (let i = 0; i < m.addedNodes.length; i++) {
-        const node = m.addedNodes[i]
+      for (const node of m.addedNodes) {
         if (node instanceof HTMLElement && isValidDanmakuNode(node)) handleAddedRow(node)
       }
     }
@@ -287,13 +261,11 @@ function tryAttach(): boolean {
 
 function ensureStarted(): void {
   stopSocket ??= onLiveMessage('DANMU_MSG', handleSocketDanmaku)
-  if (attached || pollTimer) return
-  if (tryAttach()) return
+  if (attached || pollTimer || tryAttach()) return
   pollTimer = setInterval(() => {
-    if (tryAttach() && pollTimer !== null) {
-      clearInterval(pollTimer)
-      pollTimer = null
-    }
+    if (!tryAttach()) return
+    clearInterval(pollTimer)
+    pollTimer = undefined
   }, 1000)
 }
 
@@ -302,14 +274,10 @@ function maybeStop(): void {
   stopSocket?.()
   stopSocket = null
   recentByCt.clear()
-  if (pollTimer) {
-    clearInterval(pollTimer)
-    pollTimer = null
-  }
-  if (observer) {
-    observer.disconnect()
-    observer = null
-  }
+  clearInterval(pollTimer)
+  pollTimer = undefined
+  observer?.disconnect()
+  observer = null
   attached = null
 }
 
@@ -332,10 +300,6 @@ export function subscribeDanmakuRows(sub: DanmakuRowSubscription): () => void {
     rowSubscriptions.delete(sub)
     maybeStop()
   }
-}
-
-export function getDanmakuContainer(): HTMLElement | null {
-  return attached
 }
 
 /** Whether +1 would post both the same way: the same emote, or the same text to the same reply target. */
@@ -365,10 +329,10 @@ export function findRecentDanmaku(text: string): DanmakuEvent | null {
     return rest.every(({ event }) => repeatsAlike(event, newest.event)) ? newest.event : null
   }
   // History rows, evicted entries, or a blind tap: without this an emote's display name would pass as plain text.
-  const rows = attached ? Array.from(attached.querySelectorAll<HTMLElement>('.chat-item.danmaku-item')) : []
-  for (let i = rows.length - 1; i >= 0; i--) {
-    if (rows[i].dataset.danmaku?.trim() !== text || !isValidDanmakuNode(rows[i])) continue
-    const event = extractDanmakuInfo(rows[i])
+  const rows = Array.from(attached?.querySelectorAll<HTMLElement>('.chat-item.danmaku-item') ?? [])
+  for (const row of rows.reverse()) {
+    if (row.dataset.danmaku?.trim() !== text || !isValidDanmakuNode(row)) continue
+    const event = extractDanmakuInfo(row)
     if (event) return event
   }
   return null
@@ -393,6 +357,6 @@ export function getDanmakuStreamStats(): DanmakuStreamStats {
   return {
     running: subscriptions.size > 0 || rowSubscriptions.size > 0,
     ...counts,
-    fallbackActive: fallbackLogged && counts.socketDanmaku === 0,
+    fallbackActive: counts.fallbackEvents > 0 && counts.socketDanmaku === 0,
   }
 }

@@ -40,7 +40,7 @@ function tokensMatch(given: string, expected: string): boolean {
 export function startKakashiServer(options: KakashiServerOptions) {
   const log = options.log ?? noop
   const debug = options.debug ?? noop
-  const hub = new Hub({ masterGraceMs: options.masterGraceMs, log, debug })
+  const hub = new Hub(options)
   let nextId = 1
 
   const server = Bun.serve<SocketData>({
@@ -94,8 +94,6 @@ export function startKakashiServer(options: KakashiServerOptions) {
           case 'result':
             hub.result(ws.data.id, msg.eventId, msg.status, msg.detail)
             break
-          case 'hello':
-            break
         }
       },
       close(ws) {
@@ -126,16 +124,8 @@ export function startKakashiServer(options: KakashiServerOptions) {
     ws.data.helloTimer = null
     ws.data.authed = true
     send(ws, { type: 'welcome', serverVersion: options.version, protocol: PROTOCOL_VERSION })
-    hub.join({
-      id: ws.data.id,
-      uid: hello.uid,
-      uname: hello.uname,
-      role: hello.role,
-      roomId: hello.roomId,
-      visible: hello.visible,
-      follow: hello.follow,
-      send: message => send(ws, message),
-    })
+    const { uid, uname, role, roomId, visible, follow } = hello
+    hub.join({ id: ws.data.id, uid, uname, role, roomId, visible, follow, send: message => send(ws, message) })
   }
 
   return {

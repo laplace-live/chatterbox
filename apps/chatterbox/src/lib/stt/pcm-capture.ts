@@ -3,7 +3,7 @@
 import { WEB_AUDIO_DEVICE_ID } from '../const'
 import { appendLog } from '../log'
 import { floatTo16 } from './audio'
-import { acquirePageAudio, bindPageAudio, toAbortError } from './page-audio'
+import { acquirePageAudio, bindPageAudio, stopStreamTracks, toAbortError } from './page-audio'
 
 /** Default capture sample rate in Hz. */
 export const PCM_SAMPLE_RATE = 16000
@@ -63,45 +63,6 @@ export interface PcmCaptureOptions {
   onFrame: (frame: Int16Array<ArrayBuffer>) => void
 }
 
-async function createWorkletSink(
-  context: AudioContext,
-  opts: PcmCaptureOptions
-): Promise<{ node: AudioWorkletNode; teardownSink: () => void }> {
-  const moduleUrl = URL.createObjectURL(new Blob([PCM_TAP_PROCESSOR], { type: 'application/javascript' }))
-  try {
-    await context.audioWorklet.addModule(moduleUrl)
-  } finally {
-    URL.revokeObjectURL(moduleUrl)
-  }
-  if (opts.signal?.aborted) throw toAbortError(opts.signal)
-  const node = new AudioWorkletNode(context, 'pcm-tap', {
-    numberOfInputs: 1,
-    numberOfOutputs: 1,
-    // Downmix stereo `captureStream()` sources (`0.5 * (L + R)`) before `PcmTapProcessor` reads channel 0.
-    channelCount: 1,
-    channelCountMode: 'explicit',
-    channelInterpretation: 'speakers',
-    processorOptions: { frameSize: opts.frameSamples ?? PCM_FRAME_SAMPLES },
-  })
-  node.port.onmessage = (event: MessageEvent<Float32Array>) => {
-    opts.onFrame(floatTo16(event.data))
-  }
-  // Muted sink: worklets need a path to destination to be pulled without echoing to speakers.
-  const zeroGain = context.createGain()
-  zeroGain.gain.value = 0
-  node.connect(zeroGain)
-  zeroGain.connect(context.destination)
-
-  return {
-    node,
-    teardownSink: () => {
-      node.port.onmessage = null
-      node.disconnect()
-      zeroGain.disconnect()
-    },
-  }
-}
-
 interface AcquiredAudioSource {
   connect: (context: AudioContext, destination: AudioNode) => () => void
   release: () => void
@@ -111,9 +72,6 @@ async function getUserMediaWithSignal(constraints: MediaStreamConstraints, signa
   if (signal?.aborted) throw toAbortError(signal)
   const pending = navigator.mediaDevices.getUserMedia(constraints)
   if (!signal) return pending
-  const stopStream = (stream: MediaStream): void => {
-    for (const track of stream.getTracks()) track.stop()
-  }
   return new Promise<MediaStream>((resolve, reject) => {
     const onAbort = (): void => {
       reject(toAbortError(signal))
@@ -123,7 +81,7 @@ async function getUserMediaWithSignal(constraints: MediaStreamConstraints, signa
       stream => {
         signal.removeEventListener('abort', onAbort)
         if (signal.aborted) {
-          stopStream(stream)
+          stopStreamTracks(stream)
           return
         }
         resolve(stream)
@@ -159,30 +117,50 @@ async function acquireAudioSource(opts: PcmCaptureOptions): Promise<AcquiredAudi
     },
   }
   const stream = await getUserMediaWithSignal(constraints, opts.signal)
-  const stopTracks = (): void => {
-    for (const track of stream.getTracks()) track.stop()
-  }
   return {
     connect: (context, destination) => {
       const source = context.createMediaStreamSource(stream)
       source.connect(destination)
       return () => {
         source.disconnect()
-        stopTracks()
+        stopStreamTracks(stream)
       }
     },
-    release: stopTracks,
+    release: () => stopStreamTracks(stream),
   }
 }
 
 /** Start capturing mono PCM16 frames from the selected microphone or live-player stream. */
 export async function startPcmCapture(opts: PcmCaptureOptions): Promise<PcmCapture> {
   const audioSource = await acquireAudioSource(opts)
-  let context: AudioContext | null = null
+  let context: AudioContext | undefined
   try {
     const ctx = new AudioContext({ sampleRate: opts.sampleRate ?? PCM_SAMPLE_RATE })
     context = ctx
-    const { node, teardownSink } = await createWorkletSink(ctx, opts)
+    const moduleUrl = URL.createObjectURL(new Blob([PCM_TAP_PROCESSOR], { type: 'application/javascript' }))
+    try {
+      await ctx.audioWorklet.addModule(moduleUrl)
+    } finally {
+      URL.revokeObjectURL(moduleUrl)
+    }
+    if (opts.signal?.aborted) throw toAbortError(opts.signal)
+    const node = new AudioWorkletNode(ctx, 'pcm-tap', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      // Downmix stereo `captureStream()` sources (`0.5 * (L + R)`) before `PcmTapProcessor` reads channel 0.
+      channelCount: 1,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
+      processorOptions: { frameSize: opts.frameSamples ?? PCM_FRAME_SAMPLES },
+    })
+    node.port.onmessage = (event: MessageEvent<Float32Array>) => {
+      opts.onFrame(floatTo16(event.data))
+    }
+    // Muted sink: worklets need a path to destination to be pulled without echoing to speakers.
+    const zeroGain = ctx.createGain()
+    zeroGain.gain.value = 0
+    node.connect(zeroGain)
+    zeroGain.connect(ctx.destination)
     const teardownSource = audioSource.connect(ctx, node)
     void ctx.resume().catch(() => {})
 
@@ -191,14 +169,16 @@ export async function startPcmCapture(opts: PcmCaptureOptions): Promise<PcmCaptu
       stop: () => {
         if (stopped) return
         stopped = true
-        teardownSink()
+        node.port.onmessage = null
+        node.disconnect()
+        zeroGain.disconnect()
         teardownSource()
         void ctx.close().catch(() => {})
       },
     }
   } catch (err) {
     audioSource.release()
-    if (context) void context.close().catch(() => {})
+    void context?.close().catch(() => {})
     throw err
   }
 }

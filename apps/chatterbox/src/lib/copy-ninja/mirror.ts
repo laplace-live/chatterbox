@@ -7,7 +7,7 @@ import { appendLog } from '../log'
 import { applyReplacements } from '../replacement'
 import { enqueueDanmaku, SendPriority } from '../send-queue'
 import { cachedRoomId, danmakuMaxUnits } from '../store'
-import { abortableSleep, formatDanmakuError, processDanmakuMessages } from '../utils'
+import { abortableSleep, errorMessage, formatDanmakuError, processDanmakuMessages } from '../utils'
 import { pickDelayMs, planCopy, shouldFollow } from './decisions'
 import {
   copyNinjaDelayMaxSec,
@@ -55,8 +55,7 @@ let lastPlannedAt = 0
 let generation = new AbortController()
 let consecutiveFailures = 0
 
-let followTimer: ReturnType<typeof setTimeout> | null = null
-let followTimerRoom: number | null = null
+let pendingFollow: { roomId: number; timer: ReturnType<typeof setTimeout> } | null = null
 
 /** Apply this mirror's source filter and decay to a master action, then queue the copy after its delay. */
 export function handleMirrorAction(msg: ActionDeliveryMessage, report: ReportResult): void {
@@ -120,7 +119,7 @@ function startRewrite(text: string, deadline: number): Rewriting {
     (err: unknown): Rewrite =>
       timeout.aborted
         ? { ok: false, status: 'skipped', detail: '感知忍術超时' }
-        : { ok: false, status: 'failed', detail: `感知忍術：${err instanceof Error ? err.message : String(err)}` }
+        : { ok: false, status: 'failed', detail: `感知忍術：${errorMessage(err)}` }
   )
   return { result, controller }
 }
@@ -220,23 +219,21 @@ function wantsFollow(target: number): boolean {
 
 /** Move to `roomId` after a short random delay; the server re-sends this on every update, so a repeat is ignored. */
 export function handleFollow(roomId: number): void {
-  if (!wantsFollow(roomId) || followTimerRoom === roomId) return
+  if (!wantsFollow(roomId) || pendingFollow?.roomId === roomId) return
   cancelFollow()
   const delayMs = pickDelayMs(FOLLOW_DELAY_MIN_SEC, FOLLOW_DELAY_MAX_SEC)
   appendLog(`🥷 主控在直播间 ${roomId}，${Math.round(delayMs / 1000)} 秒后跟随`)
-  followTimerRoom = roomId
-  followTimer = setTimeout(() => {
-    followTimer = null
-    followTimerRoom = null
+  const timer = setTimeout(() => {
+    pendingFollow = null
     // Re-checked at fire time: the master may have moved, or following may have been turned off or paused.
     if (wantsFollow(roomId)) location.assign(`https://live.bilibili.com/${roomId}`)
   }, delayMs)
+  pendingFollow = { roomId, timer }
 }
 
 function cancelFollow(): void {
-  if (followTimer) clearTimeout(followTimer)
-  followTimer = null
-  followTimerRoom = null
+  if (pendingFollow) clearTimeout(pendingFollow.timer)
+  pendingFollow = null
 }
 
 /** Forget all mirror state when Copy Ninja stops. */

@@ -1,4 +1,4 @@
-/** Pure, dependency-free PCM helpers for the raw ElevenLabs Scribe WebSocket. */
+/** Pure PCM16 conversion helpers. */
 
 /** Float32 [-1, 1] → little-endian Int16 PCM (s16le); out-of-range samples clamp. */
 export function floatTo16(input: Float32Array): Int16Array<ArrayBuffer> {

@@ -10,7 +10,7 @@ import type { LumaSample, RecentClip, SceneCutEvent, SceneNote, VisionAvailabili
 import { loadWithFakeGm } from '../testing/fake-gm'
 import { loadWithMocks } from '../testing/load-with-mocks'
 import * as constants from './const'
-import { isRecord, parseEmbeddedJson } from './utils'
+import { errorMessage, isRecord, parseEmbeddedJson } from './utils'
 import { describeAvailability } from './vision/availability'
 import { clampVisionFrames, resolveVisionEdge } from './vision/config'
 import { LUMA_HEIGHT, LUMA_WIDTH, lumaDiff, SAME_SCENE_DIFF, SCENE_CUT_DIFF } from './vision/luma'
@@ -184,12 +184,11 @@ async function createHarness() {
       classifyMediaRejection: llm.classifyMediaRejection,
       modelRejectsImages: llm.modelRejectsImages,
     },
-    './llm-tasks': { isLlmReady: () => true },
+    './llm-tasks': { getActiveLlmPrompt: () => PROMPT, isLlmReady: () => true },
     './log': { appendLog: log },
-    './prompts': { getActiveLlmPrompt: () => PROMPT },
     './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 0 } },
     './store': settings,
-    './utils': { isRecord, parseEmbeddedJson },
+    './utils': { errorMessage, isRecord, parseEmbeddedJson },
     './vision/availability': { describeAvailability },
     './vision/captioner': { requestFreshScene },
     './vision/clip-recorder': { getRecentClip },
@@ -232,7 +231,6 @@ async function createHarness() {
         id: 1,
         transcript: '',
         decision: { send: true, message: text, reason: '', scene: '', usesScene: false },
-        createdAt: now,
         frames: [],
         stale: false,
       },

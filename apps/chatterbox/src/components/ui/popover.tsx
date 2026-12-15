@@ -1,26 +1,18 @@
 import { cn } from 'cn'
 import type { ComponentChildren, VNode } from 'preact'
-import { cloneElement, createContext, isValidElement } from 'preact'
+import { cloneElement, createContext } from 'preact'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 
-import {
-  computePopoverPosition,
-  type PopoverAlign,
-  type PopoverPlacement,
-  type PopoverSide,
-} from '../../lib/popover-position'
+import { computePopoverPosition, type PopoverAlign, type PopoverSide } from '../../lib/popover-position'
 import { ScrollArea } from './scroll-area'
 
-// shadcn-style compound popover. PopoverContent is `position: fixed` (not
-// absolute) so it escapes the Configurator dialog's `overflow` clip near the
-// dialog's edges; the dialog sets no transform/filter so the viewport stays
-// the containing block. It still inherits the dialog's CSS vars via the DOM tree.
+// shadcn-style compound popover. PopoverContent is `position: fixed` so it escapes the Configurator dialog's `overflow`
+// clip (the dialog sets no transform/filter, so the viewport stays the containing block) yet inherits its CSS vars.
 
 interface PopoverContextValue {
   open: boolean
   setOpen: (open: boolean) => void
-  // Bounds for outside-click detection: a click anywhere inside (trigger OR
-  // content) counts as "inside" and stays open.
+  // Clicks anywhere inside it (trigger or content) count as inside.
   wrapperRef: { current: HTMLDivElement | null }
   anchor: HTMLElement | null
 }
@@ -56,32 +48,14 @@ export function Popover({ open, onOpenChange, anchor = null, className, children
   )
 }
 
-// Clones its element child to inject a toggle onClick; any existing onClick is
-// preserved and runs first.
-
-export interface PopoverTriggerProps {
-  children: VNode<{ onClick?: (e: MouseEvent) => void }>
-}
-
-export function PopoverTrigger({ children }: PopoverTriggerProps) {
+/**
+ * Clones its element child with an onClick that toggles the popover.
+ * Gotcha: a function-component child that doesn't forward onClick swallows the toggle; use the controlled form instead.
+ */
+export function PopoverTrigger({ children }: { children: VNode<{ onClick?: () => void }> }) {
   const { open, setOpen } = usePopover()
-  if (!isValidElement(children)) return children
-
-  const originalOnClick = children.props.onClick
-
-  // Gotcha: function-component children that don't forward onClick silently
-  // swallow the toggle; for those use the controlled form instead.
-  return cloneElement(children, {
-    onClick: (e: MouseEvent) => {
-      if (typeof originalOnClick === 'function') originalOnClick(e)
-      setOpen(!open)
-    },
-  })
+  return cloneElement(children, { onClick: () => setOpen(!open) })
 }
-
-// Fixed-positioned content shown when `open`. Outside-click (mousedown) and Escape close it.
-
-export type { PopoverAlign, PopoverSide }
 
 export interface PopoverContentProps {
   children: ComponentChildren
@@ -94,6 +68,7 @@ export interface PopoverContentProps {
   className?: string
 }
 
+/** Fixed-positioned content shown while open; an outside mousedown or Escape closes it. */
 export function PopoverContent({
   children,
   side = 'bottom',
@@ -103,18 +78,16 @@ export function PopoverContent({
 }: PopoverContentProps) {
   const { open, setOpen, wrapperRef, anchor } = usePopover()
   const contentRef = useRef<HTMLDivElement>(null)
-  // `null` until the first measure pass; content renders hidden meanwhile
-  // (must be in the DOM to measure) so it never flashes at the wrong spot.
-  const [placement, setPlacement] = useState<PopoverPlacement | null>(null)
-  // px when `matchTriggerWidth`, else null; separate from `placement` to keep geometry width-agnostic.
-  const [width, setWidth] = useState<number | null>(null)
+  // `null` until measured; the content renders hidden meanwhile (it must be in the DOM to measure) so it never flashes.
+  const [placement, setPlacement] = useState<{ left: number; top: number; maxHeight: number; width?: number } | null>(
+    null
+  )
 
   // mousedown (not click) so a drag-select gesture doesn't swallow the close.
   useEffect(() => {
     if (!open) return
     const onDoc = (e: MouseEvent) => {
-      // composedPath() pierces shadow DOM; e.target alone is retargeted to the
-      // shadow host on a document listener and would misfire "outside".
+      // composedPath() pierces shadow DOM; e.target is retargeted to the shadow host on a document listener.
       const wrapper = wrapperRef.current
       const path = e.composedPath()
       if (wrapper && !path.includes(wrapper) && !(anchor && path.includes(anchor))) {
@@ -132,10 +105,8 @@ export function PopoverContent({
     }
   }, [open, anchor])
 
-  // Measure and place the fixed box, re-running on scroll (capture phase so the
-  // dialog's inner panel scroll counts too), resize, and content resize, plus
-  // trigger/parent resize since a sibling changing width (status bar) moves the trigger.
-  // useLayoutEffect so the first placement lands before paint.
+  // Place before paint, then again on scroll (capture, so inner panels count), resize, and content, trigger or parent
+  // resize: a sibling changing width (status bar) moves the trigger.
   useLayoutEffect(() => {
     if (!open) {
       setPlacement(null)
@@ -149,27 +120,21 @@ export function PopoverContent({
         setOpen(false)
         return
       }
-      // Wrapper is inline-block and content is out of flow, so its rect IS the trigger's rect.
+      // The wrapper is inline and the content out of flow, so its rect IS the trigger's rect.
       const t = (anchor ?? wrapper).getBoundingClientRect()
-      // offsetWidth/scrollHeight report NATURAL size, so the maxHeight cap
-      // below never feeds back into re-measuring.
-      const contentWidth = matchTriggerWidth ? t.width : content.offsetWidth
-      const next = computePopoverPosition(
-        { top: t.top, left: t.left, width: t.width, height: t.height },
-        { width: contentWidth, height: content.scrollHeight },
+      const width = matchTriggerWidth ? t.width : undefined
+      // offsetWidth/scrollHeight report the natural size, so the maxHeight cap never feeds back into the measure.
+      const { left, top, maxHeight } = computePopoverPosition(
+        t,
+        { width: width ?? content.offsetWidth, height: content.scrollHeight },
         { width: window.innerWidth, height: window.innerHeight },
         { side, align }
       )
       setPlacement(prev =>
-        prev &&
-        prev.left === next.left &&
-        prev.top === next.top &&
-        prev.maxHeight === next.maxHeight &&
-        prev.side === next.side
+        prev?.left === left && prev.top === top && prev.maxHeight === maxHeight && prev.width === width
           ? prev
-          : next
+          : { left, top, maxHeight, width }
       )
-      setWidth(matchTriggerWidth ? t.width : null)
     }
     reposition()
 
@@ -222,7 +187,7 @@ export function PopoverContent({
               left: `${placement.left}px`,
               top: `${placement.top}px`,
               maxHeight: `${placement.maxHeight}px`,
-              ...(width !== null ? { width: `${width}px` } : null),
+              ...(placement.width !== undefined ? { width: `${placement.width}px` } : null),
             }
           : { visibility: 'hidden' }
       }

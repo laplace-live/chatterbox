@@ -1,33 +1,19 @@
 import { cn } from 'cn'
-import type { HTMLAttributes } from 'preact'
+import type { ComponentChildren, HTMLAttributes } from 'preact'
 
-// Optional layout-only wrapper; each AccordionItem owns its open state.
-
-type AccordionBase = Omit<HTMLAttributes<HTMLDivElement>, 'class' | 'className'>
-
-export interface AccordionProps extends AccordionBase {
-  className?: string
+/** Layout-only wrapper; each AccordionItem owns its open state. */
+export function Accordion({ children }: { children: ComponentChildren }) {
+  return <div class='flex flex-col'>{children}</div>
 }
 
-export function Accordion({ className, children, ...props }: AccordionProps) {
-  return (
-    <div class={cn('flex flex-col', className)} {...props}>
-      {children}
-    </div>
-  )
-}
-
-// Native <details>; controlled via `open`+`onOpenChange`. Undefined `open` =
-// uncontrolled, but `onOpenChange` still fires.
-
-type AccordionItemBase = Omit<HTMLAttributes<HTMLDetailsElement>, 'class' | 'className' | 'open' | 'onToggle' | 'role'>
-
-export interface AccordionItemProps extends AccordionItemBase {
+export interface AccordionItemProps
+  extends Omit<HTMLAttributes<HTMLDetailsElement>, 'class' | 'className' | 'open' | 'onToggle' | 'role'> {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   className?: string
 }
 
+/** Native `<details>`; controlled via `open`, or uncontrolled when it's undefined (`onOpenChange` fires either way). */
 export function AccordionItem({ open, onOpenChange, className, children, ...props }: AccordionItemProps) {
   return (
     <details
@@ -35,7 +21,7 @@ export function AccordionItem({ open, onOpenChange, className, children, ...prop
       onToggle={e => {
         onOpenChange?.(e.currentTarget.open)
       }}
-      class={cn(className) || undefined}
+      class={className}
       {...props}
     >
       {children}
@@ -43,15 +29,7 @@ export function AccordionItem({ open, onOpenChange, className, children, ...prop
   )
 }
 
-// The `[details[open]_&]:` variant compiles to `details[open] .chevron`.
-
-type AccordionTriggerBase = Omit<HTMLAttributes<HTMLElement>, 'class' | 'className'>
-
-export interface AccordionTriggerProps extends AccordionTriggerBase {
-  className?: string
-}
-
-export function AccordionTrigger({ className, children, ...props }: AccordionTriggerProps) {
+export function AccordionTrigger({ children }: { children: ComponentChildren }) {
   return (
     <summary
       class={cn(
@@ -60,14 +38,13 @@ export function AccordionTrigger({ className, children, ...props }: AccordionTri
         'rounded-sm bg-ga1 px-1 py-0.5',
         // Hide disclosure triangle: list-none plus WebKit pseudo-element for Safari.
         'list-none',
-        '[&::-webkit-details-marker]:hidden',
-        className
+        '[&::-webkit-details-marker]:hidden'
       )}
-      {...props}
     >
       <span class='min-w-0 flex-1'>{children}</span>
+      {/* `[details[open]_&]:` compiles to `details[open] .chevron`. */}
       <svg
-        class={'shrink-0 transition-transform [details[open]_&]:rotate-180'}
+        class='shrink-0 transition-transform [details[open]_&]:rotate-180'
         xmlns='http://www.w3.org/2000/svg'
         width='12'
         height='12'
@@ -85,18 +62,6 @@ export function AccordionTrigger({ className, children, ...props }: AccordionTri
   )
 }
 
-// Separate body wrapper so consumers can add padding/spacing in one place.
-
-type AccordionContentBase = Omit<HTMLAttributes<HTMLDivElement>, 'class' | 'className'>
-
-export interface AccordionContentProps extends AccordionContentBase {
-  className?: string
-}
-
-export function AccordionContent({ className, children, ...props }: AccordionContentProps) {
-  return (
-    <div class={cn(className) || undefined} {...props}>
-      {children}
-    </div>
-  )
+export function AccordionContent({ className, children }: { className?: string; children: ComponentChildren }) {
+  return <div class={className}>{children}</div>
 }

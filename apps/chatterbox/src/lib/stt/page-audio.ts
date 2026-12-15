@@ -15,11 +15,6 @@ const ERR_NO_PLAYER = '未找到正在播放的直播音源，请确认直播正
 const DOCUMENT_MEDIA_EVENTS = ['playing', 'loadeddata', 'canplay', 'volumechange', 'emptied', 'pause'] as const
 const ELEMENT_MEDIA_EVENTS = ['playing', 'volumechange', 'emptied', 'pause', 'ended'] as const
 
-// Standard `captureStream` only: Firefox's `mozCaptureStream()` detaches speaker output, muting the stream.
-type CapturableMediaElement = HTMLMediaElement & {
-  captureStream?: () => MediaStream
-}
-
 // Chromium silences a newer `el.captureStream()` if an older stream's track stops afterwards; stop prior tracks first.
 const activeCaptures = new WeakMap<HTMLMediaElement, MediaStream>()
 let cancelPendingAcquire: (() => void) | null = null
@@ -60,11 +55,13 @@ export interface PageAudioBinding {
   stop: () => void
 }
 
+// Standard `captureStream` only: Firefox's `mozCaptureStream()` detaches speaker output, muting the stream.
 function supportsCapture(el: HTMLMediaElement): el is HTMLMediaElement & { captureStream: () => MediaStream } {
-  return typeof (el as CapturableMediaElement).captureStream === 'function'
+  return 'captureStream' in el && typeof el.captureStream === 'function'
 }
 
-function stopStreamTracks(stream: MediaStream): void {
+/** Stop every track of `stream`. */
+export function stopStreamTracks(stream: MediaStream): void {
   for (const track of stream.getTracks()) track.stop()
 }
 
@@ -119,12 +116,6 @@ function getCandidates(): HTMLMediaElement[] {
   return out
 }
 
-function checkUnsupportedBrowser(candidates: readonly HTMLMediaElement[]): Error | null {
-  const probe = candidates[0] ?? getPlayerVideo() ?? getAudioOnlyElement()
-  if (probe && !supportsCapture(probe)) return new Error(ERR_UNSUPPORTED)
-  return null
-}
-
 function tryCaptureCandidates(candidates: readonly HTMLMediaElement[]): AcquiredPageAudio | null {
   for (const candidate of candidates) {
     if (!isPlayable(candidate) || isPrerolling(candidate)) continue
@@ -154,8 +145,8 @@ type ProbeOutcome =
 
 function probePageAudio(): ProbeOutcome {
   const candidates = getCandidates()
-  const unsupported = checkUnsupportedBrowser(candidates)
-  if (unsupported) return { kind: 'fatal', error: unsupported }
+  const probe = candidates[0] ?? getPlayerVideo() ?? getAudioOnlyElement()
+  if (probe && !supportsCapture(probe)) return { kind: 'fatal', error: new Error(ERR_UNSUPPORTED) }
   const acquired = tryCaptureCandidates(candidates)
   if (acquired) return { kind: 'acquired', value: acquired }
   const active = candidates.find(el => isPlayable(el) && !isPrerolling(el))
@@ -171,13 +162,13 @@ function probePageAudio(): ProbeOutcome {
 /** Acquire an audible, live audio track from the active Bilibili player, waiting briefly on cold start. */
 export function acquirePageAudio(opts: AcquirePageAudioOptions = {}): Promise<AcquiredPageAudio> {
   const { signal, startupTimeoutMs = DEFAULT_STARTUP_TIMEOUT_MS } = opts
-  const allowPrerollExtension = opts.startupTimeoutMs === undefined && PREROLL_STARTUP_TIMEOUT_MS > startupTimeoutMs
+  const allowPrerollExtension = opts.startupTimeoutMs === undefined
   if (signal?.aborted) return Promise.reject(toAbortError(signal))
   cancelPendingAcquire?.()
 
   const initial = probePageAudio()
   if (initial.kind === 'acquired') return Promise.resolve(initial.value)
-  if (initial.kind === 'fatal' || startupTimeoutMs <= 0) return Promise.reject(initial.error)
+  if (initial.kind === 'fatal') return Promise.reject(initial.error)
 
   return new Promise<AcquiredPageAudio>((resolve, reject) => {
     let settled = false
@@ -207,16 +198,17 @@ export function acquirePageAudio(opts: AcquirePageAudioOptions = {}): Promise<Ac
       reject(err)
     }
 
+    const succeed = (value: AcquiredPageAudio): void => {
+      settled = true
+      cleanup()
+      resolve(value)
+    }
+
     const check = (): void => {
       if (settled) return
       const outcome = probePageAudio()
-      if (outcome.kind === 'acquired') {
-        settled = true
-        cleanup()
-        resolve(outcome.value)
-      } else if (outcome.kind === 'fatal') {
-        fail(outcome.error)
-      }
+      if (outcome.kind === 'acquired') succeed(outcome.value)
+      else if (outcome.kind === 'fatal') fail(outcome.error)
     }
 
     const onAbort = (): void => {
@@ -226,9 +218,7 @@ export function acquirePageAudio(opts: AcquirePageAudioOptions = {}): Promise<Ac
     const onTimeout = (): void => {
       const outcome = probePageAudio()
       if (outcome.kind === 'acquired') {
-        settled = true
-        cleanup()
-        resolve(outcome.value)
+        succeed(outcome.value)
         return
       }
       if (
@@ -264,7 +254,7 @@ export function bindPageAudio(opts: BindPageAudioOptions): PageAudioBinding {
   if (!initial.isOwned()) return { stop: () => {} }
 
   let stopped = false
-  let warnTimer: ReturnType<typeof setTimeout> | null = null
+  let warnTimer: ReturnType<typeof setTimeout> | undefined
   let warnedInterrupted = false
   let bodyObserver: MutationObserver | null = null
 
@@ -277,10 +267,8 @@ export function bindPageAudio(opts: BindPageAudioOptions): PageAudioBinding {
   let bound: BoundSource | null = null
 
   const clearWarnTimer = (): void => {
-    if (warnTimer !== null) {
-      clearTimeout(warnTimer)
-      warnTimer = null
-    }
+    clearTimeout(warnTimer)
+    warnTimer = undefined
   }
 
   const detachBound = (): void => {
@@ -306,9 +294,9 @@ export function bindPageAudio(opts: BindPageAudioOptions): PageAudioBinding {
       }
       return
     }
-    if (warnedInterrupted || warnTimer !== null) return
+    if (warnedInterrupted || warnTimer !== undefined) return
     warnTimer = setTimeout(() => {
-      warnTimer = null
+      warnTimer = undefined
       if (stopped || warnedInterrupted) return
       const ref = bound?.el ?? candidates.find(el => isPlayable(el) && !isPrerolling(el)) ?? candidates[0]
       warnedInterrupted = true

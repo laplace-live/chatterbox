@@ -1,45 +1,4 @@
-/**
- * Per-feature LLM prompt accessors. Separate from `llm.ts` so the API
- * client needn't pull in `store.ts`/the GM-storage runtime.
- */
-
-import {
-  llmActivePromptAiChat,
-  llmActivePromptAutoBlend,
-  llmActivePromptAutoSend,
-  llmActivePromptGlobal,
-  llmActivePromptKanchi,
-  llmActivePromptNormalSend,
-  llmPromptsAiChat,
-  llmPromptsAutoBlend,
-  llmPromptsAutoSend,
-  llmPromptsGlobal,
-  llmPromptsKanchi,
-  llmPromptsNormalSend,
-} from './store'
-import { getGraphemes, trimText } from './utils'
-
-/** Features that own their own prompt list; casing mirrors the signals. */
-export type LlmPromptFeature = 'normalSend' | 'autoBlend' | 'autoSend' | 'aiChat' | 'kanchi'
-
-/** Default preview cap in graphemes; inline pickers pass a smaller value. */
-const DEFAULT_PROMPT_PREVIEW_GRAPHEMES = 24
-
-/**
- * Preview of a prompt draft: first non-empty line, grapheme-trimmed with
- * an ellipsis past `maxGraphemes`. Empty drafts return `(空)` so they stay
- * pickable rather than rendering as a blank row.
- */
-export function getPromptPreview(prompt: string, maxGraphemes = DEFAULT_PROMPT_PREVIEW_GRAPHEMES): string {
-  const firstLine = (prompt.split('\n')[0] ?? '').trim()
-  if (!firstLine) return '(空)'
-  return getGraphemes(firstLine).length > maxGraphemes ? `${trimText(firstLine, maxGraphemes)[0]}…` : firstLine
-}
-
-// Each scope persists a separate array (not a Record) so a corrupted
-// entry for one scope can't invalidate the others. Global is prepended to
-// every feature prompt at call time; the feature prompt is the trigger,
-// global alone never fires a call.
+// Shipped default LLM prompts.
 
 /** Shipped default global prompt; seed-once migration won't restore it if deleted. */
 export const DEFAULT_GLOBAL_PROMPT = [
@@ -91,16 +50,9 @@ export const READ_THE_ROOM_PROMPT = [
   '## 不要跟的内容（可选）：',
 ].join('\n')
 
-/**
- * Shipped default AI Chat viewer personas; index 0 is the active one.
- * Seed-once semantics like `DEFAULT_GLOBAL_PROMPT`. Each entry's first line
- * is the picker's title label. The JSON output schema is deliberately
- * absent — `callAiChatLlm` appends the structured-output contract itself,
- * so these stay format-agnostic.
- */
+/** Shipped default AI Chat viewer personas, seeded once; no JSON contract here, since `callAiChatLlm` appends its own. */
 export const DEFAULT_AI_CHAT_PROMPTS: string[] = [
-  // Tonal guardrails matter: the line between fun banter and toxic troll
-  // is thin, hence the explicit bans and the ground-in-what-was-said rule.
+  // The line between banter and toxic trolling is thin, hence the explicit bans and the ground-in-what-was-said rule.
   [
     '杠精（默认）',
     '',
@@ -200,41 +152,3 @@ export const DEFAULT_AI_CHAT_PROMPTS: string[] = [
 
   READ_THE_ROOM_PROMPT,
 ]
-
-/** Joiner between global and feature prompts; blank lines read as a paragraph break. */
-const PROMPT_SEPARATOR = '\n\n以下是用户的修改提示：\n\n'
-
-/** Read the active feature-specific prompt with no global prefix. */
-export function getActiveFeaturePrompt(feature: LlmPromptFeature): string {
-  switch (feature) {
-    case 'normalSend':
-      return llmPromptsNormalSend.value[llmActivePromptNormalSend.value] ?? ''
-    case 'autoBlend':
-      return llmPromptsAutoBlend.value[llmActivePromptAutoBlend.value] ?? ''
-    case 'autoSend':
-      return llmPromptsAutoSend.value[llmActivePromptAutoSend.value] ?? ''
-    case 'aiChat':
-      return llmPromptsAiChat.value[llmActivePromptAiChat.value] ?? ''
-    case 'kanchi':
-      return llmPromptsKanchi.value[llmActivePromptKanchi.value] ?? ''
-  }
-}
-
-/** Read the active global prompt, or empty string if none is set. */
-export function getActiveGlobalPrompt(): string {
-  return llmPromptsGlobal.value[llmActivePromptGlobal.value] ?? ''
-}
-
-/**
- * Full LLM prompt for `feature`: active global prefixed to active feature.
- * Empty (whitespace-only counts) feature prompt returns '' since the
- * feature prompt is the trigger. Whitespace inside non-empty drafts is
- * preserved verbatim.
- */
-export function getActiveLlmPrompt(feature: LlmPromptFeature): string {
-  const featurePrompt = getActiveFeaturePrompt(feature)
-  if (!featurePrompt.trim()) return ''
-  const globalPrompt = getActiveGlobalPrompt()
-  if (!globalPrompt.trim()) return featurePrompt
-  return `${globalPrompt}${PROMPT_SEPARATOR}${featurePrompt}`
-}

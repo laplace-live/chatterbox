@@ -1,70 +1,20 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, test } from 'bun:test'
+import { afterEach, beforeEach, expect, jest, test } from 'bun:test'
 import { join } from 'node:path'
 
-import type { PcmCaptureOptions } from './pcm-capture'
+import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
+import { bundle, importFresh } from '../../testing/bundle'
+
+type Harness = typeof import('./gladia-engine') & { captureState: CaptureState }
+
 const entry = join(import.meta.dir, '__gladia-test-entry__.ts')
-const captureModule = join(import.meta.dir, '__gladia-test-capture__.ts')
-let bundle: string
-let loads = 0
-
-beforeAll(async () => {
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: 'bun',
-    files: {
-      [entry]: `export { createGladiaEngine } from './gladia-engine'; export { captureState } from './__gladia-test-capture__'`,
-      [captureModule]: `
-        export const PCM_SAMPLE_RATE = 16000
-        export const captureState = { starts: 0, stops: 0, onFrame: () => {}, gate: null, aborted: false, rejectOnAbort: false }
-        export async function startPcmCapture(opts) {
-          captureState.starts++
-          captureState.onFrame = opts.onFrame
-          if (captureState.gate) {
-            await new Promise((resolve, reject) => {
-              const onAbort = () => {
-                captureState.aborted = true
-                if (captureState.rejectOnAbort) reject(new DOMException('Aborted', 'AbortError'))
-              }
-              opts.signal?.addEventListener('abort', onAbort, { once: true })
-              captureState.gate.then(() => {
-                opts.signal?.removeEventListener('abort', onAbort)
-                resolve()
-              }, reject)
-            })
-          }
-          return { stop() { captureState.stops++ } }
-        }
-      `,
-    },
-    plugins: [
-      {
-        name: 'capture',
-        setup(build) {
-          build.onResolve({ filter: /\/(?:pcm-capture|__gladia-test-capture__)$/ }, () => ({ path: captureModule }))
-        },
-      },
-    ],
-  })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  bundle = await result.outputs[0].text()
-})
-
-async function load() {
-  return import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n//${++loads}`).toString('base64')}`) as Promise<
-    typeof import('./gladia-engine') & {
-      captureState: {
-        starts: number
-        stops: number
-        onFrame: PcmCaptureOptions['onFrame']
-        gate: Promise<void> | null
-        aborted: boolean
-        rejectOnAbort: boolean
-      }
-    }
-  >
-}
+const code = await bundle(
+  entry,
+  { [entry]: `export { createGladiaEngine } from './gladia-engine'; export { captureState } from './pcm-capture'` },
+  [[/\/pcm-capture$/, join(import.meta.dir, '../../testing/fake-pcm-capture.ts')]]
+)
+const load = () => importFresh<Harness>(code)
 
 const sockets: FakeSocket[] = []
 class FakeSocket {
@@ -148,6 +98,18 @@ const translation = (text: string, id = 'u1', language = 'zh') => ({
 })
 const textEvents = (events: SttEngineEvent[]) => events.filter(e => e.type === 'transcript')
 
+/** Hold the session request open; the returned function answers it. */
+function holdSessionRequest() {
+  let release: (value: Response) => void = () => {}
+  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
+    request = init
+    return new Promise<Response>(resolve => {
+      release = resolve
+    })
+  }) as typeof fetch
+  return (response: Response) => release(response)
+}
+
 test('requests native translation and waits for translated final before endpoint', async () => {
   const { engine, events, capture } = await start({ translation: { targetLanguage: 'zh' } })
   expect(JSON.parse(request?.body as string)).toMatchObject({
@@ -157,7 +119,7 @@ test('requests native translation and waits for translated final before endpoint
   })
   sockets[0].open()
   await tick()
-  capture.onFrame(new Int16Array(10))
+  capture.options?.onFrame(new Int16Array(10))
   expect(sockets[0].sent).toHaveLength(1)
   sockets[0].receive(transcript('hello'))
   expect(events.filter(e => e.type === 'endpoint')).toHaveLength(0)
@@ -197,7 +159,7 @@ test('stop drains translation after end_recording and ignores frames after end_s
   expect(socket.closed).toBe(0)
   socket.receive(translation('最后一句'))
   socket.receive({ type: 'end_session' })
-  expect(events.slice(-2)).toEqual([{ type: 'state', state: 'stopped' }, { type: 'finished' }])
+  expect(events.at(-1)).toEqual({ type: 'finished' })
   const count = events.length
   socket.receive(translation('too late', 'u2'))
   jest.runAllTimers()
@@ -223,13 +185,7 @@ test('translation failures and stalled stop are terminal errors with cleanup', a
 })
 
 test('stop during pending init aborts and cannot start capture later', async () => {
-  let release: (value: Response) => void = () => {}
-  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
-    request = init
-    return new Promise<Response>(resolve => {
-      release = resolve
-    })
-  }) as typeof fetch
+  const release = holdSessionRequest()
   const { engine, events } = await start()
   await engine.stop()
   expect(request?.signal?.aborted).toBe(true)
@@ -279,13 +235,7 @@ test('an abnormal close while draining reports missing final output', async () =
 
 test('startup timeout aborts a stalled session request and ignores its late response', async () => {
   jest.useFakeTimers()
-  let release: (value: Response) => void = () => {}
-  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
-    request = init
-    return new Promise<Response>(resolve => {
-      release = resolve
-    })
-  }) as typeof fetch
+  const release = holdSessionRequest()
   const { events, capture } = await start()
   jest.advanceTimersByTime(14999)
   expect(events).toEqual([])
@@ -301,13 +251,7 @@ test('startup timeout aborts a stalled session request and ignores its late resp
 
 test('session creation and WebSocket opening share one startup deadline', async () => {
   jest.useFakeTimers()
-  let release: (value: Response) => void = () => {}
-  globalThis.fetch = (async (_url: unknown, init: RequestInit) => {
-    request = init
-    return new Promise<Response>(resolve => {
-      release = resolve
-    })
-  }) as typeof fetch
+  const release = holdSessionRequest()
   const { events, capture } = await start()
   jest.advanceTimersByTime(10000)
   release(Response.json({ url: 'wss://test.invalid/session' }))
@@ -334,7 +278,7 @@ test('a successful WebSocket opening clears the startup deadline', async () => {
   await tick()
   jest.advanceTimersByTime(15000)
   expect(capture.starts).toBe(1)
-  expect(events).toEqual([{ type: 'state', state: 'running' }, { type: 'connected' }])
+  expect(events).toEqual([{ type: 'connected' }])
   expect(sockets[0].closed).toBe(0)
   engine.cancel()
 })

@@ -1,44 +1,22 @@
 import { expect, test } from 'bun:test'
 import * as signals from '@preact/signals'
 
-const source = await Bun.file(new URL('./replacement.ts', import.meta.url)).text()
-let moduleId = 0
+import type { RemoteKeywords, ReplacementRule } from './store'
 
-async function loadReplacement() {
-  const store = {
-    cachedRoomId: signals.signal<number | null>(null),
-    localGlobalRules: signals.signal<Array<{ from?: string; to?: string }>>([]),
-    localRoomRules: signals.signal<Record<string, Array<{ from?: string; to?: string }>>>({}),
-    remoteKeywords: signals.signal<{
-      global?: { keywords?: Record<string, string> }
-      rooms?: Array<{ room: string; keywords?: Record<string, string> }>
-    } | null>(null),
-    remoteRulesEnabled: signals.signal(false),
-  }
-  const key = `__replacementTest${++moduleId}`
-  Reflect.set(globalThis, key, { signals, store })
-  const js = new Bun.Transpiler({ loader: 'ts' })
-    .transformSync(source)
-    .replace(
-      /import\s*\{([^}]+)\}\s*from\s*["']@preact\/signals["'];?/,
-      (_m, names) => `const {${names}} = globalThis[${JSON.stringify(key)}].signals;`
-    )
-    .replace(
-      /import\s*\{([^}]+)\}\s*from\s*["']\.\/store["'];?/,
-      (_m, names) => `const {${names}} = globalThis[${JSON.stringify(key)}].store;`
-    )
-  try {
-    const mod: typeof import('./replacement') = await import(
-      `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
-    )
-    return { ...mod, store }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
-}
+import { loadWithMocks } from '../testing/load-with-mocks'
 
 test('applyReplacements reactively tracks remote/local global & room rules by priority', async () => {
-  const { applyReplacements, store } = await loadReplacement()
+  const store = {
+    cachedRoomId: signals.signal<number | null>(null),
+    localGlobalRules: signals.signal<ReplacementRule[]>([]),
+    localRoomRules: signals.signal<Record<string, ReplacementRule[]>>({}),
+    remoteKeywords: signals.signal<RemoteKeywords | null>(null),
+    remoteRulesEnabled: signals.signal(false),
+  }
+  const { applyReplacements } = await loadWithMocks<typeof import('./replacement')>(
+    new URL('./replacement.ts', import.meta.url),
+    { '@preact/signals': signals, './store': store }
+  )
   store.remoteKeywords.value = {
     global: { keywords: { 甲: '云全局', 乙: '云乙' } },
     rooms: [{ room: '100', keywords: { 甲: '云房间' } }],

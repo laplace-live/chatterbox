@@ -3,9 +3,6 @@ import { describe, expect, test } from 'bun:test'
 import type { SttChunk } from './types'
 
 import {
-  elevenLabsTextToChunk,
-  isGladiaLiveResponse,
-  isSingleUseTokenResponse,
   isWhisperHallucination,
   parseDeepgramModels,
   parseDeepgramResult,
@@ -14,7 +11,6 @@ import {
   parseGeminiTranslationMessage,
   parseGladiaResult,
   parseSonioxMessage,
-  readStringField,
   reduceChunks,
   tidyGeminiText,
 } from './normalize'
@@ -87,39 +83,6 @@ describe('reduceChunks', () => {
         false
       )
     ).toEqual({ newFinal: 'foobar', nonFinal: '' })
-  })
-})
-
-describe('elevenLabsTextToChunk', () => {
-  test('wraps text as a single original chunk with the given finality', () => {
-    expect(elevenLabsTextToChunk('hi', false)).toEqual({ text: 'hi', isFinal: false, kind: 'original' })
-    expect(elevenLabsTextToChunk('done', true)).toEqual({ text: 'done', isFinal: true, kind: 'original' })
-  })
-})
-
-describe('isSingleUseTokenResponse', () => {
-  test('accepts an object with a string token', () => {
-    expect(isSingleUseTokenResponse({ token: 'abc' })).toBe(true)
-  })
-
-  test('rejects non-objects, null, and missing/non-string token', () => {
-    expect(isSingleUseTokenResponse(null)).toBe(false)
-    expect(isSingleUseTokenResponse('abc')).toBe(false)
-    expect(isSingleUseTokenResponse({})).toBe(false)
-    expect(isSingleUseTokenResponse({ token: 123 })).toBe(false)
-  })
-})
-
-describe('readStringField', () => {
-  test('returns the string value for a present string key', () => {
-    expect(readStringField({ message_type: 'partial_transcript' }, 'message_type')).toBe('partial_transcript')
-  })
-
-  test('returns undefined for non-objects, missing keys, and non-string values', () => {
-    expect(readStringField(null, 'x')).toBeUndefined()
-    expect(readStringField('str', 'x')).toBeUndefined()
-    expect(readStringField({}, 'x')).toBeUndefined()
-    expect(readStringField({ x: 5 }, 'x')).toBeUndefined()
   })
 })
 
@@ -224,7 +187,7 @@ describe('tidyGeminiText', () => {
 })
 
 describe('parseGeminiLiveMessage', () => {
-  const none = { setupComplete: false, goAway: false, final: undefined, interim: undefined }
+  const none = { final: undefined, interim: undefined }
 
   test('reads interim and final transcriptions', () => {
     expect(parseGeminiLiveMessage({ serverContent: { interimInputTranscription: { text: '你好' } } })).toEqual({
@@ -248,11 +211,6 @@ describe('parseGeminiLiveMessage', () => {
 
   test('a text-less final still marks the utterance as finished', () => {
     expect(parseGeminiLiveMessage({ serverContent: { inputTranscription: {} } }).final).toBe('')
-  })
-
-  test('reads setupComplete and goAway markers', () => {
-    expect(parseGeminiLiveMessage({ setupComplete: {} })).toEqual({ ...none, setupComplete: true })
-    expect(parseGeminiLiveMessage({ goAway: { timeLeft: '50s' } })).toEqual({ ...none, goAway: true })
   })
 
   test('ignores unrelated and malformed messages', () => {
@@ -303,7 +261,7 @@ describe('parseGeminiTranslationMessage', () => {
       parseGeminiTranslationMessage({
         serverContent: { inputTranscription: { text: 'Hel' }, outputTranscription: { text: '世界 ' } },
       })
-    ).toEqual({ original: 'Hel', translation: '世界 ', complete: false, hasAudio: false, error: undefined })
+    ).toEqual({ original: 'Hel', translation: '世界 ', complete: false, error: undefined })
   })
 
   test('recognizes output completion independently of source transcription', () => {
@@ -314,27 +272,9 @@ describe('parseGeminiTranslationMessage', () => {
     expect(parseGeminiTranslationMessage({ serverContent: { turnComplete: true } }).complete).toBe(true)
   })
 
-  test('recognizes audio output and errors without trusting malformed frames', () => {
-    expect(
-      parseGeminiTranslationMessage({ serverContent: { modelTurn: { parts: [{ inlineData: { data: 'AAAA' } }] } } })
-        .hasAudio
-    ).toBe(true)
+  test('recognizes errors without trusting malformed frames', () => {
     expect(parseGeminiTranslationMessage({ error: { message: 'Quota exceeded' } }).error).toBe('Quota exceeded')
-    expect(parseGeminiTranslationMessage({ serverContent: { modelTurn: { parts: [null, {}] } } }).hasAudio).toBe(false)
     expect(parseGeminiTranslationMessage(null).complete).toBe(false)
-  })
-})
-
-describe('isGladiaLiveResponse', () => {
-  test('accepts an object with a string url', () => {
-    expect(isGladiaLiveResponse({ id: 'x', url: 'wss://api.gladia.io/v2/live/abc' })).toBe(true)
-  })
-
-  test('rejects non-objects, null, and missing/non-string url', () => {
-    expect(isGladiaLiveResponse(null)).toBe(false)
-    expect(isGladiaLiveResponse('wss://x')).toBe(false)
-    expect(isGladiaLiveResponse({})).toBe(false)
-    expect(isGladiaLiveResponse({ url: 123 })).toBe(false)
   })
 })
 

@@ -1,5 +1,4 @@
 import { signal } from '@preact/signals'
-import { cn } from 'cn'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
 
@@ -9,20 +8,13 @@ interface ConfirmOptions {
   title?: string
   body?: ComponentChildren
   confirmText?: string
-  cancelText?: string
+  /** Viewport point to show the dialog just above, instead of centered. */
   anchor?: { x: number; y: number }
-  resolve: (confirmed: boolean) => void
 }
 
-const pending = signal<ConfirmOptions | null>(null)
+const pending = signal<(ConfirmOptions & { resolve: (confirmed: boolean) => void }) | null>(null)
 
-export function showConfirm(opts?: {
-  title?: string
-  body?: ComponentChildren
-  confirmText?: string
-  cancelText?: string
-  anchor?: { x: number; y: number }
-}): Promise<boolean> {
+export function showConfirm(opts?: ConfirmOptions): Promise<boolean> {
   return new Promise(resolve => {
     pending.value = { ...opts, resolve }
   })
@@ -34,26 +26,16 @@ export function AlertDialog() {
 
   useEffect(() => {
     const dialog = ref.current
-    if (!dialog) return
-    if (p) {
-      dialog.showModal()
+    if (!dialog || !p) return
+    dialog.showModal()
 
-      if (p.anchor) {
-        const rect = dialog.getBoundingClientRect()
-        const x = Math.max(0, Math.min(p.anchor.x - rect.width / 2, window.innerWidth - rect.width))
-        const y = Math.max(0, Math.min(p.anchor.y - rect.height - 8, window.innerHeight - rect.height))
-        dialog.style.margin = '0'
-        dialog.style.position = 'fixed'
-        dialog.style.left = `${x}px`
-        dialog.style.top = `${y}px`
-      } else {
-        dialog.style.margin = ''
-        dialog.style.position = ''
-        dialog.style.left = ''
-        dialog.style.top = ''
-      }
+    if (p.anchor) {
+      const rect = dialog.getBoundingClientRect()
+      const x = Math.max(0, Math.min(p.anchor.x - rect.width / 2, window.innerWidth - rect.width))
+      const y = Math.max(0, Math.min(p.anchor.y - rect.height - 8, window.innerHeight - rect.height))
+      Object.assign(dialog.style, { margin: '0', position: 'fixed', left: `${x}px`, top: `${y}px` })
     } else {
-      dialog.close()
+      Object.assign(dialog.style, { margin: '', position: '', left: '', top: '' })
     }
   }, [p])
 
@@ -67,7 +49,7 @@ export function AlertDialog() {
   return (
     <dialog
       ref={ref}
-      class={cn('border border-solid border-ga4', 'max-w-[320px] rounded-lg p-3')}
+      class='max-w-[320px] rounded-lg border border-solid border-ga4 p-3'
       onCancel={e => {
         e.preventDefault()
         close(false)
@@ -79,11 +61,11 @@ export function AlertDialog() {
         if (p.anchor && e.key === 'Escape') close(false)
       }}
     >
-      {p.title && <p class={'mx-0 mt-0 mb-2 break-all'}>{p.title}</p>}
-      {p.body && <div class={'mx-0 mt-0 mb-2 break-all'}>{p.body}</div>}
-      <div class={'flex justify-end gap-2'}>
+      {p.title && <p class='mx-0 mt-0 mb-2 break-all'>{p.title}</p>}
+      {p.body && <div class='mx-0 mt-0 mb-2 break-all'>{p.body}</div>}
+      <div class='flex justify-end gap-2'>
         <Button variant='outline' size='sm' onClick={() => close(false)}>
-          {p.cancelText ?? '取消'}
+          取消
         </Button>
         <Button size='sm' onClick={() => close(true)}>
           {p.confirmText ?? '确认'}

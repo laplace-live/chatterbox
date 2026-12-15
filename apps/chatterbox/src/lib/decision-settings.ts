@@ -64,25 +64,21 @@ export const activeDecisionProvider = computed<DecisionProviderProfile | null>((
 })
 
 // One-shot v2 upgrade; flag lets later edits/deletions stick while pre-v2 backups lacking it still migrate on import.
-;(() => {
-  if (GM_getValue<boolean>('decisionPresetsSeededV2', false) === true) return
+if (GM_getValue<boolean>('decisionPresetsSeededV2', false) !== true) {
   const stored = GM_getValue<unknown>('decisionPresets', undefined)
   if (Array.isArray(stored)) {
     const isPlainRecord = (v: unknown): v is Record<string, unknown> => isRecord(v) && !Array.isArray(v)
     const hasText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0
     const migrated = stored.map(entry => {
       if (!isPlainRecord(entry)) return entry
-      if (typeof entry.id !== 'string' || !Object.hasOwn(LEGACY_V1_INSTRUCTIONS, entry.id)) return { ...entry }
-      if (
-        entry.instructions !== LEGACY_V1_INSTRUCTIONS[entry.id] ||
-        hasText(entry.trueCriteria) ||
-        hasText(entry.falseCriteria)
-      ) {
-        return { ...entry }
-      }
       const next = DEFAULT_DECISION_PRESETS.find(preset => preset.id === entry.id)
-      if (!next) return { ...entry }
-      return { ...next, name: hasText(entry.name) ? entry.name : next.name }
+      const unmodifiedV1 =
+        next !== undefined &&
+        Object.hasOwn(LEGACY_V1_INSTRUCTIONS, next.id) &&
+        entry.instructions === LEGACY_V1_INSTRUCTIONS[next.id] &&
+        !hasText(entry.trueCriteria) &&
+        !hasText(entry.falseCriteria)
+      return unmodifiedV1 ? { ...next, name: hasText(entry.name) ? entry.name : next.name } : { ...entry }
     })
     if (migrated.length > 0 && !migrated.some(entry => isPlainRecord(entry) && entry.id === 'safe')) {
       migrated.push({ ...SAFE_DECISION_PRESET })
@@ -90,7 +86,7 @@ export const activeDecisionProvider = computed<DecisionProviderProfile | null>((
     GM_setValue('decisionPresets', migrated)
   }
   GM_setValue('decisionPresetsSeededV2', true)
-})()
+}
 
 export const decisionPresets = gmSignal<DecisionPreset[]>('decisionPresets', cloneDefaultPresets())
 

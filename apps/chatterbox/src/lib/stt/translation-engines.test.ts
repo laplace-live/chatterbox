@@ -2,69 +2,31 @@ import { afterAll, afterEach, beforeEach, describe, expect, jest, test } from 'b
 import { join } from 'node:path'
 
 import type { FakeGmRequest } from '../../testing/fake-gm-transport'
-import type { PcmCaptureOptions } from './pcm-capture'
+import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
+import { bundle, importFresh } from '../../testing/bundle'
 import { WEB_AUDIO_DEVICE_ID } from '../const'
 import { int16ToBase64 } from './audio'
 
 type Engines = typeof import('./elevenlabs-translation-engine') & typeof import('./openai-translation-engine')
 interface Harness extends Engines {
   requests: FakeGmRequest[]
-  captureState: {
-    options: PcmCaptureOptions | null
-    stops: number
-    gate: Promise<void> | null
-    aborted: boolean
-    rejectOnAbort: boolean
-  }
+  captureState: CaptureState
 }
 
 const entry = join(import.meta.dir, '__translation-test-entry__.ts')
-const capturePath = join(import.meta.dir, '__translation-test-capture__.ts')
-const build = await Bun.build({
-  entrypoints: [entry],
-  files: {
+const code = await bundle(
+  entry,
+  {
     [entry]: `export * from './elevenlabs-translation-engine'; export * from './openai-translation-engine'; export { requests } from '$'; export { captureState } from './pcm-capture'`,
-    [capturePath]: `
-      export const PCM_SAMPLE_RATE = 16000;
-      export const captureState = { options: null, stops: 0, gate: null, aborted: false, rejectOnAbort: false };
-      export async function startPcmCapture(options) {
-        captureState.options = options;
-        if (captureState.gate) {
-          await new Promise((resolve, reject) => {
-            const onAbort = () => {
-              captureState.aborted = true;
-              if (captureState.rejectOnAbort) reject(new DOMException('Aborted', 'AbortError'));
-            };
-            options.signal?.addEventListener('abort', onAbort, { once: true });
-            captureState.gate.then(() => {
-              options.signal?.removeEventListener('abort', onAbort);
-              resolve();
-            }, reject);
-          });
-        }
-        return { stop() { captureState.stops++; } };
-      }
-    `,
   },
-  plugins: [
-    {
-      name: 'translation-test-transports',
-      setup(build) {
-        build.onResolve({ filter: /^\$$/ }, () => ({
-          path: join(import.meta.dir, '../../testing/fake-gm-transport.ts'),
-        }))
-        build.onResolve({ filter: /\/pcm-capture$/ }, () => ({ path: capturePath }))
-      },
-    },
-  ],
-  target: 'bun',
-})
-const bundle = await build.outputs[0].text()
-let loads = 0
-const load = (): Promise<Harness> =>
-  import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n// ${++loads}`).toString('base64')}`)
+  [
+    [/^\$$/, join(import.meta.dir, '../../testing/fake-gm-transport.ts')],
+    [/\/pcm-capture$/, join(import.meta.dir, '../../testing/fake-pcm-capture.ts')],
+  ]
+)
+const load = () => importFresh<Harness>(code)
 
 const sockets: FakeSocket[] = []
 class FakeSocket {
@@ -161,9 +123,9 @@ afterAll(() => setWebSocket(realWebSocket))
 
 describe('OpenAI live translation', () => {
   test('mints a scoped credential, keeps the API key out of WebSocket auth, and sends 24 kHz audio', async () => {
-    const { harness, engine, events } = await start('openai', { baseUrl: 'https://proxy.example/v1/' })
+    const { harness, engine, events } = await start('openai')
     const request = harness.requests[0]
-    expect(request.options.url).toBe('https://proxy.example/v1/realtime/translations/client_secrets')
+    expect(request.options.url).toBe('https://api.openai.com/v1/realtime/translations/client_secrets')
     expect(request.options.headers).toMatchObject({ authorization: 'Bearer secret-key' })
     expect(request.options.anonymous).toBe(true)
     expect(JSON.parse(String(request.options.data))).toEqual({
@@ -175,7 +137,7 @@ describe('OpenAI live translation', () => {
     request.respond(200, JSON.stringify({ value: 'ephemeral-token' }))
     await tick()
     const socket = sockets[0]
-    expect(socket.url).toBe('wss://proxy.example/v1/realtime/translations?model=gpt-realtime-translate')
+    expect(socket.url).toBe('wss://api.openai.com/v1/realtime/translations?model=gpt-realtime-translate')
     expect(socket.protocols).toEqual(['realtime', 'openai-insecure-api-key.ephemeral-token'])
     socket.open()
     expect(harness.captureState.options).toBeNull()
@@ -410,26 +372,9 @@ describe('translation lifecycle', () => {
     expect(errors(events)).toEqual([])
   })
 
-  test('sends silence while paused and resumes without reopening', async () => {
-    const { engine, socket, harness } = await ready('elevenlabs')
-    const frame = new Int16Array(1600).fill(200)
-    engine.pause()
-    harness.captureState.options?.onFrame(frame)
-    expect(socket.sent.at(-1)?.audio_base_64).toBe(int16ToBase64(new Int16Array(1600)))
-    engine.resume()
-    harness.captureState.options?.onFrame(frame)
-    expect(socket.sent.at(-1)?.audio_base_64).toBe(int16ToBase64(frame))
-    expect(sockets).toHaveLength(1)
-    engine.cancel()
-  })
-
   test('times out a server that never accepts the session', async () => {
-    const harness = await load()
-    const events: SttEngineEvent[] = []
     jest.useFakeTimers()
-    const engine = harness.createElevenLabsTranslationEngine(params, event => events.push(event))
-    engine.start()
-    await tick()
+    const { harness, events } = await start('elevenlabs')
     sockets[0].open()
     jest.advanceTimersByTime(15000)
     expect(errors(events)).toEqual(['同传服务连接超时'])

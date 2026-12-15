@@ -23,7 +23,7 @@ export const copyNinjaEnabled = gmSignal('copyNinjaEnabled', false, SYNC)
 export const copyNinjaServerUrl = gmSignal('copyNinjaServerUrl', DEFAULT_SERVER_URL, SYNC)
 export const copyNinjaToken = gmSignal('copyNinjaToken', '', SYNC)
 // Keyed by uid so importing one profile's settings into another account can't clone a master; unset = mirror.
-export const copyNinjaRoles = gmSignal<Record<string, Role>>('copyNinjaRoles', {}, SYNC)
+const copyNinjaRoles = gmSignal<Record<string, Role>>('copyNinjaRoles', {}, SYNC)
 // Mirror-side: which master sources this account copies (unset = copy).
 export const copyNinjaSources = gmSignal<Partial<Record<ActionSource, boolean>>>('copyNinjaSources', {}, SYNC)
 // Mirror-side decay: % of master actions to ignore, plus a random delay so copies don't land together.

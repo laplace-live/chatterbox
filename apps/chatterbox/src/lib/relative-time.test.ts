@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { elapsedSince, formatRelativeTime, timeFromNow } from './relative-time'
+import { formatRelativeTime, timeFromNow } from './relative-time'
 
 const NOW = 1_795_880_000_000
 const SECOND = 1000
@@ -8,7 +8,7 @@ const MINUTE = 60 * SECOND
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
 
-const ago = (ms: number) => formatRelativeTime(elapsedSince(NOW - ms, NOW))
+const ago = (ms: number) => formatRelativeTime(NOW - ms, NOW)
 
 describe('formatRelativeTime', () => {
   test('counts seconds under a minute, and a future time as now', () => {

@@ -3,42 +3,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, jest, mock, test } f
 import type { PcmCaptureOptions } from './pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
+import * as fakePcmCapture from '../../testing/fake-pcm-capture'
 import { int16ToBase64 } from './audio'
 
-let onFrame: PcmCaptureOptions['onFrame'] = () => {}
-let frameSamples: number | undefined
-let captureStops = 0
-let captureAborted = false
-let rejectCaptureOnAbort = false
-// Holds mic startup open until resolved, like a pending permission prompt.
-let captureGate: Promise<void> | null = null
-
-mock.module('./pcm-capture', () => ({
-  PCM_SAMPLE_RATE: 16000,
-  PCM_FRAME_SAMPLES: 4096,
-  startPcmCapture: async (opts: PcmCaptureOptions) => {
-    onFrame = opts.onFrame
-    frameSamples = opts.frameSamples
-    if (captureGate) {
-      await new Promise<void>((resolve, reject) => {
-        const onAbort = () => {
-          captureAborted = true
-          if (rejectCaptureOnAbort) reject(new DOMException('Aborted', 'AbortError'))
-        }
-        opts.signal?.addEventListener('abort', onAbort, { once: true })
-        captureGate?.then(() => {
-          opts.signal?.removeEventListener('abort', onAbort)
-          resolve()
-        }, reject)
-      })
-    }
-    return {
-      stop: () => {
-        captureStops++
-      },
-    }
-  },
-}))
+mock.module('./pcm-capture', () => fakePcmCapture)
+const capture = fakePcmCapture.captureState
+const onFrame: PcmCaptureOptions['onFrame'] = frame => capture.options?.onFrame(frame)
 
 const { createGeminiEngine } = await import('./gemini-engine')
 
@@ -132,6 +102,14 @@ async function ready(socket: FakeSocket): Promise<void> {
   await tick()
 }
 
+/** `start`, then complete setup on the session's socket. */
+async function startReady(overrides: Partial<SttSessionParams> = {}) {
+  const session = start(overrides)
+  const ws = sockets[sockets.length - 1]
+  await ready(ws)
+  return { ...session, ws }
+}
+
 function errorMessage(events: SttEngineEvent[]): string | undefined {
   const event = events.find(e => e.type === 'error')
   return event?.type === 'error' ? event.error.message : undefined
@@ -139,12 +117,7 @@ function errorMessage(events: SttEngineEvent[]): string | undefined {
 
 beforeEach(() => {
   sockets.length = 0
-  captureStops = 0
-  captureAborted = false
-  rejectCaptureOnAbort = false
-  frameSamples = undefined
-  onFrame = () => {}
-  captureGate = null
+  fakePcmCapture.resetCaptureState()
   setGlobalWebSocket(FakeSocket)
 })
 
@@ -175,12 +148,12 @@ describe('createGeminiEngine', () => {
     ])
     expect(events).toEqual([])
     // The mic stays off until setup completes.
-    expect(frameSamples).toBeUndefined()
+    expect(capture.options?.frameSamples).toBeUndefined()
 
     ws.receive({ setupComplete: {} })
     await tick()
-    expect(events).toEqual([{ type: 'state', state: 'running' }, { type: 'connected' }])
-    expect(frameSamples).toBe(1600)
+    expect(events).toEqual([{ type: 'connected' }])
+    expect(capture.options?.frameSamples).toBe(1600)
     onFrame(frame(1))
     expect(ws.audio).toEqual([...LEAD_IN, b64(1)])
     expect(ws.sent.at(-1)).toEqual({ realtimeInput: { audio: { data: b64(1), mimeType: 'audio/pcm;rate=16000' } } })
@@ -198,12 +171,10 @@ describe('createGeminiEngine', () => {
   })
 
   test('maps interim and final transcriptions from text and binary frames', async () => {
-    const { events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { events, ws } = await startReady()
     ws.receive(interim('你好'))
     ws.receive(final('你好世界。'), true)
-    expect(events.slice(2)).toEqual([
+    expect(events.slice(1)).toEqual([
       { type: 'transcript', chunks: [{ text: '你好', isFinal: false, kind: 'original' }] },
       { type: 'transcript', chunks: [{ text: '你好世界。', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
@@ -212,9 +183,7 @@ describe('createGeminiEngine', () => {
 
   test('goAway between utterances swaps after the next final and replays the audio captured meanwhile', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     first.receive({ goAway: { timeLeft: '50s' } })
     // Not a pause: speech too new for an interim may already be on the socket.
     first.receive({ serverContent: {} })
@@ -236,9 +205,7 @@ describe('createGeminiEngine', () => {
 
   test('goAway mid-utterance keeps streaming until its final, then ends the stream before swapping', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     first.receive(interim('我觉得'))
     first.receive({ goAway: {} })
     onFrame(frame(1))
@@ -259,9 +226,7 @@ describe('createGeminiEngine', () => {
   })
 
   test('a text-less final still ends the utterance, clearing the interim', async () => {
-    const { events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { events, ws } = await startReady()
     ws.receive(interim('嗯'))
     ws.receive({ serverContent: { inputTranscription: {} } })
     expect(events.slice(-2)).toEqual([{ type: 'transcript', chunks: [] }, { type: 'endpoint' }])
@@ -283,9 +248,7 @@ describe('createGeminiEngine', () => {
 
   test('speech that resumed while the pause final was in flight is finalized before the swap', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     first.receive(interim('我觉得'))
     first.receive({ goAway: {} })
     first.receive(final('我觉得可以。'))
@@ -320,9 +283,7 @@ describe('createGeminiEngine', () => {
 
   test('a forced swap without a final in time keeps the last interim as final', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     first.receive(interim('嗯'))
     first.receive({ goAway: {} })
     jest.advanceTimersByTime(20_000)
@@ -340,9 +301,7 @@ describe('createGeminiEngine', () => {
 
   test('goAway in silence still ends the stream before the forced swap, so speech with no interim yet gets its final', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     first.receive({ goAway: {} })
     jest.advanceTimersByTime(20_000)
     expect(first.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
@@ -373,9 +332,7 @@ describe('createGeminiEngine', () => {
 
   test('reconnects after an unexpected drop of a long-lived connection', async () => {
     jest.useFakeTimers()
-    const { events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { events, ws: first } = await startReady()
     jest.advanceTimersByTime(60_000)
     first.receive(interim('说到一半'))
     first.drop(1011, 'Internal error encountered.')
@@ -407,24 +364,21 @@ describe('createGeminiEngine', () => {
 
   test('stop during a reconnect sends the buffered audio to the replacement before finishing', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { engine, events, ws: first } = await startReady()
     jest.advanceTimersByTime(60_000)
     first.drop(1011)
     onFrame(frame(1))
     await engine.stop()
-    expect(events.at(-1)).toEqual({ type: 'state', state: 'stopping' })
+    expect(events.at(-1)).toEqual({ type: 'connected' })
 
     const second = sockets[1]
     await ready(second)
     expect(second.audio).toEqual([...LEAD_IN, b64(1)])
     expect(second.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
     second.receive(final('最后的话。'))
-    expect(events.slice(-4)).toEqual([
+    expect(events.slice(-3)).toEqual([
       { type: 'transcript', chunks: [{ text: '最后的话。', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
-      { type: 'state', state: 'stopped' },
       { type: 'finished' },
     ])
     expect(events.filter(e => e.type === 'connected')).toHaveLength(1)
@@ -456,9 +410,8 @@ describe('createGeminiEngine', () => {
     sockets[1].drop(1006)
     expect(errorMessage(unreachable.events)).toBe('连接失败，请检查网络或接口地址')
 
-    const flaky = start()
-    await ready(sockets[2])
-    sockets[2].drop(1011)
+    const flaky = await startReady()
+    flaky.ws.drop(1011)
     expect(errorMessage(flaky.events)).toBe('连接已关闭（1011）')
     expect(sockets).toHaveLength(3)
   })
@@ -479,77 +432,60 @@ describe('createGeminiEngine', () => {
   })
 
   test('stop finalizes the open utterance before finishing', async () => {
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     ws.receive(interim('再见'))
     await engine.stop()
-    expect(captureStops).toBe(1)
+    expect(capture.stops).toBe(1)
     expect(ws.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
-    expect(events.at(-1)).toEqual({ type: 'state', state: 'stopping' })
+    expect(events.at(-1)).toEqual({ type: 'transcript', chunks: [{ text: '再见', isFinal: false, kind: 'original' }] })
 
     ws.receive(final('再见。'))
-    expect(events.slice(-4)).toEqual([
+    expect(events.slice(-3)).toEqual([
       { type: 'transcript', chunks: [{ text: '再见。', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
-      { type: 'state', state: 'stopped' },
       { type: 'finished' },
     ])
     expect(ws.closed).toBe(1)
   })
 
   test('a server close during stop keeps the open interim as final', async () => {
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     ws.receive(interim('再'))
     await engine.stop()
     ws.drop(1000)
-    expect(events.slice(-4)).toEqual([
+    expect(events.slice(-3)).toEqual([
       { type: 'transcript', chunks: [{ text: '再', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
-      { type: 'state', state: 'stopped' },
       { type: 'finished' },
     ])
   })
 
   test('stop with nothing open still ends the stream, finishing after the short quiet grace', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     await engine.stop()
     expect(ws.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
     jest.advanceTimersByTime(999)
-    expect(events.at(-1)).toEqual({ type: 'state', state: 'stopping' })
+    expect(events.at(-1)).toEqual({ type: 'connected' })
     jest.advanceTimersByTime(1)
-    expect(events.slice(-3)).toEqual([
-      { type: 'state', state: 'stopping' },
-      { type: 'state', state: 'stopped' },
-      { type: 'finished' },
-    ])
+    expect(events.slice(-2)).toEqual([{ type: 'connected' }, { type: 'finished' }])
     expect(ws.closed).toBe(1)
   })
 
   test('stop with nothing open finishes as soon as a final arrives', async () => {
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     await engine.stop()
     ws.receive(final('大家'))
-    expect(events.slice(-4)).toEqual([
+    expect(events.slice(-3)).toEqual([
       { type: 'transcript', chunks: [{ text: '大家', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
-      { type: 'state', state: 'stopped' },
       { type: 'finished' },
     ])
   })
 
   test('stop while a swap waits for a pause finishes instead of reconnecting', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     ws.receive(interim('最后'))
     ws.receive({ goAway: {} })
     await engine.stop()
@@ -562,9 +498,7 @@ describe('createGeminiEngine', () => {
 
   test('stop during a forced swap finishes on the final instead of reconnecting', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     ws.receive(interim('最后'))
     ws.receive({ goAway: {} })
     jest.advanceTimersByTime(20_000)
@@ -576,9 +510,7 @@ describe('createGeminiEngine', () => {
 
   test('stop during a forced swap with audio queued finishes on the replacement', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { engine, events, ws: first } = await startReady()
     first.receive(interim('最后'))
     first.receive({ goAway: {} })
     jest.advanceTimersByTime(20_000)
@@ -591,60 +523,53 @@ describe('createGeminiEngine', () => {
     expect(second.audio).toEqual([...LEAD_IN, b64(1)])
     expect(second.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
     second.receive(final('还有一句。'))
-    expect(events.slice(-4)).toEqual([
+    expect(events.slice(-3)).toEqual([
       { type: 'transcript', chunks: [{ text: '还有一句。', isFinal: true, kind: 'original' }] },
       { type: 'endpoint' },
-      { type: 'state', state: 'stopped' },
       { type: 'finished' },
     ])
   })
 
   test('a stop stuck on a slow reconnect finishes before the tab would force-cancel it', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start()
-    const [first] = sockets
-    await ready(first)
+    const { engine, events, ws: first } = await startReady()
     jest.advanceTimersByTime(60_000)
     first.drop(1011)
     onFrame(frame(1))
     await engine.stop()
     jest.advanceTimersByTime(7999)
-    expect(events.at(-1)).toEqual({ type: 'state', state: 'stopping' })
+    expect(events.at(-1)).toEqual({ type: 'connected' })
     jest.advanceTimersByTime(1)
-    expect(events.slice(-2)).toEqual([{ type: 'state', state: 'stopped' }, { type: 'finished' }])
+    expect(events.slice(-2)).toEqual([{ type: 'connected' }, { type: 'finished' }])
     expect(sockets[1].closed).toBe(1)
   })
 
   test('stop or cancel while the mic is still starting releases it when it arrives', async () => {
     jest.useFakeTimers()
     let release = () => {}
-    captureGate = new Promise<void>(resolve => {
+    capture.gate = new Promise<void>(resolve => {
       release = resolve
     })
-    const stopped = start()
-    await ready(sockets[0])
+    const stopped = await startReady()
     await stopped.engine.stop()
     jest.advanceTimersByTime(1000)
     expect(stopped.events.at(-1)).toEqual({ type: 'finished' })
-    const cancelled = start()
-    await ready(sockets[1])
+    const cancelled = await startReady()
     cancelled.engine.cancel()
     const counts = [stopped.events.length, cancelled.events.length]
 
     release()
     await tick()
-    expect(captureStops).toBe(2)
+    expect(capture.stops).toBe(2)
     expect([stopped.events.length, cancelled.events.length]).toEqual(counts)
   })
 
   test('cancel releases everything and goes quiet', async () => {
-    const { engine, events } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady()
     const before = events.length
     engine.cancel()
     expect(ws.closed).toBe(1)
-    expect(captureStops).toBe(1)
+    expect(capture.stops).toBe(1)
     ws.receive(final('迟到的结果'))
     ws.drop(1000)
     expect(events).toHaveLength(before)
@@ -652,9 +577,7 @@ describe('createGeminiEngine', () => {
 
   test('cancel while a swap waits for a pause opens no new connection later', async () => {
     jest.useFakeTimers()
-    const { engine } = start()
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, ws } = await startReady()
     ws.receive(interim('等一下'))
     ws.receive({ goAway: {} })
     engine.cancel()
@@ -670,9 +593,7 @@ describe('Gemini Live Translate', () => {
   }
 
   test('requests translated audio transcripts with the canonical setup field placement', async () => {
-    const { engine } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, ws } = await startReady(translationParams)
     expect(ws.sent[0]).toEqual({
       setup: {
         model: 'models/gemini-3.5-live-translate-preview',
@@ -690,12 +611,10 @@ describe('Gemini Live Translate', () => {
   })
 
   test('keeps original and translated text separate without inserting spaces into split words', async () => {
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent: { inputTranscription: { text: 'Hello' }, outputTranscription: { text: 'Bon' } } })
     ws.receive({ serverContent: { outputTranscription: { text: 'jour le monde.' } } }, true)
-    expect(events.slice(2)).toEqual([
+    expect(events.slice(1)).toEqual([
       { type: 'transcript', chunks: [{ text: 'Hello', isFinal: true, kind: 'original' }] },
       { type: 'transcript', chunks: [{ text: 'Bon', isFinal: false, kind: 'translation' }] },
       { type: 'transcript', chunks: [{ text: 'Bonjour le monde.', isFinal: false, kind: 'translation' }] },
@@ -713,9 +632,7 @@ describe('Gemini Live Translate', () => {
     ['example.', 'com'],
   ])('does not flush a period inside split translated tokens: %s%s', async (first, rest) => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent: { outputTranscription: { text: first } } })
     jest.advanceTimersByTime(400)
     expect(events.filter(event => event.type === 'endpoint')).toHaveLength(0)
@@ -737,9 +654,7 @@ describe('Gemini Live Translate', () => {
 
   test('cancellation discards an unconfirmed translated tail without a late idle flush', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent: { outputTranscription: { text: 'unfinished' } } })
     engine.cancel()
     const count = events.length
@@ -750,9 +665,7 @@ describe('Gemini Live Translate', () => {
 
   test('stop waits past source transcription for delayed translated output', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     expect(ws.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
     ws.receive({ serverContent: { inputTranscription: { text: 'Last words.' } } })
@@ -760,15 +673,13 @@ describe('Gemini Live Translate', () => {
     expect(events.some(e => e.type === 'finished')).toBe(false)
     ws.receive({ serverContent: { outputTranscription: { text: '最后一句。' } } })
     ws.receive({ serverContent: { generationComplete: true } })
-    expect(events.slice(-3)).toEqual([{ type: 'endpoint' }, { type: 'state', state: 'stopped' }, { type: 'finished' }])
+    expect(events.slice(-2)).toEqual([{ type: 'endpoint' }, { type: 'finished' }])
     expect(ws.closed).toBe(1)
   })
 
   test('active translation remains bounded by the 28-second stop deadline', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     for (let elapsed = 4000; elapsed < 28000; elapsed += 4000) {
       jest.advanceTimersByTime(4000)
@@ -791,9 +702,7 @@ describe('Gemini Live Translate', () => {
     { modelTurn: { parts: [{ inlineData: { data: 'AA==', mimeType: 'audio/pcm;rate=24000' } }] } },
   ])('stops a quiet continuous translation stream without requiring a turn marker', async serverContent => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent })
     await engine.stop()
     jest.advanceTimersByTime(5000)
@@ -804,8 +713,7 @@ describe('Gemini Live Translate', () => {
 
   test('a silent translation session can finish after the idle grace', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    await ready(sockets[0])
+    const { engine, events } = await startReady(translationParams)
     await engine.stop()
     jest.advanceTimersByTime(5000)
     expect(events.at(-1)).toEqual({ type: 'finished' })
@@ -813,9 +721,7 @@ describe('Gemini Live Translate', () => {
   })
 
   test('an abnormal close during translation stop is a failure', async () => {
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     ws.drop(1006)
     expect(errorMessage(events)).toContain('1006')
@@ -823,9 +729,7 @@ describe('Gemini Live Translate', () => {
   })
 
   test('a normal server close completes translation stop', async () => {
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     ws.receive({ serverContent: { outputTranscription: { text: 'Final words' } } })
     ws.drop(1000)
@@ -835,9 +739,7 @@ describe('Gemini Live Translate', () => {
 
   test('rotates a quiet translation stream without turn markers and replays buffered audio', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent: { outputTranscription: { text: 'Translation before rotation' } } })
     ws.receive({ goAway: { timeLeft: '50s' } })
     jest.advanceTimersByTime(20000)
@@ -854,9 +756,7 @@ describe('Gemini Live Translate', () => {
 
   test('stop gives an in-progress translation drain a fresh quiet period and deadline', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ goAway: { timeLeft: '50s' } })
     jest.advanceTimersByTime(24000)
     ws.receive({ serverContent: { outputTranscription: { text: 'Finishing the old stream' } } })
@@ -875,9 +775,7 @@ describe('Gemini Live Translate', () => {
 
   test('stop refreshes a rotation drain while preserving queued audio for its replacement', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [first] = sockets
-    await ready(first)
+    const { engine, events, ws: first } = await startReady(translationParams)
     first.receive({ goAway: { timeLeft: '50s' } })
     jest.advanceTimersByTime(24000)
     first.receive({ serverContent: { outputTranscription: { text: 'Old stream' } } })
@@ -903,9 +801,7 @@ describe('Gemini Live Translate', () => {
     'markerless stop drains both connections with replacement setup delayed by %d ms',
     async setupDelay => {
       jest.useFakeTimers()
-      const { engine, events } = start(translationParams)
-      const [first] = sockets
-      await ready(first)
+      const { engine, events, ws: first } = await startReady(translationParams)
       first.receive({ goAway: { timeLeft: '50s' } })
       jest.advanceTimersByTime(20000)
       first.receive({ serverContent: { outputTranscription: { text: 'Old translation' } } })
@@ -939,9 +835,7 @@ describe('Gemini Live Translate', () => {
 
   test('rotation without a stop keeps its existing eight-second drain bound', async () => {
     jest.useFakeTimers()
-    const { events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { events, ws } = await startReady(translationParams)
     ws.receive({ goAway: { timeLeft: '50s' } })
     jest.advanceTimersByTime(24000)
     ws.receive({ serverContent: { outputTranscription: { text: 'still streaming ' } } })
@@ -955,9 +849,7 @@ describe('Gemini Live Translate', () => {
 
   test('trailing unused audio does not keep a text-only stop alive', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     ws.receive({ serverContent: { outputTranscription: { text: 'Complete text without a turn marker' } } })
     await engine.stop()
     for (let i = 0; i < 5; i++) {
@@ -976,9 +868,7 @@ describe('Gemini Live Translate', () => {
 
   test('late source and translated text extend the quiet grace and are delivered before finishing', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     jest.advanceTimersByTime(2000)
     ws.receive({ serverContent: { inputTranscription: { text: 'Last words' } } })
@@ -998,9 +888,7 @@ describe('Gemini Live Translate', () => {
 
   test('late source text alone extends the grace while waiting for a possible translation', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { engine, events, ws } = await startReady(translationParams)
     await engine.stop()
     jest.advanceTimersByTime(2000)
     ws.receive({ serverContent: { inputTranscription: { text: 'Last source fragment' } } })
@@ -1013,9 +901,7 @@ describe('Gemini Live Translate', () => {
 
   test('goAway drains translation before rotating and replays buffered source audio', async () => {
     jest.useFakeTimers()
-    const { engine, events } = start(translationParams)
-    const [first] = sockets
-    await ready(first)
+    const { engine, events, ws: first } = await startReady(translationParams)
     first.receive({ goAway: { timeLeft: '50s' } })
     jest.advanceTimersByTime(20_000)
     expect(first.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
@@ -1032,9 +918,7 @@ describe('Gemini Live Translate', () => {
   })
 
   test('reports provider errors and rejects incompatible translation configuration before connecting', async () => {
-    const { events } = start(translationParams)
-    const [ws] = sockets
-    await ready(ws)
+    const { events, ws } = await startReady(translationParams)
     ws.receive({ error: { code: 429, message: 'Translation quota exceeded' } })
     expect(errorMessage(events)).toBe('Translation quota exceeded')
     expect(ws.closed).toBe(1)
@@ -1046,15 +930,15 @@ describe('Gemini Live Translate', () => {
   })
 
   test('stop while startPcmCapture is pending aborts signal without failing the draining session', async () => {
-    rejectCaptureOnAbort = true
-    captureGate = new Promise<void>(() => {})
+    capture.rejectOnAbort = true
+    capture.gate = new Promise<void>(() => {})
     const { engine, events } = start()
     const [ws] = sockets
     ws.open()
     ws.receive({ setupComplete: {} })
     await engine.stop()
     await tick()
-    expect(captureAborted).toBe(true)
+    expect(capture.aborted).toBe(true)
     expect(errorMessage(events)).toBeUndefined()
     ws.receive(final('收尾'))
     expect(events.at(-1)).toEqual({ type: 'finished' })

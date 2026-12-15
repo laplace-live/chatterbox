@@ -1,16 +1,13 @@
 import { cn } from 'cn'
 import type { TextareaHTMLAttributes } from 'preact'
 
-type TextareaBase = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'class' | 'className'>
-
-export interface TextareaProps extends TextareaBase {
+export interface TextareaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'class' | 'className'> {
   className?: string
 }
 
-export function Textarea({ disabled, className, ...props }: TextareaProps) {
+export function Textarea({ className, ...props }: TextareaProps) {
   return (
     <textarea
-      disabled={disabled}
       class={cn(
         'box-border w-full',
         'px-1 py-0.5',

@@ -1,6 +1,9 @@
-import { useSignal } from '@preact/signals'
+import { type Signal, useSignal } from '@preact/signals'
 import { cn } from 'cn'
+import type { ComponentChildren } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
+
+import type { RemoteKeywords, ReplacementRule } from '../lib/store'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
 import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
@@ -72,14 +75,8 @@ import {
   settingsUserNotesOpen,
   updateLlmProvider,
 } from '../lib/store'
-import {
-  applyUserNotesFile,
-  exportUserNotes,
-  parseUserNotesFile,
-  type UserNotesImportMode,
-  userNotes,
-} from '../lib/user-notes'
-import { formatCodePoints, parseCustomChar } from '../lib/utils'
+import { applyUserNotesFile, exportUserNotes, parseUserNotesFile, userNotes } from '../lib/user-notes'
+import { errorMessage, formatCodePoints, parseCustomChar } from '../lib/utils'
 import { DecisionModelSettings } from './decision-model-settings'
 import { LiveMessageDebug } from './live-message-debug'
 import { PromptManager } from './prompt-manager'
@@ -87,7 +84,7 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from './
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Combobox } from './ui/combobox'
-import { Input } from './ui/input'
+import { Input, type InputProps } from './ui/input'
 import { Label } from './ui/label'
 import { NativeSelect } from './ui/native-select'
 import { ScrollArea } from './ui/scroll-area'
@@ -103,55 +100,101 @@ const ROW_CLASS = 'flex gap-2 items-center flex-wrap mb-2'
 const HINT_CLASS = 'my-2 text-ga6'
 const EMPTY_CLASS = 'text-ga4'
 const LINK_CLASS = 'text-link no-underline'
-
-const ACCORDION_ITEM_CLASS = 'mb-1'
-const ACCORDION_CONTENT_CLASS = 'pt-2 pb-2'
-
-// Dividers between rows are <Separator /> siblings, not trailing borders.
-const LIST_ROW_CLASS = 'flex items-center gap-2 py-[.2em]'
 const LIST_ROW_TEXT = 'flex-1 break-all font-mono'
 const ADD_ROW_CLASS = 'flex gap-1 items-center flex-wrap'
 const FILL_INPUT_CLASS = 'flex-1 min-w-[80px]'
-
 const DELETE_BTN_CLASS = 'text-[red]'
 
 const MODALITY_TAGS = [
   { modality: 'image', label: '图片' },
   { modality: 'video', label: '视频' },
 ] as const
-const MODALITY_TAG_CLASS = 'rounded border border-solid border-ga3 px-1 text-[11px] leading-tight'
 
-interface RemoteKeywords {
-  global?: { keywords?: Record<string, string> }
-  rooms?: Array<{ room: string; keywords?: Record<string, string> }>
+interface PromptSpec {
+  /** Picker id, also the label's `htmlFor`. */
+  id: string
+  title: string
+  hint: string
+  prompts: Signal<string[]>
+  active: Signal<number>
+  placeholder: string
 }
 
-async function fetchRemoteKeywords(): Promise<RemoteKeywords> {
-  const response = await fetch(BASE_URL.REMOTE_KEYWORDS)
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`)
-  return await response.json()
+const GLOBAL_PROMPT: PromptSpec = {
+  id: 'llmPromptGlobal',
+  title: '全局提示词',
+  hint: '会拼接到下方每个功能提示词的前面。常用于设置统一的角色、语气、安全规则等。留空则只发送对应功能的提示词',
+  prompts: llmPromptsGlobal,
+  active: llmActivePromptGlobal,
+  placeholder: '例如：你是一个哔哩哔哩弹幕助手，回复需保持简短、自然、避免敏感词，并不要使用表情符号…',
 }
 
-interface SyncStatus {
-  text: string
-  color: string
+const FEATURE_PROMPTS: PromptSpec[] = [
+  {
+    id: 'llmPromptNormalSend',
+    title: '常规发送',
+    hint: '用于常规发送 / +1 / 偷弹幕等手动发送动作的 LLM 改写',
+    prompts: llmPromptsNormalSend,
+    active: llmActivePromptNormalSend,
+    placeholder: '例如：用最少的改动，略微修改原文内容，保证原文意思不变',
+  },
+  {
+    id: 'llmPromptAutoBlend',
+    title: '自动融入',
+    hint: '用于「自动融入」检测到趋势后调用 LLM 生成跟随弹幕的提示词',
+    prompts: llmPromptsAutoBlend,
+    active: llmActivePromptAutoBlend,
+    placeholder: '例如：你是一个龟龟暖男，把所有输入内容改写成暖男弹幕',
+  },
+  {
+    id: 'llmPromptAutoSend',
+    title: '独轮车',
+    hint: '用于独轮车自动发送时，让 LLM 在每轮发送前对模板进行改写',
+    prompts: llmPromptsAutoSend,
+    active: llmActivePromptAutoSend,
+    placeholder: '例如：你是一个猫娘，所有弹幕最后都要加「喵～」',
+  },
+  {
+    id: 'llmPromptAiChat',
+    title: 'AI 融入',
+    hint: '用于「发送 → AI 融入」根据观众弹幕的上下文（及可选的语音转录）生成模拟观众弹幕的角色设定与生成规则',
+    prompts: llmPromptsAiChat,
+    active: llmActivePromptAiChat,
+    placeholder: '例如：你是一位幽默的成年观众，喜欢用简短中文吐槽…',
+  },
+  {
+    id: 'llmPromptKanchi',
+    title: '感知忍術',
+    hint: '用于「忍者 → 感知忍術」：分身跟随前用 LLM 改写主控发出的弹幕，不再照抄原文（表情不改写）',
+    prompts: llmPromptsKanchi,
+    active: llmActivePromptKanchi,
+    placeholder: '例如：用自己的话换个说法表达同样的意思，不要照抄原文',
+  },
+]
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+
+function omitKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+/** Cloud keywords for room `rid`, if it has any. */
+function remoteRoomKeywords(rk: RemoteKeywords | null, rid: number | null): Record<string, string> | undefined {
+  return rid === null ? undefined : rk?.rooms?.find(r => String(r.room) === String(rid))?.keywords
 }
 
 /** 云端规则 status line; derived on render so 最后同步 follows the time zone setting. */
-function remoteRulesStatus(syncing: boolean, syncError: string | null): SyncStatus {
+function remoteRulesStatus(syncing: boolean, syncError: string | null): { text: string; color: string } {
   if (!remoteRulesEnabled.value) return { text: '已禁用', color: '#666' }
   if (syncing) return { text: '正在同步…', color: '#666' }
   if (syncError !== null) return { text: `同步失败: ${syncError}`, color: '#f44' }
   const rk = remoteKeywords.value
   const ls = remoteKeywordsLastSync.value
   if (!rk || !ls) return { text: '未同步', color: '#666' }
-  const rid = cachedRoomId.value
   const globalCount = Object.keys(rk.global?.keywords ?? {}).length
-  let roomCount = 0
-  if (rid !== null) {
-    const roomData = rk.rooms?.find(r => String(r.room) === String(rid))
-    roomCount = Object.keys(roomData?.keywords ?? {}).length
-  }
+  const roomCount = Object.keys(remoteRoomKeywords(rk, cachedRoomId.value) ?? {}).length
   const timeStr = formatDateTime(ls, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
   return {
     text: `最后同步: ${timeStr}，当前房间共 ${globalCount + roomCount} 条规则（全局 ${globalCount} + 当前房间 ${roomCount}）`,
@@ -165,6 +208,420 @@ function remoteRulesStale(): boolean {
   return !ls || Date.now() - ls > SYNC_INTERVAL
 }
 
+interface KeywordPair {
+  from: string
+  to: string
+}
+
+interface KeywordGroup {
+  pairs: KeywordPair[]
+  /** Log line opening the group, before ` (n 个)`. */
+  title: string
+  /** Log line closing the group, before `：blocked/n 个原词被屏蔽`. */
+  summary: string
+}
+
+interface KeywordTest {
+  /** Idle text of the button starting the test. */
+  label: string
+  confirmText: string
+  emptyText: string
+  /** `云端` or `本地`, as named in the start and end log lines. */
+  scope: string
+  /** The room group's name in the start log line. */
+  roomLabel: string
+  /** Global group, then room group; read once the room id has resolved. */
+  groups: (rid: number | null) => [KeywordGroup, KeywordGroup]
+}
+
+const keywordPairs = (keywords: Record<string, string> | undefined): KeywordPair[] =>
+  Object.entries(keywords ?? {})
+    .filter(([from]) => from)
+    .map(([from, to]) => ({ from, to }))
+
+const rulePairs = (rules: ReplacementRule[]): KeywordPair[] =>
+  rules.filter(r => r.from).map(r => ({ from: r.from ?? '', to: r.to ?? '' }))
+
+const REMOTE_KEYWORD_TEST: KeywordTest = {
+  label: '测试云端词库',
+  confirmText:
+    '即将测试当前直播间的云端替换词，请避免在当前直播间正在直播时进行测试，否则可能会给主播造成困扰，是否继续？',
+  emptyText: '⚠️ 没有云端替换词可供测试，请先同步云端规则',
+  scope: '云端',
+  roomLabel: '房间',
+  groups: rid => {
+    const rk = remoteKeywords.value
+    return [
+      { pairs: keywordPairs(rk?.global?.keywords), title: '📡 测试云端全局替换词', summary: '📡 全局替换词测试完成' },
+      {
+        pairs: keywordPairs(remoteRoomKeywords(rk, rid)),
+        title: '🏠 测试云端房间专属替换词',
+        summary: '🏠 房间专属替换词测试完成',
+      },
+    ]
+  },
+}
+
+const LOCAL_KEYWORD_TEST: KeywordTest = {
+  label: '测试本地词库',
+  confirmText: '即将测试本地替换词，请避免在当前直播间正在直播时进行测试，否则可能会给主播造成困扰，是否继续？',
+  emptyText: '⚠️ 没有本地替换词可供测试，请先添加本地替换规则',
+  scope: '本地',
+  roomLabel: '当前房间',
+  groups: rid => [
+    { pairs: rulePairs(localGlobalRules.value), title: '📋 测试本地全局替换词', summary: '📋 本地全局替换词测试完成' },
+    {
+      pairs: rid !== null ? rulePairs(localRoomRules.value[String(rid)] ?? []) : [],
+      title: '🏠 测试本地房间替换词',
+      summary: '🏠 本地房间替换词测试完成',
+    },
+  ],
+}
+
+/** Sends `from`, then `to` 2 s later if B站 blocked `from`; logs the outcome and returns 1 when `from` was blocked. */
+async function testKeywordPair({ from, to }: KeywordPair, roomId: number, csrfToken: string): Promise<number> {
+  const original = await sendDanmaku(from, roomId, csrfToken)
+  if (original.success) {
+    appendLog('  ⚠️ 原词未被屏蔽，请考虑提交贡献词条')
+    return 0
+  }
+  await sleep(2000)
+  const replaced = await sendDanmaku(to, roomId, csrfToken)
+  appendLog(`  ✅ 原词被屏蔽 (错误: ${original.error})，测试替换词: ${to}`)
+  appendLog(replaced.success ? '  ✅ 替换词未被屏蔽' : `  ❌ 替换词也被屏蔽 (错误: ${replaced.error})`)
+  return 1
+}
+
+/** Live-tests every keyword pair in this room, 2 s apart, logging progress and blocked counts. */
+async function testKeywords(test: KeywordTest, testing: Signal<boolean>): Promise<void> {
+  if (!confirm(test.confirmText)) return
+  testing.value = true
+  try {
+    const roomId = await ensureRoomId()
+    const csrfToken = getCsrfToken()
+    if (!csrfToken) {
+      appendLog('❌ 未找到登录信息，请先登录 Bilibili')
+      return
+    }
+    const [globalGroup, roomGroup] = test.groups(cachedRoomId.value)
+    const total = globalGroup.pairs.length + roomGroup.pairs.length
+    if (total === 0) {
+      appendLog(test.emptyText)
+      return
+    }
+    appendLog(
+      `🔵 开始测试${test.scope}替换词 ${total} 个（全局 ${globalGroup.pairs.length} + ${test.roomLabel} ${roomGroup.pairs.length}）`
+    )
+    let tested = 0
+    let totalBlocked = 0
+    for (const { pairs, title, summary } of [globalGroup, roomGroup]) {
+      if (pairs.length === 0) continue
+      appendLog(`\n${title} (${pairs.length} 个)`)
+      let blocked = 0
+      for (const pair of pairs) {
+        tested++
+        appendLog(`[${tested}/${total}] 测试: ${pair.from}`)
+        blocked += await testKeywordPair(pair, roomId, csrfToken)
+        if (tested < total) await sleep(2000)
+      }
+      totalBlocked += blocked
+      appendLog(`${summary}：${blocked}/${pairs.length} 个原词被屏蔽`)
+    }
+    appendLog(`\n🔵 ${test.scope}测试完成！共测试 ${total} 个词，其中 ${totalBlocked} 个原词被屏蔽`)
+  } catch (err) {
+    appendLog(`🔴 测试出错：${errorMessage(err)}`)
+  } finally {
+    testing.value = false
+  }
+}
+
+/** `onKeyDown` handler running `fn` on Enter, unless an IME is composing. */
+function onEnterKey(fn: () => void) {
+  return (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault()
+      fn()
+    }
+  }
+}
+
+// Plain functions, not components: their signal reads must re-render SettingsTab itself (re-syncing its other inputs), as inline JSX did.
+
+/** Accordion section whose open state persists in `open`. */
+function section(open: Signal<boolean>, title: string, content: ComponentChildren) {
+  return (
+    <AccordionItem
+      open={open.value}
+      onOpenChange={v => {
+        open.value = v
+      }}
+      className='mb-1'
+    >
+      <AccordionTrigger>{title}</AccordionTrigger>
+      <AccordionContent className='pt-2 pb-2'>{content}</AccordionContent>
+    </AccordionItem>
+  )
+}
+
+/** Button starting `test`, disabled while `testing`. */
+function testButton(test: KeywordTest, testing: Signal<boolean>) {
+  return (
+    <Button variant='outline' size='sm' disabled={testing.value} onClick={() => void testKeywords(test, testing)}>
+      {testing.value ? '测试中…' : test.label}
+    </Button>
+  )
+}
+
+/** Checkbox bound to `signal`. */
+function signalCheckbox(id: string, signal: Signal<boolean>, label: string, disabled?: boolean) {
+  return (
+    <Checkbox
+      id={id}
+      checked={signal.value}
+      disabled={disabled}
+      onInput={e => {
+        signal.value = e.currentTarget.checked
+      }}
+      label={label}
+    />
+  )
+}
+
+/** Fill-width text input bound to `draft`; Enter runs `onEnter`. */
+function draftInput(
+  draft: Signal<string>,
+  placeholder: string,
+  onEnter: () => void,
+  inputMode?: InputProps['inputMode']
+) {
+  return (
+    <Input
+      placeholder={placeholder}
+      inputMode={inputMode}
+      className={FILL_INPUT_CLASS}
+      value={draft.value}
+      onInput={e => {
+        draft.value = e.currentTarget.value
+      }}
+      onKeyDown={onEnterKey(onEnter)}
+    />
+  )
+}
+
+/** Labeled `PromptManager` for one prompt list. */
+function promptField({ id, title, hint, prompts, active, placeholder }: PromptSpec, className?: string) {
+  return (
+    <div key={id} class={className}>
+      <Label htmlFor={id} className='mb-1 block font-bold'>
+        {title}
+      </Label>
+      <div class='mb-1 text-ga6'>{hint}</div>
+      <PromptManager
+        selectId={id}
+        prompts={prompts.value}
+        activeIndex={active.value}
+        onPromptsChange={v => {
+          prompts.value = v
+        }}
+        onActiveIndexChange={v => {
+          active.value = v
+        }}
+        placeholder={placeholder}
+      />
+    </div>
+  )
+}
+
+/** Rule list plus a 替换前 → 替换后 add row; drafts live in the caller so they survive room switches. */
+function ruleEditor(o: {
+  rules: ReplacementRule[]
+  emptyText: string
+  from: Signal<string>
+  to: Signal<string>
+  /** Stores `edit` applied to the current rules. */
+  update: (edit: (rules: ReplacementRule[]) => ReplacementRule[]) => void
+}) {
+  const add = () => {
+    if (!o.from.value) {
+      appendLog('⚠️ 替换前的内容不能为空')
+      return
+    }
+    const rule = { from: o.from.value, to: o.to.value }
+    o.update(rules => [...rules, rule])
+    o.from.value = ''
+    o.to.value = ''
+  }
+  return (
+    <>
+      <ScrollList
+        className='mb-2 max-h-40'
+        emptyText={o.emptyText}
+        items={o.rules}
+        renderRow={(rule, i) => (
+          <ListRow key={i} action='删除' onAction={() => o.update(rules => rules.filter((_, j) => j !== i))}>
+            <span class={LIST_ROW_TEXT}>
+              {rule.from ?? '(空)'} → {rule.to ?? '(空)'}
+            </span>
+          </ListRow>
+        )}
+      />
+      <div class={ADD_ROW_CLASS}>
+        {draftInput(o.from, '替换前', add)}
+        <span>→</span>
+        {draftInput(o.to, '替换后', add)}
+        <Button variant='outline' size='sm' onClick={add}>
+          添加
+        </Button>
+      </div>
+    </>
+  )
+}
+
+/** Heading with a muted ` (n)` count when non-empty. */
+function CountHeading({ title, count }: { title: string; count: number }) {
+  return (
+    <div class={HEADING_CLASS}>
+      {title}
+      {count > 0 && <span class='font-normal text-ga6'> ({count})</span>}
+    </div>
+  )
+}
+
+/** Scrollable list of `items`, or `emptyText` when there are none. */
+function ScrollList<T>({
+  className,
+  emptyText,
+  items,
+  renderRow,
+}: {
+  className: string
+  emptyText: string
+  items: T[]
+  renderRow: (item: T, index: number) => ComponentChildren
+}) {
+  return (
+    <ScrollArea className={className}>
+      {items.length === 0 ? <div class={EMPTY_CLASS}>{emptyText}</div> : items.map(renderRow)}
+    </ScrollArea>
+  )
+}
+
+/** List row: `children`, then a red ghost `action` button. */
+function ListRow({
+  action,
+  onAction,
+  children,
+}: {
+  action: string
+  onAction: () => void
+  children: ComponentChildren
+}) {
+  return (
+    <div class='flex items-center gap-2 py-[.2em]'>
+      {children}
+      <Button variant='ghost' size='sm' className={DELETE_BTN_CLASS} onClick={onAction}>
+        {action}
+      </Button>
+    </div>
+  )
+}
+
+/** 导出 / 导入 buttons for one JSON backup; failures are logged as `导出…失败` / `导入…失败`, import ones also alerted. */
+function BackupButtons({
+  name,
+  onExport,
+  onImport,
+}: {
+  name: string
+  onExport: () => void
+  onImport: (text: string) => void
+}) {
+  const inputRef = useRef<HTMLInputElement>(null)
+  return (
+    <div class={ROW_CLASS}>
+      <Button
+        variant='outline'
+        size='sm'
+        onClick={() => {
+          try {
+            onExport()
+          } catch (err) {
+            appendLog(`❌ 导出${name}失败：${errorMessage(err)}`)
+          }
+        }}
+      >
+        {`导出${name}`}
+      </Button>
+      <Button variant='outline' size='sm' onClick={() => inputRef.current?.click()}>
+        {`导入${name}`}
+      </Button>
+      {/* Reset .value after each pick so re-selecting the same file still fires onChange. */}
+      <input
+        ref={inputRef}
+        type='file'
+        accept='application/json,.json'
+        class='hidden'
+        onChange={async e => {
+          const input = e.currentTarget
+          const file = input.files?.[0]
+          input.value = ''
+          if (!file) return
+          try {
+            onImport(await file.text())
+          } catch (err) {
+            const msg = errorMessage(err)
+            alert(`导入${name}失败：${msg}`)
+            appendLog(`❌ 导入${name}失败：${msg}`)
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+/** Confirms with the parsed file's real count, then restores it and reloads. */
+function importSettings(text: string) {
+  const parsed = parseSettingsFile(text)
+  const count = Object.keys(parsed.data).length
+  const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
+  const ok = confirm(
+    `即将导入 ${count} 项设置（导出于 ${exportedAt}）。\n\n此操作将覆盖当前所有设置且无法撤销，导入完成后页面会自动刷新，是否继续？`
+  )
+  if (!ok) return
+  applySettingsFile(parsed)
+  // gmSignal caches initial values at module load; reload before any write-back clobbers the import.
+  location.reload()
+}
+
+// Notes use their own JSON file so sharing doesn't leak other settings (LLM keys, etc.).
+function exportNotes() {
+  const count = exportUserNotes()
+  appendLog(count === 0 ? '📝 暂无备注可导出（已生成空文件）' : `📝 已导出 ${count} 条用户备注`)
+}
+
+function importNotes(text: string) {
+  const parsed = parseUserNotesFile(text)
+  const count = Object.keys(parsed.notes).length
+  const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
+  const existing = Object.keys(userNotes.value).length
+  // `confirm` has only two buttons, so stage it: first confirm import, then pick mode.
+  const ok = confirm(
+    `即将导入备注文件\n\n文件包含 ${count} 条备注（导出于 ${exportedAt}），本地现有 ${existing} 条。\n\n点击「确定」继续选择导入方式。`
+  )
+  if (!ok) return
+  const merge =
+    existing === 0 ||
+    confirm(
+      `请选择导入方式：\n\n确定 = 合并（同 UID 取较新版本，本地独有备注会保留）\n取消 = 覆盖（删除现有 ${existing} 条本地备注，仅保留文件中的备注）`
+    )
+  const result = applyUserNotesFile(parsed, merge ? 'merge' : 'replace')
+  appendLog(
+    merge
+      ? `📝 合并完成：新增 ${result.added} 条，更新 ${result.updated} 条，跳过 ${result.skipped} 条（本地更新）`
+      : `📝 覆盖完成：导入 ${result.added} 条，删除 ${result.removed} 条`
+  )
+}
+
 /**
  * Live readout for the auto-seek section; reads the metric signals here so each tick re-renders only this.
  * Colour: red = below slowdown threshold, amber = above target, green = near target.
@@ -174,7 +631,7 @@ function AutoSeekMetrics() {
   const bufferLow = autoSeekCurrentBufferLow.value
   const rate = autoSeekCurrentRate.value
   const threshold = autoSeekBufferThreshold.value
-  // The target holds the recent low, not the instantaneous level (see `createBufferLowTracker`).
+  // The target holds the recent low over `BUFFER_LOW_WINDOW_MS`, not the instantaneous level.
   const delta = bufferLow - threshold
   const bufferColor = bufferLen < 0.2 ? '#f44' : delta > 1 ? '#e8a200' : '#36a185'
   const rateColor = isIdleRate(rate) ? '#666' : rate > 1 ? '#e8a200' : '#f44'
@@ -233,7 +690,7 @@ function LlmProviderSettings() {
         fetchStatus.value = ''
         return
       }
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = errorMessage(err)
       fetchStatus.value = `获取失败：${msg}`
       fetchStatusColor.value = '#f44'
       appendLog(`❌ LLM 模型列表获取失败：${msg}`)
@@ -376,7 +833,7 @@ function LlmProviderSettings() {
                     <span class='flex flex-wrap items-center gap-1 text-ga6'>
                       {opt.priceStr && <span>{opt.priceStr}</span>}
                       {opt.tags.map(tag => (
-                        <span key={tag} class={MODALITY_TAG_CLASS}>
+                        <span key={tag} class='rounded border border-solid border-ga3 px-1 text-[11px] leading-tight'>
                           {tag}
                         </span>
                       ))}
@@ -472,13 +929,14 @@ export function SettingsTab() {
   const syncRemote = async () => {
     syncing.value = true
     try {
-      const data = await fetchRemoteKeywords()
-      remoteKeywords.value = data
+      const response = await fetch(BASE_URL.REMOTE_KEYWORDS)
+      if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`)
+      remoteKeywords.value = await response.json()
       remoteKeywordsLastSync.value = Date.now()
       // Cleared on success, not at start, so the last of two overlapping syncs decides the status.
       syncError.value = null
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      const msg = errorMessage(err)
       syncError.value = msg
       appendLog(`❌ 云端替换规则同步失败: ${msg}`)
     } finally {
@@ -486,265 +944,28 @@ export function SettingsTab() {
     }
   }
 
-  const testKeywordPair = async (
-    original: string,
-    replaced: string,
-    roomId: number,
-    csrfToken: string
-  ): Promise<{
-    originalBlocked: boolean
-    replacedBlocked: boolean | null
-    originalError?: string
-    replacedError?: string
-  }> => {
-    const originalResult = await sendDanmaku(original, roomId, csrfToken)
-    let replacedResult: { success: boolean; error?: string } | null = null
-    if (!originalResult.success) {
-      await new Promise(r => setTimeout(r, 2000))
-      replacedResult = await sendDanmaku(replaced, roomId, csrfToken)
-    }
-    return {
-      originalBlocked: !originalResult.success,
-      replacedBlocked: replacedResult ? !replacedResult.success : null,
-      originalError: originalResult.error,
-      replacedError: replacedResult?.error,
-    }
-  }
-
-  const logTestResult = (
-    result: {
-      originalBlocked: boolean
-      replacedBlocked: boolean | null
-      originalError?: string
-      replacedError?: string
-    },
-    replacedKeyword: string
-  ): number => {
-    if (result.originalBlocked) {
-      appendLog(`  ✅ 原词被屏蔽 (错误: ${result.originalError})，测试替换词: ${replacedKeyword}`)
-      if (result.replacedBlocked) {
-        appendLog(`  ❌ 替换词也被屏蔽 (错误: ${result.replacedError})`)
-      } else {
-        appendLog('  ✅ 替换词未被屏蔽')
-      }
-      return 1
-    }
-    appendLog('  ⚠️ 原词未被屏蔽，请考虑提交贡献词条')
-    return 0
-  }
-
-  const testRemote = async () => {
-    if (
-      !confirm(
-        '即将测试当前直播间的云端替换词，请避免在当前直播间正在直播时进行测试，否则可能会给主播造成困扰，是否继续？'
-      )
-    )
-      return
-    testingRemote.value = true
-    try {
-      const roomId = await ensureRoomId()
-      const csrfToken = getCsrfToken()
-      if (!csrfToken) {
-        appendLog('❌ 未找到登录信息，请先登录 Bilibili')
-        return
-      }
-      const rk = remoteKeywords.value
-      const globalKw = Object.entries(rk?.global?.keywords ?? {})
-        .filter(([f]) => f)
-        .map(([from, to]) => ({ from, to }))
-      const rid = cachedRoomId.value
-      const roomKw =
-        rid !== null
-          ? Object.entries(rk?.rooms?.find(r => String(r.room) === String(rid))?.keywords ?? {})
-              .filter(([f]) => f)
-              .map(([from, to]) => ({ from, to }))
-          : []
-      const total = globalKw.length + roomKw.length
-      if (total === 0) {
-        appendLog('⚠️ 没有云端替换词可供测试，请先同步云端规则')
-        return
-      }
-      appendLog(`🔵 开始测试云端替换词 ${total} 个（全局 ${globalKw.length} + 房间 ${roomKw.length}）`)
-      let tested = 0
-      let totalBlocked = 0
-
-      if (globalKw.length > 0) {
-        appendLog(`\n📡 测试云端全局替换词 (${globalKw.length} 个)`)
-        let blockedCount = 0
-        for (const { from, to } of globalKw) {
-          tested++
-          appendLog(`[${tested}/${total}] 测试: ${from}`)
-          const result = await testKeywordPair(from, to, roomId, csrfToken)
-          const b = logTestResult(result, to)
-          blockedCount += b
-          totalBlocked += b
-          if (tested < total) await new Promise(r => setTimeout(r, 2000))
-        }
-        appendLog(`📡 全局替换词测试完成：${blockedCount}/${globalKw.length} 个原词被屏蔽`)
-      }
-
-      if (roomKw.length > 0) {
-        appendLog(`\n🏠 测试云端房间专属替换词 (${roomKw.length} 个)`)
-        let blockedCount = 0
-        for (const { from, to } of roomKw) {
-          tested++
-          appendLog(`[${tested}/${total}] 测试: ${from}`)
-          const result = await testKeywordPair(from, to, roomId, csrfToken)
-          const b = logTestResult(result, to)
-          blockedCount += b
-          totalBlocked += b
-          if (tested < total) await new Promise(r => setTimeout(r, 2000))
-        }
-        appendLog(`🏠 房间专属替换词测试完成：${blockedCount}/${roomKw.length} 个原词被屏蔽`)
-      }
-
-      appendLog(`\n🔵 云端测试完成！共测试 ${total} 个词，其中 ${totalBlocked} 个原词被屏蔽`)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`🔴 测试出错：${msg}`)
-    } finally {
-      testingRemote.value = false
-    }
-  }
-
-  const testLocal = async () => {
-    if (!confirm('即将测试本地替换词，请避免在当前直播间正在直播时进行测试，否则可能会给主播造成困扰，是否继续？'))
-      return
-    testingLocal.value = true
-    try {
-      const roomId = await ensureRoomId()
-      const csrfToken = getCsrfToken()
-      if (!csrfToken) {
-        appendLog('❌ 未找到登录信息，请先登录 Bilibili')
-        return
-      }
-      const globalRules = localGlobalRules.value.filter(r => r.from)
-      const rid = cachedRoomId.value
-      const roomRules = rid !== null ? (localRoomRules.value[String(rid)] ?? []).filter(r => r.from) : []
-      const total = globalRules.length + roomRules.length
-      if (total === 0) {
-        appendLog('⚠️ 没有本地替换词可供测试，请先添加本地替换规则')
-        return
-      }
-      appendLog(`🔵 开始测试本地替换词 ${total} 个（全局 ${globalRules.length} + 当前房间 ${roomRules.length}）`)
-      let tested = 0
-      let totalBlocked = 0
-
-      if (globalRules.length > 0) {
-        appendLog(`\n📋 测试本地全局替换词 (${globalRules.length} 个)`)
-        let blockedCount = 0
-        for (const rule of globalRules) {
-          tested++
-          appendLog(`[${tested}/${total}] 测试: ${rule.from}`)
-          const result = await testKeywordPair(rule.from ?? '', rule.to ?? '', roomId, csrfToken)
-          const b = logTestResult(result, rule.to ?? '')
-          blockedCount += b
-          totalBlocked += b
-          if (tested < total) await new Promise(r => setTimeout(r, 2000))
-        }
-        appendLog(`📋 本地全局替换词测试完成：${blockedCount}/${globalRules.length} 个原词被屏蔽`)
-      }
-
-      if (roomRules.length > 0) {
-        appendLog(`\n🏠 测试本地房间替换词 (${roomRules.length} 个)`)
-        let blockedCount = 0
-        for (const rule of roomRules) {
-          tested++
-          appendLog(`[${tested}/${total}] 测试: ${rule.from}`)
-          const result = await testKeywordPair(rule.from ?? '', rule.to ?? '', roomId, csrfToken)
-          const b = logTestResult(result, rule.to ?? '')
-          blockedCount += b
-          totalBlocked += b
-          if (tested < total) await new Promise(r => setTimeout(r, 2000))
-        }
-        appendLog(`🏠 本地房间替换词测试完成：${blockedCount}/${roomRules.length} 个原词被屏蔽`)
-      }
-
-      appendLog(`\n🔵 本地测试完成！共测试 ${total} 个词，其中 ${totalBlocked} 个原词被屏蔽`)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`🔴 测试出错：${msg}`)
-    } finally {
-      testingLocal.value = false
-    }
-  }
-
-  const addGlobalRule = () => {
-    if (!globalReplaceFrom.value) {
-      appendLog('⚠️ 替换前的内容不能为空')
-      return
-    }
-    localGlobalRules.value = [...localGlobalRules.value, { from: globalReplaceFrom.value, to: globalReplaceTo.value }]
-    globalReplaceFrom.value = ''
-    globalReplaceTo.value = ''
-  }
-
-  const removeGlobalRule = (index: number) => {
-    const next = [...localGlobalRules.value]
-    next.splice(index, 1)
-    localGlobalRules.value = next
-  }
-
-  const addRoomRule = () => {
+  // The room editor only renders while a room is selected, so `editingRoomId` is set here.
+  const updateRoomRules = (edit: (rules: ReplacementRule[]) => ReplacementRule[]) => {
     const rid = editingRoomId.value
-    if (!rid) {
-      appendLog('⚠️ 请先选择一个直播间')
-      return
-    }
-    if (!roomReplaceFrom.value) {
-      appendLog('⚠️ 替换前的内容不能为空')
-      return
-    }
-    const all = { ...localRoomRules.value }
-    const existing = all[rid] ?? []
-    all[rid] = [...existing, { from: roomReplaceFrom.value, to: roomReplaceTo.value }]
-    localRoomRules.value = all
-    roomReplaceFrom.value = ''
-    roomReplaceTo.value = ''
-  }
-
-  const removeRoomRule = (index: number) => {
-    const rid = editingRoomId.value
-    if (!rid) return
-    const all = { ...localRoomRules.value }
-    const existing = [...(all[rid] ?? [])]
-    existing.splice(index, 1)
-    if (existing.length === 0) {
-      delete all[rid]
-    } else {
-      all[rid] = existing
-    }
-    localRoomRules.value = all
+    const rules = edit(localRoomRules.value[rid] ?? [])
+    localRoomRules.value =
+      rules.length > 0 ? { ...localRoomRules.value, [rid]: rules } : omitKey(localRoomRules.value, rid)
   }
 
   const addRoom = () => {
-    const rid = newRoomId.value.trim()
+    const rid = newRoomId.value
     if (!rid) return
-    if (knownRoomIds.includes(rid)) {
-      editingRoomId.value = rid
-      newRoomId.value = ''
-      return
-    }
-    const all = { ...localRoomRules.value }
-    all[rid] = all[rid] ?? []
-    localRoomRules.value = all
+    if (!knownRoomIds.includes(rid)) localRoomRules.value = { ...localRoomRules.value, [rid]: [] }
     editingRoomId.value = rid
     newRoomId.value = ''
   }
 
-  const deleteRoom = (rid: string) => {
-    const all = { ...localRoomRules.value }
-    delete all[rid]
-    localRoomRules.value = all
-    if (editingRoomId.value === rid) {
-      editingRoomId.value = cachedRoomId.value !== null ? String(cachedRoomId.value) : ''
-    }
+  const deleteRoom = () => {
+    localRoomRules.value = omitKey(localRoomRules.value, editingRoomId.value)
+    editingRoomId.value = cachedRoomId.value !== null ? String(cachedRoomId.value) : ''
   }
 
-  const didInit = useRef(false)
   useEffect(() => {
-    if (didInit.current) return
-    didInit.current = true
     // Skip fetches while the cloud layer is off; the interval re-checks each tick.
     if (remoteRulesEnabled.value && remoteRulesStale()) void syncRemote()
     const timer = setInterval(() => {
@@ -755,31 +976,23 @@ export function SettingsTab() {
 
   // cachedRoomId resolves lazily (may be null at mount); adopt it unless the user picked one.
   useEffect(() => {
-    if (editingRoomId.value) return
-    const rid = cachedRoomId.value
-    if (rid !== null) {
-      editingRoomId.value = String(rid)
-    }
+    if (!editingRoomId.value && cachedRoomId.value !== null) editingRoomId.value = String(cachedRoomId.value)
   }, [editingRoomId.value, cachedRoomId.value])
 
-  const globalRules = localGlobalRules.value
   const knownRoomIds = Object.keys(localRoomRules.value)
   const currentRoomStr = cachedRoomId.value !== null ? String(cachedRoomId.value) : null
   if (currentRoomStr && !knownRoomIds.includes(currentRoomStr)) {
     knownRoomIds.unshift(currentRoomStr)
   }
-  const editingRules = editingRoomId.value ? (localRoomRules.value[editingRoomId.value] ?? []) : []
 
   const blacklistEntries = Object.entries(autoBlendUserBlacklist.value).sort(([uidA, unameA], [uidB, unameB]) =>
     (unameA || uidA).localeCompare(unameB || uidB, 'zh-Hans-CN')
   )
 
   const removeFromBlacklist = (uid: string) => {
-    const next = { ...autoBlendUserBlacklist.value }
-    const removedUname = next[uid]
-    delete next[uid]
-    autoBlendUserBlacklist.value = next
-    appendLog(`🚲 已解除融入黑名单：${removedUname || uid}`)
+    const uname = autoBlendUserBlacklist.value[uid]
+    autoBlendUserBlacklist.value = omitKey(autoBlendUserBlacklist.value, uid)
+    appendLog(`🚲 已解除融入黑名单：${uname || uid}`)
   }
 
   const clearBlacklist = () => {
@@ -802,24 +1015,18 @@ export function SettingsTab() {
     // Optional; empty uname renders as「(无昵称)」until a danmaku-box click fills it.
     const uname = userBlacklistUnameInput.value.trim()
     const display = uname || uid
-    const clearInputs = () => {
-      userBlacklistInput.value = ''
-      userBlacklistUnameInput.value = ''
-    }
-    if (Object.hasOwn(autoBlendUserBlacklist.value, uid)) {
+    if (!Object.hasOwn(autoBlendUserBlacklist.value, uid)) {
+      autoBlendUserBlacklist.value = { ...autoBlendUserBlacklist.value, [uid]: uname }
+      appendLog(`🚲 已加入融入黑名单：${display}`)
+    } else if (uname && uname !== autoBlendUserBlacklist.value[uid]) {
       // Let a manual nickname relabel an existing (often bare) entry.
-      if (uname && uname !== autoBlendUserBlacklist.value[uid]) {
-        autoBlendUserBlacklist.value = { ...autoBlendUserBlacklist.value, [uid]: uname }
-        appendLog(`🚲 已更新融入黑名单昵称：${display}`)
-      } else {
-        appendLog(`🚲 已在融入黑名单：${display}`)
-      }
-      clearInputs()
-      return
+      autoBlendUserBlacklist.value = { ...autoBlendUserBlacklist.value, [uid]: uname }
+      appendLog(`🚲 已更新融入黑名单昵称：${display}`)
+    } else {
+      appendLog(`🚲 已在融入黑名单：${display}`)
     }
-    autoBlendUserBlacklist.value = { ...autoBlendUserBlacklist.value, [uid]: uname }
-    appendLog(`🚲 已加入融入黑名单：${display}`)
-    clearInputs()
+    userBlacklistInput.value = ''
+    userBlacklistUnameInput.value = ''
   }
 
   // Sort so the list stays stable across adds (Record key order is insertion-defined).
@@ -843,18 +1050,15 @@ export function SettingsTab() {
     // `Object.hasOwn`, not `in`: else keys like "toString" falsely report as existing.
     if (Object.hasOwn(autoBlendMessageBlacklist.value, text)) {
       appendLog(`🚲 已在融入消息黑名单：${text}`)
-      messageBlacklistInput.value = ''
-      return
+    } else {
+      autoBlendMessageBlacklist.value = { ...autoBlendMessageBlacklist.value, [text]: 1 }
+      appendLog(`🚲 已加入融入消息黑名单${isRegexEntry(text) ? '（正则）' : ''}：${text}`)
     }
-    autoBlendMessageBlacklist.value = { ...autoBlendMessageBlacklist.value, [text]: 1 }
-    appendLog(`🚲 已加入融入消息黑名单${isRegexEntry(text) ? '（正则）' : ''}：${text}`)
     messageBlacklistInput.value = ''
   }
 
   const removeFromMessageBlacklist = (text: string) => {
-    const next = { ...autoBlendMessageBlacklist.value }
-    delete next[text]
-    autoBlendMessageBlacklist.value = next
+    autoBlendMessageBlacklist.value = omitKey(autoBlendMessageBlacklist.value, text)
     appendLog(`🚲 已解除融入消息黑名单：${text}`)
   }
 
@@ -864,190 +1068,38 @@ export function SettingsTab() {
     appendLog('🚲 已清空融入消息黑名单')
   }
 
-  const importFileInputRef = useRef<HTMLInputElement>(null)
-  // Separate input keeps the notes-only import handler single-purpose.
-  const importNotesInputRef = useRef<HTMLInputElement>(null)
-
-  const handleExport = () => {
-    try {
-      const count = exportSettings()
-      appendLog(`💾 已导出 ${count} 项设置`)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`❌ 导出设置失败：${msg}`)
-    }
-  }
-
-  const handleImportClick = () => {
-    importFileInputRef.current?.click()
-  }
-
-  const handleImportFile = async (file: File) => {
-    try {
-      const text = await file.text()
-      const parsed = parseSettingsFile(text)
-      const count = Object.keys(parsed.data).length
-      const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
-      // Confirm after parsing: show real counts and let an unparsable file fail fast.
-      const ok = confirm(
-        `即将导入 ${count} 项设置（导出于 ${exportedAt}）。\n\n此操作将覆盖当前所有设置且无法撤销，导入完成后页面会自动刷新，是否继续？`
-      )
-      if (!ok) return
-      applySettingsFile(parsed)
-      // gmSignal caches initial values at module load; reload before any write-back clobbers the import.
-      location.reload()
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      alert(`导入设置失败：${msg}`)
-      appendLog(`❌ 导入设置失败：${msg}`)
-    }
-  }
-
-  // Notes use their own JSON file so sharing doesn't leak other settings (LLM keys, etc.).
-  const handleNotesExport = () => {
-    try {
-      const count = exportUserNotes()
-      if (count === 0) {
-        appendLog('📝 暂无备注可导出（已生成空文件）')
-      } else {
-        appendLog(`📝 已导出 ${count} 条用户备注`)
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`❌ 导出备注失败：${msg}`)
-    }
-  }
-
-  const handleNotesImportClick = () => {
-    importNotesInputRef.current?.click()
-  }
-
-  const handleNotesImportFile = async (file: File) => {
-    try {
-      const text = await file.text()
-      const parsed = parseUserNotesFile(text)
-      const count = Object.keys(parsed.notes).length
-      const exportedAt = parsed.exportedAt ? formatDateTime(parsed.exportedAt) : '未知时间'
-      const existing = Object.keys(userNotes.value).length
-      // `confirm` has only two buttons, so stage it: first confirm import, then pick mode.
-      const ok = confirm(
-        `即将导入备注文件\n\n文件包含 ${count} 条备注（导出于 ${exportedAt}），本地现有 ${existing} 条。\n\n点击「确定」继续选择导入方式。`
-      )
-      if (!ok) return
-      let mode: UserNotesImportMode = 'merge'
-      if (existing > 0) {
-        // 确定 = additive merge (safe default), 取消 = destructive overwrite.
-        const merge = confirm(
-          `请选择导入方式：\n\n确定 = 合并（同 UID 取较新版本，本地独有备注会保留）\n取消 = 覆盖（删除现有 ${existing} 条本地备注，仅保留文件中的备注）`
-        )
-        mode = merge ? 'merge' : 'replace'
-      }
-      const result = applyUserNotesFile(parsed, mode)
-      const summary =
-        mode === 'replace'
-          ? `覆盖完成：导入 ${result.added} 条，删除 ${result.removed} 条`
-          : `合并完成：新增 ${result.added} 条，更新 ${result.updated} 条，跳过 ${result.skipped} 条（本地更新）`
-      appendLog(`📝 ${summary}`)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      alert(`导入备注失败：${msg}`)
-      appendLog(`❌ 导入备注失败：${msg}`)
-    }
-  }
-
   const remoteStatus = remoteRulesStatus(syncing.value, syncError.value)
 
   return (
     <Accordion>
-      {/* 功能切换: top-level feature switches; pinned to top as the most global controls. */}
-      <AccordionItem
-        open={settingsFeaturesOpen.value}
-        onOpenChange={v => {
-          settingsFeaturesOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>功能切换</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsFeaturesOpen,
+        '功能切换',
+        <>
           <div class='flex flex-col gap-2'>
-            <Checkbox
-              id='danmakuDirectMode'
-              checked={danmakuDirectMode.value}
-              onInput={e => {
-                danmakuDirectMode.value = e.currentTarget.checked
-              }}
-              label='+1模式（在聊天消息旁显示偷弹幕和+1按钮）'
-            />
+            {signalCheckbox('danmakuDirectMode', danmakuDirectMode, '+1模式（在聊天消息旁显示偷弹幕和+1按钮）')}
             <div class='flex pl-5'>
-              <Checkbox
-                id='danmakuDirectConfirm'
-                checked={danmakuDirectConfirm.value}
-                disabled={!danmakuDirectMode.value}
-                onInput={e => {
-                  danmakuDirectConfirm.value = e.currentTarget.checked
-                }}
-                label='+1弹幕发送前需确认（防误触）'
-              />
+              {signalCheckbox(
+                'danmakuDirectConfirm',
+                danmakuDirectConfirm,
+                '+1弹幕发送前需确认（防误触）',
+                !danmakuDirectMode.value
+              )}
             </div>
             <div class='flex pl-5'>
-              <Checkbox
-                id='danmakuDirectAlwaysShow'
-                checked={danmakuDirectAlwaysShow.value}
-                disabled={!danmakuDirectMode.value}
-                onInput={e => {
-                  danmakuDirectAlwaysShow.value = e.currentTarget.checked
-                }}
-                label='总是显示偷/+1按钮'
-              />
+              {signalCheckbox(
+                'danmakuDirectAlwaysShow',
+                danmakuDirectAlwaysShow,
+                '总是显示偷/+1按钮',
+                !danmakuDirectMode.value
+              )}
             </div>
-            <Checkbox
-              id='forceScrollDanmaku'
-              checked={forceScrollDanmaku.value}
-              onInput={e => {
-                forceScrollDanmaku.value = e.currentTarget.checked
-              }}
-              label='脚本载入时强制配置弹幕位置为滚动方向'
-            />
-            <Checkbox
-              id='selfDanmakuBorder'
-              checked={selfDanmakuBorder.value}
-              onInput={e => {
-                selfDanmakuBorder.value = e.currentTarget.checked
-              }}
-              label='为自己发送的弹幕显示边框（收到服务器回显后绘制）'
-            />
-            <Checkbox
-              id='optimizeLayout'
-              checked={optimizeLayout.value}
-              onInput={e => {
-                optimizeLayout.value = e.currentTarget.checked
-              }}
-              label='优化布局'
-            />
-            <Checkbox
-              id='hideUidWatermark'
-              checked={hideUidWatermark.value}
-              onInput={e => {
-                hideUidWatermark.value = e.currentTarget.checked
-              }}
-              label='隐藏UID标记水印'
-            />
-            <Checkbox
-              id='floatingInputEnabled'
-              checked={floatingInputEnabled.value}
-              onInput={e => {
-                floatingInputEnabled.value = e.currentTarget.checked
-              }}
-              label='开启悬浮弹幕输入框'
-            />
-            <Checkbox
-              id='forceCstTime'
-              checked={forceCstTime.value}
-              onInput={e => {
-                forceCstTime.value = e.currentTarget.checked
-              }}
-              label='强制使用中国标准时间（GMT+8）'
-            />
+            {signalCheckbox('forceScrollDanmaku', forceScrollDanmaku, '脚本载入时强制配置弹幕位置为滚动方向')}
+            {signalCheckbox('selfDanmakuBorder', selfDanmakuBorder, '为自己发送的弹幕显示边框（收到服务器回显后绘制）')}
+            {signalCheckbox('optimizeLayout', optimizeLayout, '优化布局')}
+            {signalCheckbox('hideUidWatermark', hideUidWatermark, '隐藏UID标记水印')}
+            {signalCheckbox('floatingInputEnabled', floatingInputEnabled, '开启悬浮弹幕输入框')}
+            {signalCheckbox('forceCstTime', forceCstTime, '强制使用中国标准时间（GMT+8）')}
           </div>
 
           <Separator className='my-3' />
@@ -1057,14 +1109,7 @@ export function SettingsTab() {
             开启后，可在 LAPLACE Chat
             控制台醒目留言的菜单中点击「作为弹幕发送」，由本浏览器中已打开该直播间的页面以当前账号发出（用【】包裹，超长自动分段）。登录信息不会离开浏览器
           </div>
-          <Checkbox
-            id='laplaceChatRelayEnabled'
-            checked={laplaceChatRelayEnabled.value}
-            onInput={e => {
-              laplaceChatRelayEnabled.value = e.currentTarget.checked
-            }}
-            label='允许控制台通过本脚本发送弹幕'
-          />
+          {signalCheckbox('laplaceChatRelayEnabled', laplaceChatRelayEnabled, '允许控制台通过本脚本发送弹幕')}
 
           <Separator className='my-3' />
 
@@ -1074,44 +1119,18 @@ export function SettingsTab() {
             的公开聚合接口，按需启用所需类目，未启用的类目不会发起任何请求
           </div>
           <div class='flex flex-col gap-1'>
-            <Checkbox
-              id='infoFertilityEnabled'
-              checked={infoFertilityEnabled.value}
-              onInput={e => {
-                infoFertilityEnabled.value = e.currentTarget.checked
-              }}
-              label='显示魔法期'
-            />
-            <Checkbox
-              id='infoGuildEnabled'
-              checked={infoGuildEnabled.value}
-              onInput={e => {
-                infoGuildEnabled.value = e.currentTarget.checked
-              }}
-              label='显示公会信息'
-            />
-            <Checkbox
-              id='infoMcnEnabled'
-              checked={infoMcnEnabled.value}
-              onInput={e => {
-                infoMcnEnabled.value = e.currentTarget.checked
-              }}
-              label='显示 MCN 信息'
-            />
+            {signalCheckbox('infoFertilityEnabled', infoFertilityEnabled, '显示魔法期')}
+            {signalCheckbox('infoGuildEnabled', infoGuildEnabled, '显示公会信息')}
+            {signalCheckbox('infoMcnEnabled', infoMcnEnabled, '显示 MCN 信息')}
           </div>
-        </AccordionContent>
-      </AccordionItem>
+        </>
+      )}
 
       {/* 替换规则: grouped to show the layered fallback (cloud < global < room). */}
-      <AccordionItem
-        open={settingsRulesOpen.value}
-        onOpenChange={v => {
-          settingsRulesOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>替换规则</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsRulesOpen,
+        '替换规则',
+        <>
           <div class={SUB_SECTION_CLASS}>
             <div class={HEADING_CLASS}>
               云端规则替换{' '}
@@ -1132,7 +1151,6 @@ export function SettingsTab() {
                 const enabled = e.currentTarget.checked
                 remoteRulesEnabled.value = enabled
                 syncError.value = null
-                // On re-enable, pull fresh rules if the cache is stale.
                 if (enabled && remoteRulesStale()) void syncRemote()
               }}
               label='启用云端规则替换'
@@ -1146,9 +1164,7 @@ export function SettingsTab() {
               >
                 {syncing.value ? '同步中…' : '同步'}
               </Button>
-              <Button variant='outline' size='sm' disabled={testingRemote.value} onClick={() => void testRemote()}>
-                {testingRemote.value ? '测试中…' : '测试云端词库'}
-              </Button>
+              {testButton(REMOTE_KEYWORD_TEST, testingRemote)}
               <span style={{ color: remoteStatus.color }}>{remoteStatus.text}</span>
             </div>
           </div>
@@ -1158,61 +1174,18 @@ export function SettingsTab() {
           <div class={SUB_SECTION_CLASS}>
             <div class={ROW_CLASS}>
               <div class='font-bold'>本地全局规则</div>
-              <Button variant='outline' size='sm' disabled={testingLocal.value} onClick={() => void testLocal()}>
-                {testingLocal.value ? '测试中…' : '测试本地词库'}
-              </Button>
+              {testButton(LOCAL_KEYWORD_TEST, testingLocal)}
             </div>
             <div class={HINT_CLASS}>适用于所有直播间，优先级高于云端规则</div>
-            <ScrollArea className='mb-2 max-h-40'>
-              {globalRules.length === 0 ? (
-                <div class={EMPTY_CLASS}>暂无全局替换规则，请在下方添加</div>
-              ) : (
-                globalRules.map((rule, i) => (
-                  <div key={i} class={LIST_ROW_CLASS}>
-                    <span class={LIST_ROW_TEXT}>
-                      {rule.from ?? '(空)'} → {rule.to ?? '(空)'}
-                    </span>
-                    <Button variant='ghost' size='sm' className={DELETE_BTN_CLASS} onClick={() => removeGlobalRule(i)}>
-                      删除
-                    </Button>
-                  </div>
-                ))
-              )}
-            </ScrollArea>
-            <div class={ADD_ROW_CLASS}>
-              <Input
-                placeholder='替换前'
-                className={FILL_INPUT_CLASS}
-                value={globalReplaceFrom.value}
-                onInput={e => {
-                  globalReplaceFrom.value = e.currentTarget.value
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.isComposing) {
-                    e.preventDefault()
-                    addGlobalRule()
-                  }
-                }}
-              />
-              <span>→</span>
-              <Input
-                placeholder='替换后'
-                className={FILL_INPUT_CLASS}
-                value={globalReplaceTo.value}
-                onInput={e => {
-                  globalReplaceTo.value = e.currentTarget.value
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.isComposing) {
-                    e.preventDefault()
-                    addGlobalRule()
-                  }
-                }}
-              />
-              <Button variant='outline' size='sm' onClick={addGlobalRule}>
-                添加
-              </Button>
-            </div>
+            {ruleEditor({
+              rules: localGlobalRules.value,
+              emptyText: '暂无全局替换规则，请在下方添加',
+              from: globalReplaceFrom,
+              to: globalReplaceTo,
+              update: edit => {
+                localGlobalRules.value = edit(localGlobalRules.value)
+              },
+            })}
           </div>
 
           <Separator />
@@ -1246,87 +1219,27 @@ export function SettingsTab() {
                   onInput={e => {
                     newRoomId.value = e.currentTarget.value.replace(/\D/g, '')
                   }}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && !e.isComposing) {
-                      e.preventDefault()
-                      addRoom()
-                    }
-                  }}
+                  onKeyDown={onEnterKey(addRoom)}
                 />
                 <Button variant='outline' size='sm' onClick={addRoom}>
                   添加房间
                 </Button>
               </div>
               {editingRoomId.value && editingRoomId.value !== currentRoomStr && (
-                <Button
-                  variant='ghost'
-                  size='sm'
-                  className={DELETE_BTN_CLASS}
-                  onClick={() => deleteRoom(editingRoomId.value)}
-                >
+                <Button variant='ghost' size='sm' className={DELETE_BTN_CLASS} onClick={deleteRoom}>
                   删除此房间
                 </Button>
               )}
             </div>
 
             {editingRoomId.value ? (
-              <>
-                <ScrollArea className='mb-2 max-h-40'>
-                  {editingRules.length === 0 ? (
-                    <div class={EMPTY_CLASS}>暂无此房间的替换规则，请在下方添加</div>
-                  ) : (
-                    editingRules.map((rule, i) => (
-                      <div key={i} class={LIST_ROW_CLASS}>
-                        <span class={LIST_ROW_TEXT}>
-                          {rule.from ?? '(空)'} → {rule.to ?? '(空)'}
-                        </span>
-                        <Button
-                          variant='ghost'
-                          size='sm'
-                          className={DELETE_BTN_CLASS}
-                          onClick={() => removeRoomRule(i)}
-                        >
-                          删除
-                        </Button>
-                      </div>
-                    ))
-                  )}
-                </ScrollArea>
-                <div class={ADD_ROW_CLASS}>
-                  <Input
-                    placeholder='替换前'
-                    className={FILL_INPUT_CLASS}
-                    value={roomReplaceFrom.value}
-                    onInput={e => {
-                      roomReplaceFrom.value = e.currentTarget.value
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.isComposing) {
-                        e.preventDefault()
-                        addRoomRule()
-                      }
-                    }}
-                  />
-                  <span>→</span>
-                  <Input
-                    placeholder='替换后'
-                    className={FILL_INPUT_CLASS}
-                    value={roomReplaceTo.value}
-                    onInput={e => {
-                      roomReplaceTo.value = e.currentTarget.value
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.isComposing) {
-                        e.preventDefault()
-                        addRoomRule()
-                      }
-                    }}
-                  />
-                  <Button variant='outline' size='sm' onClick={addRoomRule}>
-                    添加
-                  </Button>
-                </div>
-              </>
+              ruleEditor({
+                rules: localRoomRules.value[editingRoomId.value] ?? [],
+                emptyText: '暂无此房间的替换规则，请在下方添加',
+                from: roomReplaceFrom,
+                to: roomReplaceTo,
+                update: updateRoomRules,
+              })
             ) : (
               <div class={EMPTY_CLASS}>请选择或添加一个直播间</div>
             )}
@@ -1335,82 +1248,37 @@ export function SettingsTab() {
           <Separator />
 
           <InvisibleCharSettings />
-        </AccordionContent>
-      </AccordionItem>
+        </>
+      )}
 
-      {/* 自动融入黑名单: user-level + message-level auto-blend filters. */}
-      <AccordionItem
-        open={settingsBlacklistOpen.value}
-        onOpenChange={v => {
-          settingsBlacklistOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>自动融入黑名单</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsBlacklistOpen,
+        '自动融入黑名单',
+        <>
           <div class={SUB_SECTION_CLASS}>
-            <div class={HEADING_CLASS}>
-              观众黑名单
-              {blacklistEntries.length > 0 && <span class='font-normal text-ga6'> ({blacklistEntries.length})</span>}
-            </div>
+            <CountHeading title='观众黑名单' count={blacklistEntries.length} />
             <div class={HINT_CLASS}>
               名单中的用户发送的弹幕不会计入「自动融入」统计。在弹幕框点击用户名可将该用户加入 /
               移出名单，或在下方手动输入 UID（可选填昵称）添加。
             </div>
-            <ScrollArea className='mb-2 max-h-50'>
-              {blacklistEntries.length === 0 ? (
-                <div class={EMPTY_CLASS}>暂无黑名单用户</div>
-              ) : (
-                blacklistEntries.map(([uid, uname]) => (
-                  <div key={uid} class={LIST_ROW_CLASS}>
-                    <span class='flex flex-1 items-baseline gap-2 break-all'>
-                      <a href={`https://space.bilibili.com/${uid}`} target='_blank' rel='noopener' class={LINK_CLASS}>
-                        {uname || '(无昵称)'}
-                      </a>
-                      <span class='font-mono text-[11px] text-ga6'>{uid}</span>
-                    </span>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className={DELETE_BTN_CLASS}
-                      onClick={() => removeFromBlacklist(uid)}
-                    >
-                      移出
-                    </Button>
-                  </div>
-                ))
+            <ScrollList
+              className='mb-2 max-h-50'
+              emptyText='暂无黑名单用户'
+              items={blacklistEntries}
+              renderRow={([uid, uname]) => (
+                <ListRow key={uid} action='移出' onAction={() => removeFromBlacklist(uid)}>
+                  <span class='flex flex-1 items-baseline gap-2 break-all'>
+                    <a href={`https://space.bilibili.com/${uid}`} target='_blank' rel='noopener' class={LINK_CLASS}>
+                      {uname || '(无昵称)'}
+                    </a>
+                    <span class='font-mono text-[11px] text-ga6'>{uid}</span>
+                  </span>
+                </ListRow>
               )}
-            </ScrollArea>
+            />
             <div class={ADD_ROW_CLASS}>
-              <Input
-                placeholder='UID，如 2763'
-                inputMode='numeric'
-                className={FILL_INPUT_CLASS}
-                value={userBlacklistInput.value}
-                onInput={e => {
-                  userBlacklistInput.value = e.currentTarget.value
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.isComposing) {
-                    e.preventDefault()
-                    addToUserBlacklist()
-                  }
-                }}
-              />
-              <Input
-                placeholder='昵称（可选）'
-                className={FILL_INPUT_CLASS}
-                value={userBlacklistUnameInput.value}
-                onInput={e => {
-                  userBlacklistUnameInput.value = e.currentTarget.value
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.isComposing) {
-                    e.preventDefault()
-                    addToUserBlacklist()
-                  }
-                }}
-              />
+              {draftInput(userBlacklistInput, 'UID，如 2763', addToUserBlacklist, 'numeric')}
+              {draftInput(userBlacklistUnameInput, '昵称（可选）', addToUserBlacklist)}
               <Button variant='outline' size='sm' onClick={addToUserBlacklist}>
                 添加
               </Button>
@@ -1425,52 +1293,25 @@ export function SettingsTab() {
           <Separator />
 
           <div class={SUB_SECTION_CLASS}>
-            <div class={HEADING_CLASS}>
-              消息黑名单
-              {messageBlacklistEntries.length > 0 && (
-                <span class='font-normal text-ga6'> ({messageBlacklistEntries.length})</span>
-              )}
-            </div>
+            <CountHeading title='消息黑名单' count={messageBlacklistEntries.length} />
             <div class={HINT_CLASS}>
               与名单中弹幕完全一致的消息不会计入「自动融入」统计（精确匹配）。用 <code>/正则/</code>{' '}
               包裹则按正则匹配弹幕中任意位置，如 <code>/口.*交/i</code> 可拦截「口交」「口灰泽满交」等变体（
               <code>i</code> 表示忽略大小写）。在弹幕框点击弹幕可将该消息加入 / 移出名单，或在下方手动添加。
             </div>
-            <ScrollArea className='mb-2 max-h-50'>
-              {messageBlacklistEntries.length === 0 ? (
-                <div class={EMPTY_CLASS}>暂无黑名单消息</div>
-              ) : (
-                messageBlacklistEntries.map(text => (
-                  <div key={text} class={LIST_ROW_CLASS}>
-                    <span class={LIST_ROW_TEXT}>{text}</span>
-                    {isRegexEntry(text) && <span class='shrink-0 font-mono text-sm text-brand'>正则</span>}
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      className={DELETE_BTN_CLASS}
-                      onClick={() => removeFromMessageBlacklist(text)}
-                    >
-                      移出
-                    </Button>
-                  </div>
-                ))
+            <ScrollList
+              className='mb-2 max-h-50'
+              emptyText='暂无黑名单消息'
+              items={messageBlacklistEntries}
+              renderRow={text => (
+                <ListRow key={text} action='移出' onAction={() => removeFromMessageBlacklist(text)}>
+                  <span class={LIST_ROW_TEXT}>{text}</span>
+                  {isRegexEntry(text) && <span class='shrink-0 font-mono text-sm text-brand'>正则</span>}
+                </ListRow>
               )}
-            </ScrollArea>
+            />
             <div class={ADD_ROW_CLASS}>
-              <Input
-                placeholder='精确匹配，或 /正则/i'
-                className={FILL_INPUT_CLASS}
-                value={messageBlacklistInput.value}
-                onInput={e => {
-                  messageBlacklistInput.value = e.currentTarget.value
-                }}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !e.isComposing) {
-                    e.preventDefault()
-                    addToMessageBlacklist()
-                  }
-                }}
-              />
+              {draftInput(messageBlacklistInput, '精确匹配，或 /正则/i', addToMessageBlacklist)}
               <Button variant='outline' size='sm' onClick={addToMessageBlacklist}>
                 添加
               </Button>
@@ -1481,19 +1322,13 @@ export function SettingsTab() {
               )}
             </div>
           </div>
-        </AccordionContent>
-      </AccordionItem>
+        </>
+      )}
 
-      {/* LLM: API / model config + per-feature prompts. */}
-      <AccordionItem
-        open={settingsLlmOpen.value}
-        onOpenChange={v => {
-          settingsLlmOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>LLM 大语言模型</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsLlmOpen,
+        'LLM 大语言模型',
+        <>
           <LlmProviderSettings />
 
           <Separator />
@@ -1505,183 +1340,38 @@ export function SettingsTab() {
               调用的统一前缀（例如设定角色、风格规范、安全约束等）。每条提示词的第一行会作为列表中的预览名称，列表中选中的那条会被使用。可以为同一个范围保存多条提示词在不同场景间切换。
             </div>
 
-            {/* Global subsection pinned to top: its prompt applies to every feature below. */}
-            <div class='mb-3'>
-              <Label htmlFor='llmPromptGlobal' className='mb-1 block font-bold'>
-                全局提示词
-              </Label>
-              <div class='mb-1 text-ga6'>
-                会拼接到下方每个功能提示词的前面。常用于设置统一的角色、语气、安全规则等。留空则只发送对应功能的提示词
-              </div>
-              <PromptManager
-                selectId='llmPromptGlobal'
-                prompts={llmPromptsGlobal.value}
-                activeIndex={llmActivePromptGlobal.value}
-                onPromptsChange={v => {
-                  llmPromptsGlobal.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptGlobal.value = v
-                }}
-                placeholder='例如：你是一个哔哩哔哩弹幕助手，回复需保持简短、自然、避免敏感词，并不要使用表情符号…'
-              />
-            </div>
+            {promptField(GLOBAL_PROMPT, 'mb-3')}
 
             <Separator className='mb-3' />
 
-            <div class='mb-3'>
-              <Label htmlFor='llmPromptNormalSend' className='mb-1 block font-bold'>
-                常规发送
-              </Label>
-              <div class='mb-1 text-ga6'>用于常规发送 / +1 / 偷弹幕等手动发送动作的 LLM 改写</div>
-              <PromptManager
-                selectId='llmPromptNormalSend'
-                prompts={llmPromptsNormalSend.value}
-                activeIndex={llmActivePromptNormalSend.value}
-                onPromptsChange={v => {
-                  llmPromptsNormalSend.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptNormalSend.value = v
-                }}
-                placeholder='例如：用最少的改动，略微修改原文内容，保证原文意思不变'
-              />
-            </div>
-
-            <div class='mb-3'>
-              <Label htmlFor='llmPromptAutoBlend' className='mb-1 block font-bold'>
-                自动融入
-              </Label>
-              <div class='mb-1 text-ga6'>用于「自动融入」检测到趋势后调用 LLM 生成跟随弹幕的提示词</div>
-              <PromptManager
-                selectId='llmPromptAutoBlend'
-                prompts={llmPromptsAutoBlend.value}
-                activeIndex={llmActivePromptAutoBlend.value}
-                onPromptsChange={v => {
-                  llmPromptsAutoBlend.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptAutoBlend.value = v
-                }}
-                placeholder='例如：你是一个龟龟暖男，把所有输入内容改写成暖男弹幕'
-              />
-            </div>
-
-            <div class='mb-3'>
-              <Label htmlFor='llmPromptAutoSend' className='mb-1 block font-bold'>
-                独轮车
-              </Label>
-              <div class='mb-1 text-ga6'>用于独轮车自动发送时，让 LLM 在每轮发送前对模板进行改写</div>
-              <PromptManager
-                selectId='llmPromptAutoSend'
-                prompts={llmPromptsAutoSend.value}
-                activeIndex={llmActivePromptAutoSend.value}
-                onPromptsChange={v => {
-                  llmPromptsAutoSend.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptAutoSend.value = v
-                }}
-                placeholder='例如：你是一个猫娘，所有弹幕最后都要加「喵～」'
-              />
-            </div>
-
-            <div class='mb-3'>
-              <Label htmlFor='llmPromptAiChat' className='mb-1 block font-bold'>
-                AI 融入
-              </Label>
-              <div class='mb-1 text-ga6'>
-                用于「发送 → AI 融入」根据观众弹幕的上下文（及可选的语音转录）生成模拟观众弹幕的角色设定与生成规则
-              </div>
-              <PromptManager
-                selectId='llmPromptAiChat'
-                prompts={llmPromptsAiChat.value}
-                activeIndex={llmActivePromptAiChat.value}
-                onPromptsChange={v => {
-                  llmPromptsAiChat.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptAiChat.value = v
-                }}
-                placeholder='例如：你是一位幽默的成年观众，喜欢用简短中文吐槽…'
-              />
-            </div>
-
-            <div>
-              <Label htmlFor='llmPromptKanchi' className='mb-1 block font-bold'>
-                感知忍術
-              </Label>
-              <div class='mb-1 text-ga6'>
-                用于「忍者 → 感知忍術」：分身跟随前用 LLM 改写主控发出的弹幕，不再照抄原文（表情不改写）
-              </div>
-              <PromptManager
-                selectId='llmPromptKanchi'
-                prompts={llmPromptsKanchi.value}
-                activeIndex={llmActivePromptKanchi.value}
-                onPromptsChange={v => {
-                  llmPromptsKanchi.value = v
-                }}
-                onActiveIndexChange={v => {
-                  llmActivePromptKanchi.value = v
-                }}
-                placeholder='例如：用自己的话换个说法表达同样的意思，不要照抄原文'
-              />
-            </div>
+            {FEATURE_PROMPTS.map((prompt, i) =>
+              promptField(prompt, i < FEATURE_PROMPTS.length - 1 ? 'mb-3' : undefined)
+            )}
           </div>
-        </AccordionContent>
-      </AccordionItem>
+        </>
+      )}
 
       <DecisionModelSettings />
 
       <VisionSettings />
 
-      <AccordionItem
-        open={settingsAutoSeekOpen.value}
-        onOpenChange={v => {
-          settingsAutoSeekOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>播放器追帧</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsAutoSeekOpen,
+        '播放器追帧',
+        <>
           <div class={HINT_CLASS}>
             自动微调播放速度以追上直播实时位置，减少观看延迟。事件驱动（无定时轮询），同时支持视频和仅音频模式。
           </div>
           <div class='flex flex-col gap-2'>
-            <Checkbox
-              id='autoQualityEnabled'
-              checked={autoQualityEnabled.value}
-              onInput={e => {
-                autoQualityEnabled.value = e.currentTarget.checked
-              }}
-              label='进入直播间时自动切换到最高画质'
-            />
-            <Checkbox
-              id='autoSeekEnabled'
-              checked={autoSeekEnabled.value}
-              onInput={e => {
-                autoSeekEnabled.value = e.currentTarget.checked
-              }}
-              label='启用自动追帧'
-            />
-            <Checkbox
-              id='autoSeekWhenHidden'
-              checked={autoSeekWhenHidden.value}
-              disabled={!autoSeekEnabled.value}
-              onInput={e => {
-                autoSeekWhenHidden.value = e.currentTarget.checked
-              }}
-              label='页面在后台时继续追帧'
-            />
-            <Checkbox
-              id='autoSeekAvoidPops'
-              checked={autoSeekAvoidPops.value}
-              disabled={!autoSeekEnabled.value}
-              onInput={e => {
-                autoSeekAvoidPops.value = e.currentTarget.checked
-              }}
-              label={`减少变速杂音（不追帧时以 ${IDLE_SLOW_RATE}× 播放）`}
-            />
+            {signalCheckbox('autoQualityEnabled', autoQualityEnabled, '进入直播间时自动切换到最高画质')}
+            {signalCheckbox('autoSeekEnabled', autoSeekEnabled, '启用自动追帧')}
+            {signalCheckbox('autoSeekWhenHidden', autoSeekWhenHidden, '页面在后台时继续追帧', !autoSeekEnabled.value)}
+            {signalCheckbox(
+              'autoSeekAvoidPops',
+              autoSeekAvoidPops,
+              `减少变速杂音（不追帧时以 ${IDLE_SLOW_RATE}× 播放）`,
+              !autoSeekEnabled.value
+            )}
             <div class='flex items-center gap-1'>
               <Label htmlFor='autoSeekBufferThreshold'>目标延迟</Label>
               <Input
@@ -1691,7 +1381,6 @@ export function SettingsTab() {
                 max='10'
                 step='0.1'
                 className='w-20'
-                // Bind the string draft, not the float signal, so "1." keeps its dot.
                 value={autoSeekThresholdDraft.value}
                 disabled={!autoSeekEnabled.value}
                 onInput={e => {
@@ -1704,7 +1393,6 @@ export function SettingsTab() {
                   }
                 }}
                 onBlur={() => {
-                  // Clamp out-of-range / unparsable input, then re-sync the draft from the canonical value.
                   let v = parseFloat(autoSeekThresholdDraft.value)
                   if (!Number.isFinite(v) || v < MIN_STABLE_THRESHOLD) v = MIN_STABLE_THRESHOLD
                   else if (v > 10) v = 10
@@ -1716,125 +1404,63 @@ export function SettingsTab() {
             </div>
             {autoSeekEnabled.value && <AutoSeekMetrics />}
           </div>
-        </AccordionContent>
-      </AccordionItem>
+        </>
+      )}
 
-      <AccordionItem
-        open={settingsLogOpen.value}
-        onOpenChange={v => {
-          settingsLogOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>日志设置</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
-          <div class='flex flex-wrap items-center gap-2'>
-            <Label htmlFor='maxLogLines'>最大日志行数:</Label>
-            <Input
-              id='maxLogLines'
-              type='number'
-              min='1'
-              max='1000'
-              className='w-20'
-              value={maxLogLines.value}
-              onInput={e => {
-                let v = parseInt(e.currentTarget.value, 10)
-                if (Number.isNaN(v) || v < 1) v = 1
-                else if (v > 1000) v = 1000
-                maxLogLines.value = v
-              }}
-            />
-            <span class='text-ga6'>(1-1000)</span>
-          </div>
-        </AccordionContent>
-      </AccordionItem>
+      {section(
+        settingsLogOpen,
+        '日志设置',
+        <div class='flex flex-wrap items-center gap-2'>
+          <Label htmlFor='maxLogLines'>最大日志行数:</Label>
+          <Input
+            id='maxLogLines'
+            type='number'
+            min='1'
+            max='1000'
+            className='w-20'
+            value={maxLogLines.value}
+            onInput={e => {
+              maxLogLines.value = Math.min(1000, Math.max(1, parseInt(e.currentTarget.value, 10) || 1))
+            }}
+          />
+          <span class='text-ga6'>(1-1000)</span>
+        </div>
+      )}
 
-      <AccordionItem
-        open={settingsUserNotesOpen.value}
-        onOpenChange={v => {
-          settingsUserNotesOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>用户备注</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsUserNotesOpen,
+        '用户备注',
+        <>
           <div class={HINT_CLASS}>
             为 UID 添加本地备注，点击右下角状态栏中的备注即可查看与编辑。当前 UID
             存在备注时，状态栏会直接显示备注的第一行。备注仅保存在本地，可单独导入导出便于分享或备份
           </div>
           <div class='mb-2 text-ga6'>本地已保存 {Object.keys(userNotes.value).length} 条备注</div>
-          <div class={ROW_CLASS}>
-            <Button variant='outline' size='sm' onClick={handleNotesExport}>
-              导出备注
-            </Button>
-            <Button variant='outline' size='sm' onClick={handleNotesImportClick}>
-              导入备注
-            </Button>
-            <input
-              ref={importNotesInputRef}
-              type='file'
-              accept='application/json,.json'
-              class='hidden'
-              onChange={e => {
-                const input = e.currentTarget
-                const file = input.files?.[0]
-                input.value = ''
-                if (file) void handleNotesImportFile(file)
-              }}
-            />
-          </div>
-        </AccordionContent>
-      </AccordionItem>
+          <BackupButtons name='备注' onExport={exportNotes} onImport={importNotes} />
+        </>
+      )}
 
-      <AccordionItem
-        open={settingsImportExportOpen.value}
-        onOpenChange={v => {
-          settingsImportExportOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>导入 / 导出设置</AccordionTrigger>
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
+      {section(
+        settingsImportExportOpen,
+        '导入 / 导出设置',
+        <>
           <div class={HINT_CLASS}>
             导出当前所有设置（包括替换规则、自动融入黑名单等）为 JSON 文件。导入会覆盖当前所有设置。
           </div>
-          <div class={ROW_CLASS}>
-            <Button variant='outline' size='sm' onClick={handleExport}>
-              导出设置
-            </Button>
-            <Button variant='outline' size='sm' onClick={handleImportClick}>
-              导入设置
-            </Button>
-            {/* Reset .value after each pick so re-selecting the same file still fires onChange. */}
-            <input
-              ref={importFileInputRef}
-              type='file'
-              accept='application/json,.json'
-              class='hidden'
-              onChange={e => {
-                const input = e.currentTarget
-                const file = input.files?.[0]
-                input.value = ''
-                if (file) void handleImportFile(file)
-              }}
-            />
-          </div>
-        </AccordionContent>
-      </AccordionItem>
+          <BackupButtons
+            name='设置'
+            onExport={() => appendLog(`💾 已导出 ${exportSettings()} 项设置`)}
+            onImport={importSettings}
+          />
+        </>
+      )}
 
-      <AccordionItem
-        open={settingsDebugOpen.value}
-        onOpenChange={v => {
-          settingsDebugOpen.value = v
-        }}
-        className={ACCORDION_ITEM_CLASS}
-      >
-        <AccordionTrigger>调试</AccordionTrigger>
-        {/* Closed <details> and hidden tabs stay mounted; render only while visible so the readout stops polling. */}
-        <AccordionContent className={ACCORDION_CONTENT_CLASS}>
-          {settingsDebugOpen.value && dialogOpen.value && activeTab.value === 'settings' && <LiveMessageDebug />}
-        </AccordionContent>
-      </AccordionItem>
+      {section(
+        settingsDebugOpen,
+        '调试',
+        // Closed <details> and hidden tabs stay mounted; render only while visible so the readout stops polling.
+        settingsDebugOpen.value && dialogOpen.value && activeTab.value === 'settings' && <LiveMessageDebug />
+      )}
     </Accordion>
   )
 }

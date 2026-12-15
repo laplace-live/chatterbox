@@ -25,7 +25,7 @@ function feed(seg: VadSegmenter, amplitude: number, blocks: number, frameSize = 
 
 function collect(): { segments: Int16Array[]; seg: VadSegmenter } {
   const segments: Int16Array[] = []
-  const seg = createVadSegmenter({ sampleRate: RATE, onSegment: s => segments.push(s) })
+  const seg = createVadSegmenter(RATE, s => segments.push(s))
   return { segments, seg }
 }
 

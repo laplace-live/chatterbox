@@ -2,8 +2,7 @@
 
 import { GITHUB_URL, PROJECT_NAME } from './const'
 import { gmFetch } from './gm-fetch'
-import { readStringField } from './stt/normalize'
-import { isRecord, readPath } from './utils'
+import { errorMessage, isRecord, readPath, readStringField } from './utils'
 
 /** Per-token pricing from the /models endpoint; raw strings, not coerced. */
 export interface LlmModelPricing {
@@ -52,85 +51,85 @@ const MODELS_TIMEOUT_MS = 30_000
 /** Backstop for callers without their own deadline; generous so slow reasoning models still finish. */
 const CHAT_TIMEOUT_MS = 120_000
 
-/** Trim trailing slashes off the typed base; `/v1` is deliberately not auto-added or stripped. */
-function normalizeBase(base: string): string {
-  return base.trim().replace(/\/+$/, '')
+/** The typed base without trailing slashes (`/v1` is deliberately not auto-added or stripped), once base and key are filled in. */
+function connectionBase(base: string, apiKey: string): string {
+  const trimmed = base.trim().replace(/\/+$/, '')
+  if (!trimmed) throw new Error('请填写 API 地址')
+  if (!apiKey.trim()) throw new Error('请填写 API Key')
+  return trimmed
 }
 
 function parsePricing(raw: unknown): LlmModelPricing | undefined {
   const prompt = readStringField(raw, 'prompt')
   const completion = readStringField(raw, 'completion')
   if (prompt === undefined && completion === undefined) return undefined
-  const out: LlmModelPricing = {}
-  if (prompt !== undefined) out.prompt = prompt
-  if (completion !== undefined) out.completion = completion
-  return out
+  return { ...(prompt !== undefined && { prompt }), ...(completion !== undefined && { completion }) }
 }
 
 function parseInputModalities(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined
-  const modalities: string[] = []
-  for (const entry of raw) {
-    if (typeof entry === 'string' && entry.trim()) modalities.push(entry.trim())
-  }
+  const modalities = raw.flatMap((entry: unknown) => (typeof entry === 'string' && entry.trim() ? [entry.trim()] : []))
   return modalities.length > 0 ? modalities : undefined
 }
 
-/** GET `${base}/models` and return the sorted model list; throws Error with user-readable message. */
-export async function fetchLlmModels(base: string, apiKey: string): Promise<LlmModel[]> {
-  const trimmedBase = normalizeBase(base)
-  if (!trimmedBase) throw new Error('请填写 API 地址')
-  if (!apiKey.trim()) throw new Error('请填写 API Key')
-
+/** Request `${base}${route}` (POST when `body` is given) and parse the JSON reply; throws user-readable Errors, AbortError untouched. */
+async function requestJson(
+  base: string,
+  route: string,
+  apiKey: string,
+  { body, signal, timeout }: { body?: object; signal?: AbortSignal; timeout: number }
+): Promise<unknown> {
   let url: string
   try {
-    url = new URL(`${trimmedBase}/models`).toString()
+    url = new URL(`${base}${route}`).toString()
   } catch {
     throw new Error('API 地址格式无效')
   }
+  const payload = body && JSON.stringify(body)
 
   let res: Response
   try {
     res = await gmFetch(url, {
-      method: 'GET',
+      method: body ? 'POST' : 'GET',
       headers: {
         Authorization: `Bearer ${apiKey.trim()}`,
         Accept: 'application/json',
+        ...(body && { 'Content-Type': 'application/json' }),
         'HTTP-Referer': GITHUB_URL,
         'X-Title': PROJECT_NAME,
         'X-OpenRouter-Title': PROJECT_NAME,
         'X-OpenRouter-Categories': 'roleplay',
       },
-      timeout: MODELS_TIMEOUT_MS,
+      body: payload,
+      signal,
+      timeout,
     })
   } catch (err) {
-    if (err instanceof DOMException && err.name === 'TimeoutError') {
-      throw new Error(`请求超时（${MODELS_TIMEOUT_MS / 1000} 秒）`)
+    // AbortError is a DOMException; let it propagate so callers see "cancelled" not "network died".
+    if (err instanceof DOMException && err.name === 'AbortError') throw err
+    if (err instanceof DOMException && err.name === 'TimeoutError' && !signal?.aborted) {
+      throw new Error(`请求超时（${timeout / 1000} 秒）`)
     }
     // DNS / network failures and a denied @connect prompt surface as a TypeError.
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`网络请求失败：${msg}`)
+    throw new Error(`网络请求失败：${errorMessage(err)}`)
   }
 
   if (!res.ok) {
-    let detail = ''
-    try {
-      const text = await res.text()
-      detail = text ? `: ${text.slice(0, 200)}` : ''
-    } catch {
-      // ignore body read errors — status code alone is enough
-    }
-    throw new Error(`HTTP ${res.status} ${res.statusText}${detail}`)
+    // A body read error leaves just the status.
+    const text = await res.text().catch(() => '')
+    throw new Error(`HTTP ${res.status} ${res.statusText}${text ? `: ${text.slice(0, 200)}` : ''}`)
   }
 
-  let json: unknown
   try {
-    json = await res.json()
+    return await res.json()
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`返回内容不是合法 JSON：${msg}`)
+    throw new Error(`返回内容不是合法 JSON：${errorMessage(err)}`)
   }
+}
 
+/** GET `${base}/models` and return the sorted model list; throws Error with user-readable message. */
+export async function fetchLlmModels(base: string, apiKey: string): Promise<LlmModel[]> {
+  const json = await requestJson(connectionBase(base, apiKey), '/models', apiKey, { timeout: MODELS_TIMEOUT_MS })
   // OpenAI shape: { object: "list", data: [{ id, ... }] }.
   if (!isRecord(json) || !Array.isArray(json.data)) {
     throw new Error('返回数据缺少 data 数组')
@@ -139,14 +138,13 @@ export async function fetchLlmModels(base: string, apiKey: string): Promise<LlmM
   const models: LlmModel[] = []
   const seen = new Set<string>()
   for (const entry of data) {
-    if (!isRecord(entry)) continue
     const id = readStringField(entry, 'id')?.trim()
     if (!id || seen.has(id)) continue
     seen.add(id)
     const model: LlmModel = { id }
     const name = readStringField(entry, 'name')?.trim()
     if (name && name !== id) model.name = name
-    const pricing = parsePricing(entry.pricing)
+    const pricing = parsePricing(readPath(entry, 'pricing'))
     if (pricing) model.pricing = pricing
     const inputModalities = parseInputModalities(readPath(entry, 'architecture', 'input_modalities'))
     if (inputModalities) model.inputModalities = inputModalities
@@ -172,7 +170,7 @@ export interface LlmChatMessage {
   content: string | LlmContentPart[]
 }
 
-/** OpenAI-style structured-output directive. Vendor support varies (DeepSeek 400s on `json_schema`, only takes `json_object`), so still instruct JSON via the system prompt and parse defensively. */
+/** OpenAI-style structured-output directive; vendor support varies, so still instruct JSON in the system prompt and parse defensively. */
 export type ChatCompletionResponseFormat =
   | { type: 'json_object' }
   | {
@@ -219,81 +217,25 @@ export function classifyMediaRejection(err: unknown): 'video' | 'image' | 'paylo
   return /image|vision|multi-?modal/.test(text) ? 'image' : null
 }
 
-/**
- * POST `${base}/chat/completions` and return the first choice's `content`.
- *
- * Streaming is intentionally not enabled (full text in one shot). Throws Error
- * with user-readable messages; AbortError is propagated untouched.
- */
+/** POST `${base}/chat/completions` without streaming and return the first choice's `content`; throws user-readable Errors, AbortError untouched. */
 export async function chatCompletion(opts: ChatCompletionOptions): Promise<string> {
-  const trimmedBase = normalizeBase(opts.base)
-  if (!trimmedBase) throw new Error('请填写 API 地址')
-  if (!opts.apiKey.trim()) throw new Error('请填写 API Key')
+  const base = connectionBase(opts.base, opts.apiKey)
   if (!opts.model.trim()) throw new Error('请选择模型')
   if (opts.messages.length === 0) throw new Error('消息内容不能为空')
-
-  let url: string
-  try {
-    url = new URL(`${trimmedBase}/chat/completions`).toString()
-  } catch {
-    throw new Error('API 地址格式无效')
-  }
-
   // `stream: false` is explicit to defeat proxies/vendors that default to streaming.
-  const body: Record<string, unknown> = {
+  const body = {
     model: opts.model.trim(),
     messages: opts.messages,
     temperature: opts.temperature ?? 0.7,
     stream: false,
+    ...(opts.maxTokens !== undefined && { max_tokens: opts.maxTokens }),
+    ...(opts.responseFormat && { response_format: opts.responseFormat }),
   }
-  if (opts.maxTokens !== undefined) body.max_tokens = opts.maxTokens
-  if (opts.responseFormat) body.response_format = opts.responseFormat
-
-  let res: Response
-  try {
-    res = await gmFetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${opts.apiKey.trim()}`,
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        'HTTP-Referer': GITHUB_URL,
-        'X-Title': PROJECT_NAME,
-        'X-OpenRouter-Title': PROJECT_NAME,
-        'X-OpenRouter-Categories': 'roleplay',
-      },
-      body: JSON.stringify(body),
-      signal: opts.signal,
-      timeout: CHAT_TIMEOUT_MS,
-    })
-  } catch (err) {
-    // AbortError is a DOMException; let it propagate so callers see "cancelled" not "network died".
-    if (err instanceof DOMException && err.name === 'AbortError') throw err
-    if (err instanceof DOMException && err.name === 'TimeoutError' && !opts.signal?.aborted) {
-      throw new Error(`请求超时（${CHAT_TIMEOUT_MS / 1000} 秒）`)
-    }
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`网络请求失败：${msg}`)
-  }
-
-  if (!res.ok) {
-    let detail = ''
-    try {
-      const text = await res.text()
-      detail = text ? `: ${text.slice(0, 200)}` : ''
-    } catch {
-      // body read errors don't matter — status code alone is enough
-    }
-    throw new Error(`HTTP ${res.status} ${res.statusText}${detail}`)
-  }
-
-  let json: unknown
-  try {
-    json = await res.json()
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    throw new Error(`返回内容不是合法 JSON：${msg}`)
-  }
+  const json = await requestJson(base, '/chat/completions', opts.apiKey, {
+    body,
+    signal: opts.signal,
+    timeout: CHAT_TIMEOUT_MS,
+  })
 
   const promptTokens = readPath(json, 'usage', 'prompt_tokens')
   if (typeof promptTokens === 'number') opts.onPromptTokens?.(promptTokens)

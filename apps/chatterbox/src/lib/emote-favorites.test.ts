@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import type { BilibiliEmoticon, BilibiliEmoticonPackage, FavoriteEmote } from '../types'
 
-import { isFavorite, resolveFavorite, toFavoriteSnapshot, toggleFavorite } from './emote-favorites'
+import { isFavorite, resolveFavorite, toggleFavorite } from './emote-favorites'
 
 /** Pure functions of (list, packages), so favorites logic is testable without a browser or GM storage. */
 
@@ -21,30 +21,6 @@ function pkg(emoticons: BilibiliEmoticon[]): BilibiliEmoticonPackage {
   return { pkg_id: 1, pkg_name: 'pack', pkg_type: 1, pkg_descript: '', emoticons }
 }
 
-describe('toFavoriteSnapshot', () => {
-  test('keeps only the renderable fields, dropping volatile permission metadata', () => {
-    const snap = toFavoriteSnapshot(
-      emote({
-        emoticon_unique: 'official_1',
-        url: 'https://x/u.png',
-        emoji: '[A]',
-        descript: 'A',
-        // Volatile: re-read from live cache so a favorited locked emote unlocks later.
-        perm: 0,
-        emoticon_id: 99,
-        unlock_show_text: '舰长',
-      })
-    )
-
-    expect(snap).toEqual({
-      emoticon_unique: 'official_1',
-      url: 'https://x/u.png',
-      emoji: '[A]',
-      descript: 'A',
-    })
-  })
-})
-
 describe('isFavorite', () => {
   const list: FavoriteEmote[] = [{ emoticon_unique: 'official_1', url: 'u', emoji: '[A]' }]
 
@@ -62,6 +38,31 @@ describe('isFavorite', () => {
 })
 
 describe('toggleFavorite', () => {
+  test('snapshots only the renderable fields, dropping volatile permission metadata', () => {
+    const snap = toggleFavorite(
+      [],
+      emote({
+        emoticon_unique: 'official_1',
+        url: 'https://x/u.png',
+        emoji: '[A]',
+        descript: 'A',
+        // Volatile: re-read from live cache so a favorited locked emote unlocks later.
+        perm: 0,
+        emoticon_id: 99,
+        unlock_show_text: '舰长',
+      })
+    )
+
+    expect(snap).toEqual([
+      {
+        emoticon_unique: 'official_1',
+        url: 'https://x/u.png',
+        emoji: '[A]',
+        descript: 'A',
+      },
+    ])
+  })
+
   test('appends a trimmed snapshot when the emote is not yet favorited', () => {
     const result = toggleFavorite([], emote({ emoticon_unique: 'official_1', emoji: '[A]', perm: 0 }))
 
@@ -107,8 +108,8 @@ describe('resolveFavorite', () => {
   const packages = [pkg([emote({ emoticon_unique: 'official_1' }), emote({ emoticon_unique: 'room_100_5', perm: 0 })])]
 
   test('available — returns the live emote when present in the current packages', () => {
-    const { status, live } = resolveFavorite('official_1', packages)
-    expect(status).toBe('available')
+    const { unavailable, live } = resolveFavorite('official_1', packages)
+    expect(unavailable).toBe(false)
     expect(live?.emoticon_unique).toBe('official_1')
   })
 
@@ -119,14 +120,14 @@ describe('resolveFavorite', () => {
   })
 
   test('unavailable — a room emote absent from the loaded packages (gray it out)', () => {
-    const { status, live } = resolveFavorite('room_777_9', packages)
-    expect(status).toBe('unavailable')
+    const { unavailable, live } = resolveFavorite('room_777_9', packages)
+    expect(unavailable).toBe(true)
     expect(live).toBeNull()
   })
 
   test('loading — empty packages must NOT gray favorites out (avoids startup flash)', () => {
-    const { status, live } = resolveFavorite('official_1', [])
-    expect(status).toBe('loading')
+    const { unavailable, live } = resolveFavorite('official_1', [])
+    expect(unavailable).toBe(false)
     expect(live).toBeNull()
   })
 })

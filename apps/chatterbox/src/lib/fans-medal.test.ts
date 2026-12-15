@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import * as signals from '@preact/signals'
 
+import { loadWithMocks } from '../testing/load-with-mocks'
 import * as constants from './const'
 import * as danmakuLimit from './danmaku-limit'
 import * as medalParse from './fans-medal-parse'
@@ -14,44 +15,24 @@ import {
 import * as medalRoom from './fans-medal-room'
 import * as utils from './utils'
 
-const fansMedalSource = await Bun.file(new URL('./fans-medal.ts', import.meta.url)).text()
-let medalModuleId = 0
-
 async function loadFansMedal(fetchImpl: (url: string, init?: RequestInit) => Promise<Response>) {
   medalRoom.resetRoomDisplayedMedals()
   danmakuLimit.resetRoomDanmakuLimits()
-  const storeMock = {
-    cachedRoomId: danmakuLimit.cachedRoomId,
-    cachedStreamerUid: signals.signal<number | null>(null),
-  }
-  const dependencies: Record<string, unknown> = {
-    '@preact/signals': signals,
-    './api': { getCsrfToken: () => 'csrf', getSpmPrefix: () => '444.8' },
-    './const': constants,
-    './fans-medal-parse': medalParse,
-    './fans-medal-room': medalRoom,
-    './log': { appendLog: () => {} },
-    './store': storeMock,
-    './utils': utils,
-    './wbi': { cachedWbiKeys: null, encodeWbi: () => '' },
-  }
-  const key = `__fansMedalTest${++medalModuleId}`
-  Reflect.set(globalThis, key, { fetch: fetchImpl, dependencies })
-  const js = new Bun.Transpiler({ loader: 'ts' })
-    .transformSync(fansMedalSource)
-    .replace(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?/g, (_match, names, path) => {
-      if (!(path in dependencies)) throw new Error(`Unmocked import: ${path}`)
-      return `const {${names}} = globalThis[${JSON.stringify(key)}].dependencies[${JSON.stringify(path)}];`
-    })
-  const code = `const { fetch } = globalThis[${JSON.stringify(key)}];\n${js}`
-  try {
-    const mod: typeof import('./fans-medal') = await import(
-      `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
-    )
-    return mod
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  return loadWithMocks<typeof import('./fans-medal')>(
+    new URL('./fans-medal.ts', import.meta.url),
+    {
+      '@preact/signals': signals,
+      './api': { getCsrfToken: () => 'csrf', getSpmPrefix: () => '444.8' },
+      './const': constants,
+      './fans-medal-parse': medalParse,
+      './fans-medal-room': medalRoom,
+      './log': { appendLog: () => {} },
+      './store': { cachedRoomId: danmakuLimit.cachedRoomId, cachedStreamerUid: signals.signal<number | null>(null) },
+      './utils': utils,
+      './wbi': { cachedWbiKeys: null, encodeWbi: () => '' },
+    },
+    { fetch: fetchImpl }
+  )
 }
 
 function mustNormalize(raw: unknown) {
@@ -65,6 +46,25 @@ async function waitFor(predicate: () => boolean, timeoutMs = 500): Promise<void>
   while (!predicate()) {
     if (Date.now() >= deadline) throw new Error('waitFor timed out')
     await new Promise(r => setTimeout(r, 1))
+  }
+}
+
+/** `getInfoByUser` body whose `data.medal` is `medal`. */
+const infoPayload = (medal: Record<string, unknown>) => ({ code: 0, data: { medal } })
+
+/** B站 success reply carrying `data`. */
+const okReply = (data: Record<string, unknown> = {}) => Response.json({ code: 0, data })
+
+const serverError = () => new Response('err', { status: 500, statusText: 'Server Error' })
+
+type Route = () => Response | Promise<Response>
+
+/** Fetch stub answering `fansMedal/panel` and `getInfoByUser` URLs; anything else gets an empty success. */
+function routeFetch({ panel, info }: { panel?: Route; info?: Route }) {
+  return (url: string) => {
+    if (panel && url.includes('fansMedal/panel')) return Promise.resolve(panel())
+    if (info && url.includes('getInfoByUser')) return Promise.resolve(info())
+    return Promise.resolve(okReply())
   }
 }
 
@@ -238,81 +238,58 @@ describe('parseGetInfoByUserMedal', () => {
   })
 
   it('keeps displayed null when curr_show is null or empty even if curr_weared_v2 is set', () => {
-    const parsed = parseGetInfoByUserMedal({
-      code: 0,
-      data: {
-        medal: {
-          is_weared: true,
-          curr_show: null,
-          curr_weared_v2: {
-            name: '奶糖花',
-            level: 27,
-            color_start: 398668,
-            ruid: 2132180406,
-            is_light: 1,
-          },
-        },
-      },
-    })
+    const parsed = parseGetInfoByUserMedal(
+      infoPayload({
+        is_weared: true,
+        curr_show: null,
+        curr_weared_v2: { name: '奶糖花', level: 27, color_start: 398668, ruid: 2132180406, is_light: 1 },
+      })
+    )
     expect(parsed?.displayed).toBeNull()
     expect(parsed?.weared?.medalName).toBe('奶糖花')
 
-    const emptyShow = parseGetInfoByUserMedal({
-      code: 0,
-      data: { medal: { is_weared: false, curr_show: {}, curr_weared_v2: {} } },
-    })
+    const emptyShow = parseGetInfoByUserMedal(infoPayload({ is_weared: false, curr_show: {}, curr_weared_v2: {} }))
     expect(emptyShow).toEqual({ displayed: null, weared: null })
   })
 
   it('reads only v2 colors, falls back for legacy payloads, and handles error codes', () => {
-    const unlit = parseGetInfoByUserMedal({
-      code: 0,
-      data: {
-        medal: {
-          curr_show: {
-            name: '未点亮',
-            level: 11,
-            id: 77,
-            ruid: 88,
-            color_start: 12632256,
-            color_end: 12632256,
-            color_border: 12632256,
-            is_light: 0,
-            guard_level: 3,
-            guard_icon: 'https://i0.hdslb.com/bfs/live/1d16bf0fcc3b1b768d1179d60f1fdbabe6ab4489.png',
-            v2_medal_color_start: '#919298CC',
-            v2_medal_color_end: '#919298CC',
-            v2_medal_color_border: '#919298CC',
-            v2_medal_color_text: '#FFFFFFFF',
-          },
+    const unlit = parseGetInfoByUserMedal(
+      infoPayload({
+        curr_show: {
+          name: '未点亮',
+          level: 11,
+          id: 77,
+          ruid: 88,
+          color_start: 12632256,
+          color_end: 12632256,
+          color_border: 12632256,
+          is_light: 0,
+          guard_level: 3,
+          guard_icon: 'https://i0.hdslb.com/bfs/live/1d16bf0fcc3b1b768d1179d60f1fdbabe6ab4489.png',
+          v2_medal_color_start: '#919298CC',
+          v2_medal_color_end: '#919298CC',
+          v2_medal_color_border: '#919298CC',
+          v2_medal_color_text: '#FFFFFFFF',
         },
-      },
-    })
+      })
+    )
     // B站 draws no guard icon on an unlit medal.
     expect(unlit?.displayed).toMatchObject({ colorStart: '#919298CC', guardIcon: '', isLighted: false, guardLevel: 3 })
 
-    const legacy = parseGetInfoByUserMedal({
-      code: 0,
-      data: {
-        medal: {
-          is_weared: true,
-          curr_weared: { target_id: 42, medal_name: '旧字段', level: 15, target_roomid: 9001 },
-        },
-      },
-    })
+    const legacy = parseGetInfoByUserMedal(
+      infoPayload({
+        is_weared: true,
+        curr_weared: { target_id: 42, medal_name: '旧字段', level: 15, target_roomid: 9001 },
+      })
+    )
     expect(legacy?.displayed?.medalName).toBe('旧字段')
     expect(legacy?.displayed?.roomId).toBe(9001)
     expect(legacy?.displayed?.colorStart).toBe('rgba(151, 158, 189, 0.8)')
     expect(legacy?.weared).toBeUndefined()
 
-    const blankName = parseGetInfoByUserMedal({
-      code: 0,
-      data: {
-        medal: {
-          curr_show: { name: '', medal_name: '兜底名', level: 5, target_id: 123 },
-        },
-      },
-    })
+    const blankName = parseGetInfoByUserMedal(
+      infoPayload({ curr_show: { name: '', medal_name: '兜底名', level: 5, target_id: 123 } })
+    )
     expect(blankName?.displayed?.medalName).toBe('兜底名')
 
     expect(parseGetInfoByUserMedal({ code: -400, message: 'bad request' })).toBeNull()
@@ -372,16 +349,13 @@ describe('isSameFansMedal & room-keyed display', () => {
   it('matches by medalId first and falls back to targetId when curr_weared_v2 omits id', () => {
     const rich = mustNormalize({ medal: { medal_id: 500, target_id: 2132180406, medal_name: '奶糖花', level: 27 } })
     const other = mustNormalize({ medal: { medal_id: 510698, target_id: 1521415, medal_name: '艾薯条', level: 27 } })
-    const v2Worn = parseGetInfoByUserMedal({
-      code: 0,
-      data: {
-        medal: {
-          is_weared: true,
-          curr_show: null,
-          curr_weared_v2: { name: '奶糖花', level: 27, id: 0, ruid: 2132180406 },
-        },
-      },
-    })?.weared
+    const v2Worn = parseGetInfoByUserMedal(
+      infoPayload({
+        is_weared: true,
+        curr_show: null,
+        curr_weared_v2: { name: '奶糖花', level: 27, id: 0, ruid: 2132180406 },
+      })
+    )?.weared
     expect(v2Worn).toBeTruthy()
     expect(isSameFansMedal(rich, v2Worn ?? null)).toBe(true)
     expect(isSameFansMedal(other, v2Worn ?? null)).toBe(false)
@@ -397,17 +371,12 @@ describe('isSameFansMedal & room-keyed display', () => {
       medalRoom.wearedMedal.value = richWorn
 
       medalRoom.applyGetInfoByUserMedal(
-        {
-          code: 0,
-          data: {
-            medal: {
-              is_weared: true,
-              curr_weared: { target_id: 1521415, medal_name: '艾薯条', target_roomid: 81004, level: 27 },
-              curr_weared_v2: { name: '奶糖花', level: 27, id: 0, ruid: 2132180406 },
-              curr_show: { name: '艾薯条', level: 27, id: 510698, ruid: 1521415 },
-            },
-          },
-        },
+        infoPayload({
+          is_weared: true,
+          curr_weared: { target_id: 1521415, medal_name: '艾薯条', target_roomid: 81004, level: 27 },
+          curr_weared_v2: { name: '奶糖花', level: 27, id: 0, ruid: 2132180406 },
+          curr_show: { name: '艾薯条', level: 27, id: 510698, ruid: 1521415 },
+        }),
         { url: 'https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByUser?room_id=99999&from=0' }
       )
 
@@ -434,14 +403,11 @@ describe('isSameFansMedal & room-keyed display', () => {
 describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
   it('fills an empty page-1 list without reviving wearedMedal if takeOff runs mid-fetch, and drops a stale refresh when non-empty', async () => {
     let resolvePanel!: (resp: Response) => void
-    const mod = await loadFansMedal(url => {
-      if (url.includes('fansMedal/panel')) {
-        return new Promise<Response>(r => {
-          resolvePanel = r
-        })
-      }
-      return Promise.resolve(Response.json({ code: 0, data: {} }))
-    })
+    const pendingPanel = () =>
+      new Promise<Response>(r => {
+        resolvePanel = r
+      })
+    const mod = await loadFansMedal(routeFetch({ panel: pendingPanel }))
 
     const initialWorn = mustNormalize({
       medal: { medal_id: 10, medal_name: '牌A', level: 12, wearing_status: 1 },
@@ -453,14 +419,11 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
     expect(medalRoom.wearedMedal.value).toBeNull()
 
     resolvePanel(
-      Response.json({
-        code: 0,
-        data: {
-          total_number: 2,
-          page_info: { current_page: 1, total_page: 2 },
-          special_list: [{ medal: { medal_id: 10, medal_name: '牌A', level: 12, wearing_status: 1 } }],
-          list: [{ medal: { medal_id: 20, medal_name: '牌B', level: 3, wearing_status: 0 } }],
-        },
+      okReply({
+        total_number: 2,
+        page_info: { current_page: 1, total_page: 2 },
+        special_list: [{ medal: { medal_id: 10, medal_name: '牌A', level: 12, wearing_status: 1 } }],
+        list: [{ medal: { medal_id: 20, medal_name: '牌B', level: 3, wearing_status: 0 } }],
       })
     )
     await firstFetch
@@ -470,26 +433,16 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
     expect(mod.fansMedalTotal.value).toBe(2)
     expect(mod.fansMedalHasMore.value).toBe(true)
 
-    const nextMod = await loadFansMedal(url => {
-      if (url.includes('fansMedal/panel')) {
-        return new Promise<Response>(r => {
-          resolvePanel = r
-        })
-      }
-      return Promise.resolve(Response.json({ code: 0, data: {} }))
-    })
+    const nextMod = await loadFansMedal(routeFetch({ panel: pendingPanel }))
     nextMod.fansMedalList.value = [initialWorn]
     const refresh = nextMod.fetchFansMedalPanel(1)
     await nextMod.takeOffFansMedal()
     resolvePanel(
-      Response.json({
-        code: 0,
-        data: {
-          total_number: 1,
-          page_info: { current_page: 1, total_page: 1 },
-          special_list: [],
-          list: [{ medal: { medal_id: 10, medal_name: '牌A', level: 12, wearing_status: 1 } }],
-        },
+      okReply({
+        total_number: 1,
+        page_info: { current_page: 1, total_page: 1 },
+        special_list: [],
+        list: [{ medal: { medal_id: 10, medal_name: '牌A', level: 12, wearing_status: 1 } }],
       })
     )
     await refresh
@@ -513,42 +466,24 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
       id: 0,
       ruid: 2132180406,
     }
+    const route = routeFetch({
+      panel: () =>
+        okReply({
+          total_number: 2,
+          page_info: { current_page: 1, total_page: 1 },
+          special_list: [
+            { medal: { medal_id: 9001, target_id: 2132180406, medal_name: '奶糖花', level: 27, wearing_status: 1 } },
+          ],
+          list: [
+            { medal: { medal_id: 510698, target_id: 1521415, medal_name: '艾薯条', level: 27, wearing_status: 0 } },
+          ],
+        }),
+      info: () =>
+        okReply({ medal: { is_weared: nextIsWeared, curr_show: nextCurrShow, curr_weared_v2: nextCurrWearedV2 } }),
+    })
     const mod = await loadFansMedal(url => {
       requestedUrls.push(url)
-      if (url.includes('fansMedal/panel')) {
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: {
-              total_number: 2,
-              page_info: { current_page: 1, total_page: 1 },
-              special_list: [
-                {
-                  medal: { medal_id: 9001, target_id: 2132180406, medal_name: '奶糖花', level: 27, wearing_status: 1 },
-                },
-              ],
-              list: [
-                { medal: { medal_id: 510698, target_id: 1521415, medal_name: '艾薯条', level: 27, wearing_status: 0 } },
-              ],
-            },
-          })
-        )
-      }
-      if (url.includes('getInfoByUser')) {
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: {
-              medal: {
-                is_weared: nextIsWeared,
-                curr_show: nextCurrShow,
-                curr_weared_v2: nextCurrWearedV2,
-              },
-            },
-          })
-        )
-      }
-      return Promise.resolve(Response.json({ code: 0, data: {} }))
+      return route(url)
     })
 
     danmakuLimit.cachedRoomId.value = 81004
@@ -583,23 +518,19 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
   it('discards stale fetchRoomDisplayedMedal responses superseded by a later fetch or action', async () => {
     let resolveSlow!: (resp: Response) => void
     let infoCalls = 0
-    const mod = await loadFansMedal(url => {
-      if (url.includes('getInfoByUser')) {
-        infoCalls++
-        if (infoCalls === 1) {
-          return new Promise<Response>(r => {
-            resolveSlow = r
-          })
-        }
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: { medal: { is_weared: false, curr_show: { name: '最新', level: 9, id: 2, ruid: 20 } } },
-          })
-        )
-      }
-      return Promise.resolve(Response.json({ code: 0, data: {} }))
-    })
+    const mod = await loadFansMedal(
+      routeFetch({
+        info: () => {
+          infoCalls++
+          if (infoCalls === 1) {
+            return new Promise<Response>(r => {
+              resolveSlow = r
+            })
+          }
+          return okReply({ medal: { is_weared: false, curr_show: { name: '最新', level: 9, id: 2, ruid: 20 } } })
+        },
+      })
+    )
 
     danmakuLimit.cachedRoomId.value = 81004
     const slow = mod.fetchRoomDisplayedMedal()
@@ -607,65 +538,44 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
     await fast
     expect(medalRoom.roomDisplayedMedal.value?.medalName).toBe('最新')
 
-    resolveSlow(
-      Response.json({
-        code: 0,
-        data: { medal: { is_weared: false, curr_show: { name: '过期', level: 1, id: 1, ruid: 10 } } },
-      })
-    )
+    resolveSlow(okReply({ medal: { is_weared: false, curr_show: { name: '过期', level: 1, id: 1, ruid: 10 } } }))
     await slow
     expect(medalRoom.roomDisplayedMedal.value?.medalName).toBe('最新')
   })
 
   it('after a wear/takeOff, lets non-authoritative replies seed only unrecorded rooms', async () => {
-    const mod = await loadFansMedal(url => {
-      if (url.includes('fansMedal/panel')) {
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: {
-              total_number: 2,
-              page_info: { current_page: 1, total_page: 1 },
-              special_list: [],
-              list: [
-                { medal: { medal_id: 10, target_id: 100, medal_name: '牌A', level: 5, wearing_status: 1 } },
-                { medal: { medal_id: 20, target_id: 200, medal_name: '牌B', level: 6, wearing_status: 0 } },
-              ],
+    const mod = await loadFansMedal(
+      routeFetch({
+        panel: () =>
+          okReply({
+            total_number: 2,
+            page_info: { current_page: 1, total_page: 1 },
+            special_list: [],
+            list: [
+              { medal: { medal_id: 10, target_id: 100, medal_name: '牌A', level: 5, wearing_status: 1 } },
+              { medal: { medal_id: 20, target_id: 200, medal_name: '牌B', level: 6, wearing_status: 0 } },
+            ],
+          }),
+        info: () =>
+          okReply({
+            medal: {
+              is_weared: true,
+              curr_show: { name: '牌B', level: 6, id: 20, ruid: 200 },
+              curr_weared_v2: { name: '牌B', level: 6, id: 20, ruid: 200 },
             },
-          })
-        )
-      }
-      if (url.includes('getInfoByUser')) {
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: {
-              medal: {
-                is_weared: true,
-                curr_show: { name: '牌B', level: 6, id: 20, ruid: 200 },
-                curr_weared_v2: { name: '牌B', level: 6, id: 20, ruid: 200 },
-              },
-            },
-          })
-        )
-      }
-      return Promise.resolve(Response.json({ code: 0, data: {} }))
-    })
+          }),
+      })
+    )
 
     danmakuLimit.cachedRoomId.value = 81004
     await mod.fetchFansMedalPanel(1)
     expect(medalRoom.wearedMedal.value?.medalId).toBe(10)
 
-    const wornA = {
-      code: 0,
-      data: {
-        medal: {
-          is_weared: true,
-          curr_show: { name: '牌A', level: 5, id: 10, ruid: 100 },
-          curr_weared_v2: { name: '牌A', level: 5, id: 10, ruid: 100 },
-        },
-      },
-    }
+    const wornA = infoPayload({
+      is_weared: true,
+      curr_show: { name: '牌A', level: 5, id: 10, ruid: 100 },
+      curr_weared_v2: { name: '牌A', level: 5, id: 10, ruid: 100 },
+    })
     // B站's own replies count fully until the user changes medals.
     expect(medalRoom.applyGetInfoByUserMedal(wornA, { roomId: 81004 })).toBe('applied')
 
@@ -693,10 +603,7 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
   it('loads every remaining page for search, stopping at a page that fails or adds nothing', async () => {
     const entry = (id: number) => ({ medal: { medal_id: id, medal_name: `牌${id}`, level: 1 } })
     const pageOf = (page: number, ids: number[], totalPage: number) =>
-      Response.json({
-        code: 0,
-        data: { list: ids.map(entry), page_info: { current_page: page, total_page: totalPage } },
-      })
+      okReply({ list: ids.map(entry), page_info: { current_page: page, total_page: totalPage } })
     const pageParam = (url: string) => Number(new URL(url).searchParams.get('page'))
 
     const complete = await loadFansMedal(url => {
@@ -720,9 +627,7 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
     expect(requested).toEqual([1, 2])
 
     const failing = await loadFansMedal(url =>
-      Promise.resolve(
-        pageParam(url) === 1 ? pageOf(1, [1, 2], 3) : new Response('err', { status: 500, statusText: 'Server Error' })
-      )
+      Promise.resolve(pageParam(url) === 1 ? pageOf(1, [1, 2], 3) : serverError())
     )
     await failing.fetchFansMedalPanel(1)
     await failing.fetchAllFansMedals()
@@ -733,20 +638,15 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
   it('retries a failed post-wear room refresh the next time the switcher refreshes', async () => {
     let infoOk = true
     let currShow = { name: '牌A', level: 5, id: 10, ruid: 100 }
-    const mod = await loadFansMedal(url => {
-      if (url.includes('getInfoByUser')) {
-        if (!infoOk) return Promise.resolve(new Response('err', { status: 500, statusText: 'Server Error' }))
-        return Promise.resolve(
-          Response.json({
-            code: 0,
-            data: { medal: { is_weared: true, curr_show: currShow, curr_weared_v2: currShow } },
-          })
-        )
-      }
-      return Promise.resolve(
-        Response.json({ code: 0, data: { list: [], page_info: { current_page: 1, total_page: 1 } } })
-      )
-    })
+    const mod = await loadFansMedal(
+      routeFetch({
+        panel: () => okReply({ list: [], page_info: { current_page: 1, total_page: 1 } }),
+        info: () =>
+          infoOk
+            ? okReply({ medal: { is_weared: true, curr_show: currShow, curr_weared_v2: currShow } })
+            : serverError(),
+      })
+    )
 
     danmakuLimit.cachedRoomId.value = 81004
     await mod.fetchRoomDisplayedMedal()
@@ -768,13 +668,10 @@ describe('fansMedalPanel, wear/takeOff & fetchRoomDisplayedMedal', () => {
   it('sets fansMedalError when fetchRoomDisplayedMedal fails or returns invalid data, and clears it on success', async () => {
     let mode: 'http500' | 'badcode' | 'ok' = 'http500'
     const mod = await loadFansMedal(() => {
-      if (mode === 'http500') return Promise.resolve(new Response('err', { status: 500, statusText: 'Server Error' }))
+      if (mode === 'http500') return Promise.resolve(serverError())
       if (mode === 'badcode') return Promise.resolve(Response.json({ code: -400, message: '参数错误' }))
       return Promise.resolve(
-        Response.json({
-          code: 0,
-          data: { medal: { is_weared: false, curr_show: { name: '恢复', level: 2, id: 5, ruid: 50 } } },
-        })
+        okReply({ medal: { is_weared: false, curr_show: { name: '恢复', level: 2, id: 5, ruid: 50 } } })
       )
     })
 

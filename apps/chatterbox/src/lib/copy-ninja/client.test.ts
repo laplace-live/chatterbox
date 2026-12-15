@@ -1,13 +1,14 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
-import type { BunPlugin } from 'bun'
 
 import { startKakashiServer } from '../../../../kakashi-server/src/server'
+import { bundle, importFresh } from '../../testing/bundle'
 
 const ROOM = 100
 const OTHER_ROOM = 200
 const LIB = join(import.meta.dir, '..')
 const ENTRY = join(import.meta.dir, '__harness__.ts')
+const GM = join(import.meta.dir, '__gm__.ts')
 
 interface SentItem {
   message: string
@@ -111,41 +112,18 @@ async function loadClient(uid: string, gm: Record<string, unknown>): Promise<Har
     [join(LIB, 'page-visibility.ts')]: `
       export const isTabHidden = () => false
     `,
+    [GM]: `
+      const values = new Map(Object.entries(${JSON.stringify(gm)}))
+      export const GM_getValue = (key, fallback) => (values.has(key) ? values.get(key) : fallback)
+      export const GM_setValue = (key, value) => values.set(key, value)
+      export const GM_deleteValue = key => values.delete(key)
+      export const GM_addValueChangeListener = () => 0
+      export const GM_info = { script: { version: 'test' } }
+    `,
   }
-  const gmStub: BunPlugin = {
-    name: 'gm-stub',
-    setup(build) {
-      build.onResolve({ filter: /^\$$/ }, () => ({ path: 'gm', namespace: 'gm-stub' }))
-      build.onLoad({ filter: /.*/, namespace: 'gm-stub' }, () => ({
-        loader: 'js',
-        contents: `
-          const values = new Map(Object.entries(${JSON.stringify(gm)}))
-          export const GM_getValue = (key, fallback) => (values.has(key) ? values.get(key) : fallback)
-          export const GM_setValue = (key, value) => values.set(key, value)
-          export const GM_deleteValue = key => values.delete(key)
-          export const GM_addValueChangeListener = () => 0
-          export const GM_info = { script: { version: 'test' } }
-        `,
-      }))
-    },
-  }
-  const result = await Bun.build({
-    entrypoints: [ENTRY],
-    files,
-    plugins: [gmStub],
-    target: 'bun',
-    // Bun has no DOM; give the bundle its own `document`/`location` instead of touching globals other tests share.
-    banner: [
-      'const __harnessDocument = { addEventListener() {}, removeEventListener() {} };',
-      'const __harnessLocation = { assign() {} };',
-    ].join('\n'),
-    define: { document: '__harnessDocument', location: '__harnessLocation' },
-  })
-  const output = result.outputs[0]
-  if (!result.success || !output) throw new AggregateError(result.logs, 'harness build failed')
-  const harness: Harness = await import(
-    `data:text/javascript;base64,${Buffer.from(await output.text()).toString('base64')}`
-  )
+  // Bun has no DOM; give the bundle its own `document`/`location` instead of touching globals other tests share.
+  const prelude = 'const document = { addEventListener() {}, removeEventListener() {} }, location = { assign() {} };\n'
+  const harness = await importFresh<Harness>(prelude + (await bundle(ENTRY, files, [[/^\$$/, GM]])))
   clients.push(harness)
   return harness
 }

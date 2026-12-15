@@ -1,41 +1,35 @@
-import { cn } from 'cn'
+import type { Signal } from '@preact/signals'
 import type { ComponentChildren, InputHTMLAttributes } from 'preact'
 
 import { Label } from './label'
 
-type CheckboxBase = Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'children' | 'class' | 'className' | 'role'>
-
-export interface CheckboxProps extends CheckboxBase {
-  // Inline label; nested in <label> so clicks toggle even without an `id`.
-  label?: ComponentChildren
-  className?: string
+export interface CheckboxProps
+  extends Omit<InputHTMLAttributes<HTMLInputElement>, 'type' | 'children' | 'class' | 'className' | 'role'> {
+  /** Inline label; the input nests in its `<label>` so clicks toggle even without an `id`. */
+  label: ComponentChildren
+  /** Two-way binds `checked` to this signal, in place of `checked` + `onInput`. */
+  bind?: Signal<boolean>
 }
 
-const LABEL_WRAP_CLASS = 'inline-flex items-center gap-1 cursor-pointer'
-
-export function Checkbox({ label, id, disabled, className, ...props }: CheckboxProps) {
-  const input = (
-    <input
-      type='checkbox'
-      id={id}
-      disabled={disabled}
-      class={cn(
-        'm-0 accent-brand',
-        'cursor-pointer disabled:cursor-not-allowed',
-        // Override app.tsx's dialog-wide `input { border }` that boxes the checkbox.
-        'border-none',
-        'focus-visible:outline focus-visible:outline-offset-1 focus-visible:outline-brand focus-visible:outline-solid',
-        className
-      )}
-      {...props}
-    />
-  )
-
-  if (label === undefined || label === null || label === false) return input
-
+export function Checkbox({ label, id, disabled, bind, ...props }: CheckboxProps) {
+  const bound: Pick<CheckboxProps, 'checked' | 'onInput'> = bind
+    ? {
+        checked: bind.value,
+        onInput: e => {
+          bind.value = e.currentTarget.checked
+        },
+      }
+    : {}
   return (
-    <Label htmlFor={id} disabled={!!disabled} className={LABEL_WRAP_CLASS}>
-      {input}
+    <Label htmlFor={id} disabled={!!disabled} className='inline-flex cursor-pointer items-center gap-1'>
+      <input
+        type='checkbox'
+        id={id}
+        disabled={disabled}
+        class='m-0 cursor-pointer border-none accent-brand focus-visible:outline focus-visible:outline-offset-1 focus-visible:outline-brand focus-visible:outline-solid disabled:cursor-not-allowed'
+        {...bound}
+        {...props}
+      />
       {label}
     </Label>
   )

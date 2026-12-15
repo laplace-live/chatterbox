@@ -249,13 +249,8 @@ export function parseServerMessage(raw: unknown): ServerMessage | null {
     case 'roster': {
       const { members, masterRoomId } = raw
       if (!Array.isArray(members) || !isNullableRoomId(masterRoomId)) return null
-      const parsed: Member[] = []
-      for (const member of members) {
-        const m = parseMember(member)
-        if (!m) return null
-        parsed.push(m)
-      }
-      return { type: 'roster', members: parsed, masterRoomId }
+      const parsed = members.map(parseMember)
+      return parsed.every(member => member !== null) ? { type: 'roster', members: parsed, masterRoomId } : null
     }
     case 'action': {
       const { eventId, from } = raw

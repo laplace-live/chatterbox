@@ -5,7 +5,7 @@ import { applyGetInfoByUserDanmakuLength } from './danmaku-limit'
 import { isEmoticonUnique } from './emoticon'
 import { applyGetInfoByUserMedal } from './fans-medal-room'
 import { availableDanmakuColors, cachedEmoticonPackages, cachedRoomId, cachedStreamerUid } from './store'
-import { extractRoomNumber, readPath } from './utils'
+import { errorMessage, extractRoomNumber, readPath } from './utils'
 import { cachedWbiKeys, encodeWbi } from './wbi'
 
 /** Default Bilibili danmaku color palette (used when room config not loaded). */
@@ -35,8 +35,7 @@ function getCookie(name: string): string | undefined {
 
 /** Gets the spm_prefix value from the meta tag for web_location. */
 export function getSpmPrefix(): string {
-  const metaTag = document.querySelector('meta[name="spm_prefix"]')
-  return metaTag?.getAttribute('content') ?? '444.8'
+  return document.querySelector('meta[name="spm_prefix"]')?.getAttribute('content') ?? '444.8'
 }
 
 /** Gets the CSRF token from browser cookies (bili_jct). */
@@ -60,41 +59,29 @@ export async function fetchSelfUname(): Promise<string | null> {
   }
 }
 
-/** Fetches the real room ID for a Bilibili live room from the API. */
-export async function getRoomId(url = window.location.href): Promise<number> {
-  const shortUid = extractRoomNumber(url)
-
-  const room = await fetch(`${BASE_URL.BILIBILI_ROOM_INIT}?id=${shortUid}`, {
-    method: 'GET',
-    credentials: 'include',
-  })
-
-  if (!room.ok) {
-    throw new Error(`HTTP ${room.status}: ${room.statusText}`)
-  }
-
-  const roomData: { data: { room_id: number; uid: number } } = await room.json()
-  cachedStreamerUid.value = roomData.data.uid
-  return roomData.data.room_id
+/** JSON body of a GET sent with cookies; throws on a non-2xx status. The body's shape is trusted, not checked. */
+async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const resp = await fetch(url, { method: 'GET', credentials: 'include', ...init })
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
+  return resp.json()
 }
 
-/** Returns the cached room ID, fetching and caching it if needed. */
+/** Returns the cached room ID, else fetches (and caches) the real one for the URL's room number. */
 export async function ensureRoomId(): Promise<number> {
-  let roomId = cachedRoomId.value
-  if (roomId === null) {
-    roomId = await getRoomId()
-    cachedRoomId.value = roomId
-  }
-  return roomId
+  const cached = cachedRoomId.value
+  if (cached !== null) return cached
+  const room = await getJson<{ data: { room_id: number; uid: number } }>(
+    `${BASE_URL.BILIBILI_ROOM_INIT}?id=${extractRoomNumber(window.location.href)}`
+  )
+  cachedStreamerUid.value = room.data.uid
+  cachedRoomId.value = room.data.room_id
+  return room.data.room_id
 }
 
 export async function fetchEmoticons(roomId: number): Promise<void> {
-  const resp = await fetch(`${BASE_URL.BILIBILI_GET_EMOTICONS}?platform=pc&room_id=${roomId}`, {
-    method: 'GET',
-    credentials: 'include',
-  })
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-  const json: BilibiliGetEmoticonsResponse = await resp.json()
+  const json = await getJson<BilibiliGetEmoticonsResponse>(
+    `${BASE_URL.BILIBILI_GET_EMOTICONS}?platform=pc&room_id=${roomId}`
+  )
   if (json?.code === 0 && json.data?.data) {
     // 把傻逼b豆表情移除（pkg_id === 100）
     cachedEmoticonPackages.value = json.data.data.filter(pkg => pkg.pkg_id !== 100)
@@ -103,13 +90,9 @@ export async function fetchEmoticons(roomId: number): Promise<void> {
 
 /** Fallback `getInfoByUser` fetch (danmaku cap, fans medal) when `fetch-hijack` missed the page's initial request (e.g. `vite dev`). */
 export async function fetchDanmakuMaxLength(roomId: number): Promise<void> {
-  const resp = await fetch(`${BASE_URL.BILIBILI_GET_INFO_BY_USER}?room_id=${roomId}`, {
-    method: 'GET',
-    credentials: 'include',
+  const json = await getJson<unknown>(`${BASE_URL.BILIBILI_GET_INFO_BY_USER}?room_id=${roomId}`, {
     signal: AbortSignal.timeout(5000),
   })
-  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-  const json: unknown = await resp.json()
   applyGetInfoByUserDanmakuLength(json, { roomId })
   applyGetInfoByUserMedal(json, { roomId })
 }
@@ -127,7 +110,7 @@ export interface SendDanmakuResult {
 
 /** Sends a single danmaku message to the Bilibili live room. */
 export async function sendDanmaku(message: string, roomId: number, csrfToken: string): Promise<SendDanmakuResult> {
-  const emoticon = isEmoticonUnique(message)
+  const isEmoticon = isEmoticonUnique(message)
 
   const form = new FormData()
   form.append('bubble', '2')
@@ -146,62 +129,35 @@ export async function sendDanmaku(message: string, roomId: number, csrfToken: st
   form.append('csrf', csrfToken)
   form.append('csrf_token', csrfToken)
 
-  if (emoticon) {
+  if (isEmoticon) {
     form.append('dm_type', '1')
     // Bilibili's API requires this empty object.
     form.append('emoticon_options', '{}')
   }
 
   try {
-    let query = ''
-    if (cachedWbiKeys) {
-      query = encodeWbi(
-        {
-          web_location: getSpmPrefix(),
-        },
-        cachedWbiKeys
-      )
-    }
-
-    const url = `${BASE_URL.BILIBILI_MSG_SEND}?${query}`
-    const resp = await fetch(url, {
+    const query = cachedWbiKeys ? encodeWbi({ web_location: getSpmPrefix() }, cachedWbiKeys) : ''
+    const resp = await fetch(`${BASE_URL.BILIBILI_MSG_SEND}?${query}`, {
       method: 'POST',
       credentials: 'include',
       body: form,
     })
-
     const json: { code?: number; message?: string; msg?: string } = await resp.json()
-
     if ((json.code !== undefined && json.code !== 0) || json.message) {
-      return {
-        success: false,
-        message,
-        isEmoticon: emoticon,
-        error: json.message || json.msg || `code ${json.code}`,
-        rejected: true,
-      }
+      const error = json.message || json.msg || `code ${json.code}`
+      return { success: false, message, isEmoticon, error, rejected: true }
     }
-
-    return {
-      success: true,
-      message,
-      isEmoticon: emoticon,
-    }
+    return { success: true, message, isEmoticon }
   } catch (err) {
-    return {
-      success: false,
-      message,
-      isEmoticon: emoticon,
-      error: err instanceof Error ? err.message : String(err),
-    }
+    return { success: false, message, isEmoticon, error: errorMessage(err) }
   }
 }
 
-/** Sets the danmaku display mode (e.g. '1' = scroll); errors swallowed as best-effort. */
-export async function setDanmakuMode(roomId: number, csrfToken: string, mode: string): Promise<void> {
+/** Saves one of this room's danmaku settings (`mode` or `color`); errors swallowed as best-effort. */
+async function setDanmakuConfig(roomId: number, csrfToken: string, name: string, value: string): Promise<void> {
   const form = new FormData()
   form.append('room_id', String(roomId))
-  form.append('mode', mode)
+  form.append(name, value)
   form.append('csrf_token', csrfToken)
   form.append('csrf', csrfToken)
   form.append('visit_id', '')
@@ -210,21 +166,16 @@ export async function setDanmakuMode(roomId: number, csrfToken: string, mode: st
   } catch {
     // non-critical
   }
+}
+
+/** Sets the danmaku display mode (e.g. '1' = scroll); errors swallowed as best-effort. */
+export async function setDanmakuMode(roomId: number, csrfToken: string, mode: string): Promise<void> {
+  await setDanmakuConfig(roomId, csrfToken, 'mode', mode)
 }
 
 /** Applies a random danmaku color from the room palette (or default); errors swallowed as best-effort. */
 export async function setRandomDanmakuColor(roomId: number, csrfToken: string): Promise<void> {
   const colorSet = availableDanmakuColors.value ?? DEFAULT_DANMAKU_COLORS
   const color = colorSet[Math.floor(Math.random() * colorSet.length)] ?? '0xffffff'
-  const form = new FormData()
-  form.append('room_id', String(roomId))
-  form.append('color', color)
-  form.append('csrf_token', csrfToken)
-  form.append('csrf', csrfToken)
-  form.append('visit_id', '')
-  try {
-    await fetch(BASE_URL.BILIBILI_MSG_CONFIG, { method: 'POST', credentials: 'include', body: form })
-  } catch {
-    // non-critical
-  }
+  await setDanmakuConfig(roomId, csrfToken, 'color', color)
 }

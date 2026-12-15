@@ -198,6 +198,31 @@ async function startRoom(bus: GmBus, enabled: Signal<boolean>, options: RoomOpti
   return { enqueue, posted, tryAiEvasion, stop: relay.stopLaplaceChatRelay, hide: () => pagehide() }
 }
 
+/** A dashboard, then one room tab with `options`, sharing `bus` and an enabled setting. */
+async function startRelay(options: RoomOptions = {}, bus = createGmBus()) {
+  const enabled = signal(true)
+  const dashboard = await startDashboard(bus, enabled)
+  const room = await startRoom(bus, enabled, options)
+  return { bus, enabled, dashboard, room }
+}
+
+/** A dashboard played by hand against the one room tab on `bus`: it lists requests under its own key and rings. */
+function handDashboard(bus: GmBus) {
+  const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
+  const tabId = tabKey.slice(relayState.TAB_KEY_PREFIX.length)
+  const gm = bus.tab()
+  const requestsKey = `${relayState.REQUESTS_KEY_PREFIX}b1`
+  const expiresAt = Date.now() + 5000
+  return {
+    requestsKey,
+    request: (id: string, text: string) => ({ id, tabId, roomId: ROOM_ID, text, wrapBrackets: true, expiresAt }),
+    list: (...requests: relayState.RelayRequest[]) => gm.GM_setValue(requestsKey, requests),
+    ring: (label: string) => gm.GM_setValue(relayState.RING_KEY, label),
+    /** The room tab's outcomes as it last wrote them. */
+    outcomes: () => relayState.readRoomTabState(bus.store.get(tabKey))?.outcomes,
+  }
+}
+
 describe('readRoomTabState', () => {
   test('keeps a tab whose outcomes are partly malformed, minus those outcomes', () => {
     const ok = { status: 'sent', sent: 1, total: 1, at: 5 } satisfies relayState.RelayOutcome
@@ -221,10 +246,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('sends a superchat through the room tab as one bracketed manual danmaku', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled)
+    const { bus, dashboard, room } = await startRelay()
     expect(await dashboard.send('主播晚上好')).toMatchObject({ status: 'sent', sent: 1, total: 1 })
     expect(room.enqueue.mock.calls.map(([message, , , priority, source]) => [message, priority, source])).toEqual([
       ['【主播晚上好】', 2, 'laplace-chat'],
@@ -239,10 +261,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('splits long text at the room cap with every segment bracketed', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled, { maxUnits: 40 })
+    const { dashboard, room } = await startRelay({ maxUnits: 40 })
     const text = '一二三四五六七八九十'.repeat(3)
     expect(await dashboard.send(text)).toMatchObject({ status: 'sent', sent: 2, total: 2 })
     // 40 units minus the 4 the brackets take leaves 18 CJK characters per segment.
@@ -252,10 +271,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('reports a partial send with Bilibili’s reason', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    await startRoom(bus, enabled, {
+    const { dashboard } = await startRelay({
       maxUnits: 8,
       send: message =>
         message.includes('四')
@@ -271,10 +287,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('relays one superchat at a time so split segments never interleave', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled, { maxUnits: 8, sendMs: 30 })
+    const { dashboard, room } = await startRelay({ maxUnits: 8, sendMs: 30 })
     const results = await Promise.all([dashboard.send('甲甲乙乙'), dashboard.send('丙丙丁丁')])
     expect(results).toMatchObject([
       { status: 'sent', total: 2 },
@@ -289,10 +302,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('only the visible tab sends when two tabs show the room', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const hidden = await startRoom(bus, enabled, { hidden: () => true })
+    const { bus, enabled, dashboard, room: hidden } = await startRelay({ hidden: () => true })
     const visible = await startRoom(bus, enabled)
     expect(await dashboard.send('晚上好')).toMatchObject({ status: 'sent' })
     expect(visible.enqueue).toHaveBeenCalledTimes(1)
@@ -300,10 +310,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('survives a manager that coalesces change events', async () => {
-    const bus = createGmBus({ coalesce: true })
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled)
+    const { dashboard, room } = await startRelay({}, createGmBus({ coalesce: true }))
     const results = await Promise.all([dashboard.send('第一条'), dashboard.send('第二条')])
     expect(results).toMatchObject([{ status: 'sent' }, { status: 'sent' }])
     expect(room.enqueue).toHaveBeenCalledTimes(2)
@@ -323,19 +330,13 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('reports no room tab when none shows the room', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled)
+    const { dashboard, room } = await startRelay()
     expect(await dashboard.send('晚上好', 2002)).toMatchObject({ status: 'no-room-tab' })
     expect(room.enqueue).not.toHaveBeenCalled()
   })
 
   test('a stopped tab drops out of discovery', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled)
+    const { bus, dashboard, room } = await startRelay()
     room.stop()
     expect(await dashboard.send('晚上好')).toMatchObject({ status: 'no-room-tab' })
     expect([...bus.store.keys()].some(key => key.startsWith(relayState.TAB_KEY_PREFIX))).toBe(false)
@@ -385,40 +386,26 @@ describe('LAPLACE Chat relay', () => {
   test('keeps a finished outcome until the dashboard delists its request', async () => {
     const bus = createGmBus()
     await startRoom(bus, signal(true))
-    const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
-    const other = bus.tab()
-    const requestsKey = `${relayState.REQUESTS_KEY_PREFIX}b1`
-    const request = {
-      id: 'r1',
-      tabId: tabKey.slice(relayState.TAB_KEY_PREFIX.length),
-      roomId: ROOM_ID,
-      text: '晚上好',
-      wrapBrackets: true,
-      expiresAt: Date.now() + 5000,
-    }
-    other.GM_setValue(requestsKey, [request])
-    other.GM_setValue(relayState.RING_KEY, 'ring 1')
-    const outcomes = () => relayState.readRoomTabState(bus.store.get(tabKey))?.outcomes
-    await waitFor(() => (outcomes()?.r1?.status === 'sent' ? true : undefined))
+    const dashboard = handDashboard(bus)
+    dashboard.list(dashboard.request('r1', '晚上好'))
+    dashboard.ring('ring 1')
+    await waitFor(() => (dashboard.outcomes()?.r1?.status === 'sent' ? true : undefined))
     try {
       // A dashboard kept in the back/forward cache for a while still finds its result.
       setSystemTime(new Date(Date.now() + 60 * 60_000))
-      other.GM_setValue(relayState.RING_KEY, 'ring 2')
+      dashboard.ring('ring 2')
       await new Promise(resolve => setTimeout(resolve, 50))
-      expect(outcomes()?.r1?.status).toBe('sent')
+      expect(dashboard.outcomes()?.r1?.status).toBe('sent')
     } finally {
       setSystemTime()
     }
-    other.GM_setValue(requestsKey, [])
-    other.GM_setValue(relayState.RING_KEY, 'ring 3')
-    await waitFor(() => (outcomes() && !outcomes()?.r1 ? true : undefined))
+    dashboard.list()
+    dashboard.ring('ring 3')
+    await waitFor(() => (dashboard.outcomes() && !dashboard.outcomes()?.r1 ? true : undefined))
   })
 
   test('holds back unsent segments once the setting goes off', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled, { maxUnits: 8, sendMs: 200 })
+    const { enabled, dashboard, room } = await startRelay({ maxUnits: 8, sendMs: 200 })
     const result = dashboard.send('甲甲乙乙丙丙')
     await waitFor(() => (room.enqueue.mock.calls.length > 0 ? true : undefined))
     enabled.value = false
@@ -429,34 +416,25 @@ describe('LAPLACE Chat relay', () => {
   test('keeps a queued send’s outcome however long its request stays listed', async () => {
     const bus = createGmBus()
     await startRoom(bus, signal(true), { maxUnits: 8, sendMs: 300 })
-    const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
-    const tabId = tabKey.slice(relayState.TAB_KEY_PREFIX.length)
-    const other = bus.tab()
-    const expiresAt = Date.now() + 5000
-    other.GM_setValue(`${relayState.REQUESTS_KEY_PREFIX}b1`, [
-      { id: 'r1', tabId, roomId: ROOM_ID, text: '甲甲乙乙', wrapBrackets: true, expiresAt },
-      { id: 'r2', tabId, roomId: ROOM_ID, text: '丙丙', wrapBrackets: true, expiresAt },
-    ])
-    other.GM_setValue(relayState.RING_KEY, 'ring 1')
-    const outcomes = () => relayState.readRoomTabState(bus.store.get(tabKey))?.outcomes
-    await waitFor(() => outcomes()?.r2)
+    const dashboard = handDashboard(bus)
+    dashboard.list(dashboard.request('r1', '甲甲乙乙'), dashboard.request('r2', '丙丙'))
+    dashboard.ring('ring 1')
+    await waitFor(() => dashboard.outcomes()?.r2)
     try {
       setSystemTime(new Date(Date.now() + 11 * 60_000))
-      other.GM_setValue(relayState.RING_KEY, 'ring 2')
+      dashboard.ring('ring 2')
       await new Promise(resolve => setTimeout(resolve, 50))
-      expect(outcomes()?.r2?.status).toBe('accepted')
+      expect(dashboard.outcomes()?.r2?.status).toBe('accepted')
     } finally {
       setSystemTime()
     }
   })
 
   test('keeps a room on the tab still sending its earlier request', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
     let firstVisible = true
-    const first = await startRoom(bus, enabled, { maxUnits: 8, sendMs: 400, hidden: () => !firstVisible })
-    const second = await startRoom(bus, enabled, { maxUnits: 8, sendMs: 400, hidden: () => firstVisible })
+    const slow = { maxUnits: 8, sendMs: 400 }
+    const { bus, enabled, dashboard, room: first } = await startRelay({ ...slow, hidden: () => !firstVisible })
+    const second = await startRoom(bus, enabled, { ...slow, hidden: () => firstVisible })
     const long = dashboard.send('甲甲乙乙丙丙')
     await waitFor(() => (first.enqueue.mock.calls.length > 0 ? true : undefined))
     firstVisible = false
@@ -467,10 +445,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('lets a dashboard whose timers paused hear from a live tab before calling it silent', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    await startRoom(bus, enabled, { maxUnits: 8, sendMs: 400 })
+    const { dashboard } = await startRelay({ maxUnits: 8, sendMs: 400 })
     const progress: number[] = []
     const result = dashboard.client.send(ROOM_ID, '甲甲乙乙', {
       wrapBrackets: true,
@@ -489,38 +464,26 @@ describe('LAPLACE Chat relay', () => {
   test('drops a queued relay once the dashboard stops listing it', async () => {
     const bus = createGmBus()
     const room = await startRoom(bus, signal(true), { maxUnits: 8, sendMs: 300 })
-    const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
-    const tabId = tabKey.slice(relayState.TAB_KEY_PREFIX.length)
-    const other = bus.tab()
-    const requestsKey = `${relayState.REQUESTS_KEY_PREFIX}b1`
-    const expiresAt = Date.now() + 5000
-    const first = { id: 'r1', tabId, roomId: ROOM_ID, text: '甲甲乙乙', wrapBrackets: true, expiresAt }
-    const queued = { id: 'r2', tabId, roomId: ROOM_ID, text: '丙丙', wrapBrackets: true, expiresAt }
-    other.GM_setValue(requestsKey, [first, queued])
-    other.GM_setValue(relayState.RING_KEY, 'ring 1')
-    const outcomes = () => relayState.readRoomTabState(bus.store.get(tabKey))?.outcomes
-    await waitFor(() => outcomes()?.r2)
+    const dashboard = handDashboard(bus)
+    const first = dashboard.request('r1', '甲甲乙乙')
+    dashboard.list(first, dashboard.request('r2', '丙丙'))
+    dashboard.ring('ring 1')
+    await waitFor(() => dashboard.outcomes()?.r2)
     // The dashboard gave up on r2 (or closed) while r1 was still sending.
-    other.GM_setValue(requestsKey, [first])
-    await waitFor(() => (outcomes()?.r2?.status === 'disabled' ? true : undefined))
+    dashboard.list(first)
+    await waitFor(() => (dashboard.outcomes()?.r2?.status === 'disabled' ? true : undefined))
     expect(room.posted).toEqual(['【甲甲】', '【乙乙】'])
   })
 
   test('rejoins discovery after a back/forward-cache restore', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled)
+    const { bus, dashboard, room } = await startRelay()
     room.hide()
     expect([...bus.store.keys()].some(key => key.startsWith(relayState.TAB_KEY_PREFIX))).toBe(false)
     expect(await dashboard.send('晚上好')).toMatchObject({ status: 'sent' })
   })
 
   test('hands AI evasion the same guard as the first attempt', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    const room = await startRoom(bus, enabled, {
+    const { dashboard, room } = await startRelay({
       send: message => ({ success: false, message, isEmoticon: false, error: 'k', rejected: true }),
     })
     expect(await dashboard.send('晚上好')).toMatchObject({ status: 'failed', error: 'k - 包含房间屏蔽词' })
@@ -530,37 +493,23 @@ describe('LAPLACE Chat relay', () => {
   test('never ages out a request list, so a bridge waking from a long sleep keeps its sends', async () => {
     const bus = createGmBus()
     const room = await startRoom(bus, signal(true), { maxUnits: 8, sendMs: 300 })
-    const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
-    const other = bus.tab()
-    const requestsKey = `${relayState.REQUESTS_KEY_PREFIX}b1`
-    const request = {
-      id: 'r1',
-      tabId: tabKey.slice(relayState.TAB_KEY_PREFIX.length),
-      roomId: ROOM_ID,
-      text: '甲甲乙乙',
-      wrapBrackets: true,
-      expiresAt: Date.now() + 5000,
-    }
-    other.GM_setValue(requestsKey, [request])
-    other.GM_setValue(relayState.RING_KEY, 'ring 1')
+    const dashboard = handDashboard(bus)
+    dashboard.list(dashboard.request('r1', '甲甲乙乙'))
+    dashboard.ring('ring 1')
     await waitFor(() => (room.posted.length > 0 ? true : undefined))
     try {
       setSystemTime(new Date(Date.now() + 2 * 60 * 60_000))
-      other.GM_setValue(relayState.RING_KEY, 'ring 2')
-      const outcomes = () => relayState.readRoomTabState(bus.store.get(tabKey))?.outcomes
-      await waitFor(() => (outcomes()?.r1?.status === 'sent' ? true : undefined))
+      dashboard.ring('ring 2')
+      await waitFor(() => (dashboard.outcomes()?.r1?.status === 'sent' ? true : undefined))
       expect(room.posted).toEqual(['【甲甲】', '【乙乙】'])
-      expect(bus.store.has(requestsKey)).toBe(true)
+      expect(bus.store.has(dashboard.requestsKey)).toBe(true)
     } finally {
       setSystemTime()
     }
   })
 
   test('keeps its requests listed while the dashboard sits in the back/forward cache', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    await startRoom(bus, enabled, { maxUnits: 8, sendMs: 300 })
+    const { dashboard } = await startRelay({ maxUnits: 8, sendMs: 300 })
     const progress: number[] = []
     const result = dashboard.client.send(ROOM_ID, '甲甲乙乙', {
       wrapBrackets: true,
@@ -586,10 +535,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('stops when the AI evasion retry is cancelled', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    await startRoom(bus, enabled, {
+    const { dashboard } = await startRelay({
       send: message => ({ success: false, message, isEmoticon: false, error: 'k', rejected: true }),
       evasion: { success: false, cancelled: true },
     })
@@ -599,20 +545,10 @@ describe('LAPLACE Chat relay', () => {
   test('relays a request once even when rings keep re-reading it', async () => {
     const bus = createGmBus()
     const room = await startRoom(bus, signal(true), { sendMs: 30 })
-    const tabKey = [...bus.store.keys()].find(key => key.startsWith(relayState.TAB_KEY_PREFIX)) ?? ''
-    const other = bus.tab()
-    other.GM_setValue(`${relayState.REQUESTS_KEY_PREFIX}b1`, [
-      {
-        id: 'r1',
-        tabId: tabKey.slice(relayState.TAB_KEY_PREFIX.length),
-        roomId: ROOM_ID,
-        text: '晚上好',
-        wrapBrackets: true,
-        expiresAt: Date.now() + 5000,
-      },
-    ])
+    const dashboard = handDashboard(bus)
+    dashboard.list(dashboard.request('r1', '晚上好'))
     for (const n of [1, 2, 3]) {
-      other.GM_setValue(relayState.RING_KEY, `ring ${n}`)
+      dashboard.ring(`ring ${n}`)
       await new Promise(resolve => setTimeout(resolve, 5))
     }
     await new Promise(resolve => setTimeout(resolve, 300))
@@ -620,10 +556,7 @@ describe('LAPLACE Chat relay', () => {
   })
 
   test('forwards per-segment progress before the result', async () => {
-    const bus = createGmBus()
-    const enabled = signal(true)
-    const dashboard = await startDashboard(bus, enabled)
-    await startRoom(bus, enabled, { maxUnits: 8, sendMs: 300 })
+    const { dashboard } = await startRelay({ maxUnits: 8, sendMs: 300 })
     const progress: number[] = []
     const result = await dashboard.client.send(ROOM_ID, '甲甲乙乙丙丙', {
       wrapBrackets: true,

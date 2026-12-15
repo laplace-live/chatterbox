@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { Md5 } from './md5'
+import { md5 } from './md5'
 
 /** Source-of-truth MD5 via Bun's native hasher; verifies our impl on multi-byte UTF-8, not just ASCII. */
 function referenceMd5(str: string): string {
@@ -24,8 +24,8 @@ const inputs: { label: string; value: string }[] = [
   { label: 'url', value: 'https://live.bilibili.com/12345' },
 ]
 
-describe('Md5.hashStr', () => {
+describe('md5', () => {
   test.each(inputs)('matches reference MD5 for $label', ({ value }) => {
-    expect(Md5.hashStr(value)).toBe(referenceMd5(value))
+    expect(md5(value)).toBe(referenceMd5(value))
   })
 })

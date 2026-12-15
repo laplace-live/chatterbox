@@ -19,17 +19,8 @@ export const wearedMedal = signal<FansMedal | null>(null)
 /** Medal id of the in-flight wear/take-off (`-1` for an id-less take-off), else `null`. */
 export const fansMedalActingId = signal<number | null>(null)
 
-let medalChanges = 0
-
-/** Count a successful wear/take-off. */
-export function noteMedalChange(): void {
-  medalChanges++
-}
-
 /** Successful wear/take-offs so far, for spotting replies that raced one. */
-export function medalChangeCount(): number {
-  return medalChanges
-}
+export const medalChanges = { count: 0 }
 
 /**
  * Record `getInfoByUser`'s per-room `curr_show` and global `curr_weared_v2`. After a wear/take-off only our own
@@ -41,7 +32,7 @@ export function applyGetInfoByUserMedal(
 ): 'applied' | 'stale' | 'invalid' {
   if (fansMedalActingId.peek() !== null) return 'stale'
   const roomIds = collectRoomIds(payload, context)
-  const untrusted = !context?.authoritative && medalChanges > 0
+  const untrusted = !context?.authoritative && medalChanges.count > 0
   if (untrusted) {
     const recorded = medalsByRoom.value
     if (roomIds.length === 0 || roomIds.some(id => recorded.has(id))) return 'stale'
@@ -78,5 +69,5 @@ export function resetRoomDisplayedMedals(): void {
   unkeyedDisplayedMedal.value = undefined
   wearedMedal.value = null
   fansMedalActingId.value = null
-  medalChanges = 0
+  medalChanges.count = 0
 }

@@ -11,7 +11,7 @@ import {
   resizeFloatingRect,
   type ViewportSize,
 } from '../lib/floating-input-rect'
-import { describeLlmGap } from '../lib/llm-tasks'
+import { isLlmReady } from '../lib/llm-tasks'
 import { handleNormalSendKeyDown, normalSendPolishing, normalSendPreview } from '../lib/normal-send'
 import { startPointerDrag } from '../lib/pointer-drag'
 import { fasongText, floatingInputMinimized, floatingInputRect, normalSendYolo } from '../lib/store'
@@ -42,12 +42,8 @@ export function FloatingInputBox() {
     activeDragCancelRef.current = null
   }
 
-  useEffect(() => () => cancelActiveDrag(), [])
-
-  // The status bar toggle can hide the box mid-drag.
-  useEffect(() => {
-    if (minimized) cancelActiveDrag()
-  }, [minimized])
+  // Ends a drag on unmount and whenever the status bar toggle hides (or shows) the box.
+  useEffect(() => cancelActiveDrag, [minimized])
 
   useEffect(() => {
     const sync = () => {
@@ -67,7 +63,7 @@ export function FloatingInputBox() {
   if (minimized) return null
 
   const renderRect = clampFloatingRect(dragRect ?? floatingInputRect.value ?? DEFAULT_FLOATING_RECT, viewport)
-  const llmReady = describeLlmGap('normalSend') === null
+  const llmReady = isLlmReady('normalSend')
   const { msgCount, charCount } = normalSendPreview.value
 
   const startDrag =

@@ -5,7 +5,7 @@ import { cloneElement, createContext } from 'preact'
 import { useContext, useEffect, useRef, useState } from 'preact/hooks'
 
 import { moveListFocus } from '../../lib/list-focus'
-import { Popover, type PopoverAlign, PopoverContent, PopoverTrigger } from './popover'
+import { Popover, PopoverContent, PopoverTrigger } from './popover'
 import { Separator } from './separator'
 
 /** Closes the menu after an item runs. */
@@ -18,12 +18,11 @@ export interface DropdownMenuProps {
   trigger: VNode<{ onClick?: (e: MouseEvent) => void }>
   /** Accessible name of the menu. */
   label: string
-  align?: PopoverAlign
   children: ComponentChildren
 }
 
-/** A {@link Popover} holding a list of actions: arrow keys move between items, and running one closes the menu. */
-export function DropdownMenu({ trigger, label, align = 'end', children }: DropdownMenuProps) {
+/** An end-aligned {@link Popover} holding a list of actions: arrow keys move between items, and running one closes the menu. */
+export function DropdownMenu({ trigger, label, children }: DropdownMenuProps) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLSpanElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
@@ -50,7 +49,7 @@ export function DropdownMenu({ trigger, label, align = 'end', children }: Dropdo
           {cloneElement(trigger, { 'aria-haspopup': 'menu', 'aria-expanded': open })}
         </span>
       </PopoverTrigger>
-      <PopoverContent align={align} className='min-w-32 p-1 text-[13px]'>
+      <PopoverContent align='end' className='min-w-32 p-1 text-[13px]'>
         <CloseMenu.Provider value={close}>
           <div ref={listRef} role='menu' aria-label={label} onKeyDown={onKeyDown} class='flex flex-col select-none'>
             {children}

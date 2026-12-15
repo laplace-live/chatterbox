@@ -1,83 +1,31 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
-import type { PcmCaptureOptions } from './pcm-capture'
+import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
+import { bundle, importFresh } from '../../testing/bundle'
 import { WEB_AUDIO_DEVICE_ID } from '../const'
-
-const entry = join(import.meta.dir, '__raw-ws-test-entry__.ts')
-const captureModule = join(import.meta.dir, '__raw-ws-test-capture__.ts')
-let bundle: string
-let loads = 0
-
-beforeAll(async () => {
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: 'bun',
-    files: {
-      [entry]: `
-        export { createDeepgramEngine } from './deepgram-engine'
-        export { createElevenLabsEngine } from './elevenlabs-engine'
-        export { captureState } from './__raw-ws-test-capture__'
-      `,
-      [captureModule]: `
-        export const PCM_SAMPLE_RATE = 16000
-        export const captureState = {
-          starts: 0,
-          stops: 0,
-          aborted: false,
-          lastOptions: null,
-          gate: null,
-        }
-        export async function startPcmCapture(opts) {
-          captureState.starts++
-          captureState.lastOptions = opts
-          if (captureState.gate) {
-            await new Promise((resolve, reject) => {
-              const onAbort = () => {
-                captureState.aborted = true
-                reject(new DOMException('Aborted', 'AbortError'))
-              }
-              opts.signal?.addEventListener('abort', onAbort, { once: true })
-              captureState.gate.then(() => {
-                opts.signal?.removeEventListener('abort', onAbort)
-                resolve()
-              }, reject)
-            })
-          }
-          return { stop() { captureState.stops++ } }
-        }
-      `,
-    },
-    plugins: [
-      {
-        name: 'raw-ws-engines-test',
-        setup(build) {
-          build.onResolve({ filter: /\/(?:pcm-capture|__raw-ws-test-capture__)$/ }, () => ({ path: captureModule }))
-        },
-      },
-    ],
-  })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  bundle = await result.outputs[0].text()
-})
 
 interface RawWsHarness {
   createDeepgramEngine: typeof import('./deepgram-engine').createDeepgramEngine
   createElevenLabsEngine: typeof import('./elevenlabs-engine').createElevenLabsEngine
-  captureState: {
-    starts: number
-    stops: number
-    aborted: boolean
-    lastOptions: PcmCaptureOptions | null
-    gate: Promise<void> | null
-  }
+  captureState: CaptureState
 }
 
-async function load(): Promise<RawWsHarness> {
-  return import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n//${++loads}`).toString('base64')}`)
-}
+const entry = join(import.meta.dir, '__raw-ws-test-entry__.ts')
+const code = await bundle(
+  entry,
+  {
+    [entry]: `
+      export { createDeepgramEngine } from './deepgram-engine'
+      export { createElevenLabsEngine } from './elevenlabs-engine'
+      export { captureState } from './pcm-capture'
+    `,
+  },
+  [[/\/pcm-capture$/, join(import.meta.dir, '../../testing/fake-pcm-capture.ts')]]
+)
+const load = () => importFresh<RawWsHarness>(code)
 
 class FakeWebSocket {
   static readonly CONNECTING = 0
@@ -146,20 +94,24 @@ const tick = async (): Promise<void> => {
   for (let i = 0; i < 8; i++) await Promise.resolve()
 }
 
+/** Start a `provider` engine on a fresh harness; `gated` holds its capture start open like a pending mic prompt. */
+async function start(provider: 'deepgram' | 'elevenlabs', gated: boolean) {
+  const h = await load()
+  h.captureState.rejectOnAbort = true
+  if (gated) h.captureState.gate = new Promise<void>(() => {})
+  const events: SttEngineEvent[] = []
+  const create = provider === 'deepgram' ? h.createDeepgramEngine : h.createElevenLabsEngine
+  const engine = create(params, ev => events.push(ev))
+  engine.start()
+  await tick()
+  return { h, engine, events }
+}
+
 describe('Deepgram and ElevenLabs capture abort propagation', () => {
   test.each(['deepgram', 'elevenlabs'] as const)(
     '%s aborts pending startPcmCapture on stop without emitting AbortError while socket closes',
     async provider => {
-      const h = await load()
-      h.captureState.gate = new Promise<void>(() => {})
-      const events: SttEngineEvent[] = []
-      const engine =
-        provider === 'deepgram'
-          ? h.createDeepgramEngine(params, ev => events.push(ev))
-          : h.createElevenLabsEngine(params, ev => events.push(ev))
-
-      engine.start()
-      await tick()
+      const { h, engine, events } = await start(provider, true)
       const ws = FakeWebSocket.instances[0]
       ws.deferClose = true
       ws.open()
@@ -177,16 +129,7 @@ describe('Deepgram and ElevenLabs capture abort propagation', () => {
   )
 
   test.each(['deepgram', 'elevenlabs'] as const)('%s aborts pending startPcmCapture on cancel', async provider => {
-    const h = await load()
-    h.captureState.gate = new Promise<void>(() => {})
-    const events: SttEngineEvent[] = []
-    const engine =
-      provider === 'deepgram'
-        ? h.createDeepgramEngine(params, ev => events.push(ev))
-        : h.createElevenLabsEngine(params, ev => events.push(ev))
-
-    engine.start()
-    await tick()
+    const { h, engine, events } = await start(provider, true)
     FakeWebSocket.instances[0].open()
     engine.cancel()
     await tick()
@@ -197,15 +140,7 @@ describe('Deepgram and ElevenLabs capture abort propagation', () => {
   test.each(['deepgram', 'elevenlabs'] as const)(
     '%s finishes cleanly without handshake error when stopped before socket opens',
     async provider => {
-      const h = await load()
-      const events: SttEngineEvent[] = []
-      const engine =
-        provider === 'deepgram'
-          ? h.createDeepgramEngine(params, ev => events.push(ev))
-          : h.createElevenLabsEngine(params, ev => events.push(ev))
-
-      engine.start()
-      await tick()
+      const { engine, events } = await start(provider, false)
       await engine.stop()
       expect(events.at(-1)).toEqual({ type: 'finished' })
       expect(events.some(ev => ev.type === 'error')).toBe(false)

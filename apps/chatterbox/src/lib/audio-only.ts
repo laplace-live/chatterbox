@@ -1,24 +1,10 @@
 /**
- * Audio-only mode for bilibili live: the web player has no audio-only
- * toggle (only the mobile app does), so we build one. Non-obvious bits:
- * - `getRoomPlayInfo?only_audio=1` signs `&ptype=1` into FLV URLs so CDN
- *   edges strip video tags on the fly (including `qn=10000` raw rooms).
- * - `stopPlayback()` truly halts the HLS pull (~0.1 req/s); `pause()`
- *   keeps the buffer fed (~2.4 req/s). `reload()` restores it, quality
- *   preserved.
- * - Watchdog re-stops on `blob:` src revert: BLTH's SwitchLiveStreamQuality
- *   re-engages the player, else you'd stream video + audio at once.
- * - Volume/mute captured BEFORE stopPlayback (which nulls getPlayerInfo);
- *   user changes are saved back into B站's player settings, so reloads keep them.
- * - Swaps are make-before-break: the incoming stream starts beside the
- *   outgoing one and only takes over once it's actually playing.
- * - Some CDN edges feed a transcode slower than real time; a stream that
- *   falls behind is swapped for another transcode (`startSupplyCheck`).
+ * Audio-only mode, which B站's web player lacks: `stopPlayback()` halts the native HLS pull (`pause()` keeps fetching)
+ * while a hidden `<audio>` plays the app API's `only_audio=1` FLV via mpegts.js; `reload()` restores video and quality.
  */
 
 import { effect } from '@preact/signals'
-// devDependency, type-only: `typeof Mpegts` mirrors the UMD pinned on
-// `window.mpegts`. Nothing is bundled — we lazy-load the UMD from unpkg.
+// Type-only: the UMD is lazy-loaded from unpkg onto `window.mpegts`; nothing is bundled.
 import type Mpegts from 'mpegts.js'
 
 import { unsafeWindow } from '$'
@@ -33,18 +19,18 @@ import {
 } from './audio-only-supply'
 import { applyAudioOnlyVolume } from './audio-only-volume'
 import { MPEGTS_CDN_URL } from './const'
-import { loadUmdScript } from './load-script'
 import { appendLog } from './log'
 import { isTabHidden } from './page-visibility'
 import {
   AUDIO_EL_ID,
   getPlayerVideo,
-  isNativePlayerStreaming,
+  getStreamingPlayerVideo,
   PLAYER_CONTAINER_SELECTOR,
   resolveLivePlayer,
+  watchPlayerMount,
 } from './player-dom'
 import { audioOnlyActive, audioOnlyMode, audioOnlyMuted, audioOnlyVolume } from './store'
-import { isIpHost, isRecord } from './utils'
+import { errorMessage, isIpHost, isRecord } from './utils'
 
 // Installed by the lazy-loaded UMD; narrowed by `isMpegts`.
 declare global {
@@ -59,9 +45,8 @@ const STYLE_ID = 'lc-audio-only-style'
 // Stream URLs are signed with ~1h expiry; refresh well before that closes.
 const STREAM_REFRESH_MS = 50 * 60 * 1000
 
-// Backoff for reconnecting after the FLV stream dies (stream restart, edge
-// close, URL 403); the last step repeats up to the cap (~8.5 min in total).
-// Bounded: an off-air room would otherwise poll forever.
+// Reconnect backoff after the FLV dies; the last step repeats up to the cap (~8.5 min in total), so an off-air room
+// doesn't poll forever.
 const STREAM_RECOVERY_DELAYS_MS = [2000, 4000, 8000, 15000, 30000]
 const STREAM_RECOVERY_MAX_ATTEMPTS = 20
 
@@ -71,18 +56,13 @@ export const AUTO_ENGAGE_DELAY_MS = 3000
 // Max wait for the incoming stream to start playing before a swap gives up on overlapping.
 const SWAP_TIMEOUT_MS = 10_000
 
+// Hiding the `<video>` also hides the poster it shows after stopPlayback(). B站's streamer cover overlay sits on its own
+// layer and would otherwise stay up over the blank player, covering the label.
 const STYLE = `
-/* Hide the actual video element while audio keeps playing. The static
- * MP4 poster that bilibili's player shows after stopPlayback() also
- * lives inside #live-player, so this rule covers the "stopped" state
- * too without revealing a frozen frame. */
 html.${HTML_FLAG_CLASS} ${PLAYER_CONTAINER_SELECTOR} video {
   visibility: hidden;
 }
 
-/* Visual hint that the player frame is intentionally blank rather than
- * broken: a centered "🎧 仅音频模式" label fades in while the flag is
- * set. Anchored to #live-player so it tracks the player size on resize. */
 html.${HTML_FLAG_CLASS} ${PLAYER_CONTAINER_SELECTOR} {
   position: relative;
 }
@@ -99,24 +79,14 @@ html.${HTML_FLAG_CLASS} ${PLAYER_CONTAINER_SELECTOR}::after {
   z-index: 11;
 }
 
-/* Bilibili overlays a streamer-uploaded cover image (.web-player-video-
- * cover-img-wrap) on top of the video during pre-roll / connection
- * loading. In audio-only mode the video element is hidden but this
- * overlay sits on a separate layer and would otherwise stay visible
- * — obscuring our "🎧 仅音频模式" hint label. Scope to the audio-only
- * flag (matching every other rule in this stylesheet) so we don't
- * hide the cover during normal video playback. */
 html.${HTML_FLAG_CLASS} .web-player-video-cover-img-wrap {
   display: none !important;
 }
 `
 
-/** Minimal shape of bilibili's global `livePlayer` — only the methods we call. */
+/** Minimal shape of B站's global `livePlayer` — only the methods we call. */
 interface LivePlayerLike {
-  getPlayerInfo?: () => {
-    quality?: string
-    volume?: { value?: number; disabled?: boolean }
-  }
+  getPlayerInfo?: () => { volume?: { value?: number; disabled?: boolean } }
   stopPlayback?: () => unknown
   reload?: () => unknown
   /** Set and save the volume (0–100) to B站's player settings; works while stopped. */
@@ -125,94 +95,38 @@ interface LivePlayerLike {
   mute?: (muted: boolean) => unknown
 }
 
+/** The page's `livePlayer`, which activity pages keep on the top frame (see `resolveLivePlayer`). */
 function getLivePlayer(): LivePlayerLike | null {
-  // `unsafeWindow` reaches the page's real window (Tampermonkey sandbox);
-  // `resolveLivePlayer` walks up to the TOP frame since activity pages run
-  // the room in a `/blanc/<id>` iframe with `livePlayer` on the parent.
   return resolveLivePlayer(unsafeWindow)
 }
 
 /**
- * Wait for bilibili's player, resolving `livePlayer` once `stopPlayback`
- * is callable (null on timeout). Closes the cold-start race where our
- * `document-start` engage finishes preflight before bilibili installs the
- * global — waiting up front makes the first disengage `reload()` reliably
- * and avoids a ~1.5s doubled-stream window. A `MutationObserver` on the
- * `<video>` mount plus short setTimeout retries cover the state-lag race
- * where `<video>` exists but `livePlayer` JS state trails by a frame.
- * Caps at ~3s so a room that never mounts a player doesn't block forever.
+ * Wait up to 3 s for a `livePlayer` with a callable `stopPlayback` (null if none): a cold-start engage can beat B站
+ * installing it, and stopping nothing would double the stream until the watchdog's next tick.
  */
-function waitForLivePlayer(maxWaitMs = 3000): Promise<LivePlayerLike | null> {
-  // 100ms × 5 = 500ms grace for the state-lag race before trusting the
-  // observer alone for any later remount.
-  const STATE_LAG_RETRY_MS = 100
-  const MAX_STATE_LAG_RETRIES = 5
+function waitForLivePlayer(): Promise<LivePlayerLike | null> {
+  const ready = getLivePlayer()
+  if (ready?.stopPlayback) return Promise.resolve(ready)
 
   return new Promise(resolve => {
-    // Fast path: player already there.
-    const ready = getLivePlayer()
-    if (ready?.stopPlayback) {
-      resolve(ready)
-      return
-    }
-
-    let observer: MutationObserver | null = null
-    let stateLagTimer: ReturnType<typeof setTimeout> | null = null
-    let timeoutTimer: ReturnType<typeof setTimeout> | null = null
-    let stateLagRetries = 0
-    let settled = false
-
-    const cleanup = (): void => {
-      observer?.disconnect()
-      observer = null
-      if (stateLagTimer !== null) {
-        clearTimeout(stateLagTimer)
-        stateLagTimer = null
-      }
-      if (timeoutTimer !== null) {
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+    // `livePlayer` can trail the `<video>` mount by a frame: retry 5 × 100 ms.
+    const stopWatching = watchPlayerMount(
+      () => {
+        if (!getPlayerVideo()) return 'wait-mount'
+        const player = getLivePlayer()
+        if (!player?.stopPlayback) return 'wait-state'
         clearTimeout(timeoutTimer)
-        timeoutTimer = null
-      }
-    }
-
-    const finish = (value: LivePlayerLike | null): void => {
-      if (settled) return
-      settled = true
-      cleanup()
-      resolve(value)
-    }
-
-    const attempt = (): void => {
-      if (settled) return
-      if (!getPlayerVideo()) return
-      const player = getLivePlayer()
-      if (player?.stopPlayback) {
-        finish(player)
-        return
-      }
-      // `<video>` in DOM but `livePlayer` state lags — retry rather than
-      // wait for a next mutation that might never come in this window.
-      if (stateLagTimer !== null) return // already scheduled
-      if (stateLagRetries >= MAX_STATE_LAG_RETRIES) return
-      stateLagRetries++
-      stateLagTimer = setTimeout(() => {
-        stateLagTimer = null
-        attempt()
-      }, STATE_LAG_RETRY_MS)
-    }
-
-    observer = new MutationObserver(() => {
-      if (!getPlayerVideo()) return
-      // Fresh mount → a new state-lag window is acceptable.
-      stateLagRetries = 0
-      attempt()
-    })
-    observer.observe(document.documentElement, { childList: true, subtree: true })
-
-    // Cold-start probe: `<video>` may already be mounted, so run once now.
-    attempt()
-
-    timeoutTimer = setTimeout(() => finish(getLivePlayer()), maxWaitMs)
+        resolve(player)
+        return 'done'
+      },
+      100,
+      5
+    )
+    timeoutTimer = setTimeout(() => {
+      stopWatching()
+      resolve(getLivePlayer())
+    }, 3000)
   })
 }
 
@@ -221,13 +135,33 @@ function isMpegts(value: unknown): value is typeof Mpegts {
   return isRecord(value) && typeof value.createPlayer === 'function' && isRecord(value.Events)
 }
 
-// Lazy-injected (not @require/externalGlobals) so users who never enable
-// audio-only skip the ~120 KB CDN fetch.
-function loadMpegts(): Promise<typeof Mpegts> {
-  return loadUmdScript(MPEGTS_CDN_URL, 'mpegts', isMpegts)
+let mpegtsScript: Promise<void> | null = null
+
+/** mpegts.js, injected on first use (not @require'd) so users who never enable audio-only skip the ~120 KB fetch. */
+async function loadMpegts(): Promise<typeof Mpegts> {
+  if (!isMpegts(unsafeWindow.mpegts)) {
+    mpegtsScript ??= new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script')
+      script.src = MPEGTS_CDN_URL
+      // unpkg sends `access-control-allow-origin: *`, so anonymous CORS works.
+      script.crossOrigin = 'anonymous'
+      script.onload = () => resolve()
+      script.onerror = () => reject(new Error(`failed to load script from ${MPEGTS_CDN_URL}`))
+      document.head.appendChild(script)
+    }).catch((err: unknown) => {
+      // Forget the failure so the next call retries.
+      mpegtsScript = null
+      throw err
+    })
+    await mpegtsScript
+  }
+  // Re-checked: `onload` only proves bytes arrived, so an empty-body 200 would otherwise pass.
+  const mpegts = unsafeWindow.mpegts
+  if (!isMpegts(mpegts)) throw new Error(`script loaded but window.mpegts is missing: ${MPEGTS_CDN_URL}`)
+  return mpegts
 }
 
-/** Minimal shape of `getRoomPlayInfo` response fields used by audio-only resolution. */
+/** Minimal shape of the `getRoomPlayInfo` response fields audio-only reads. */
 export interface RoomPlayInfoResponse {
   code?: number
   message?: string
@@ -240,8 +174,6 @@ export interface RoomPlayInfoResponse {
           format?: Array<{
             format_name?: string
             codec?: Array<{
-              current_qn?: number
-              accept_qn?: number[]
               is_pushing?: boolean
               base_url?: string
               url_info?: Array<{ host?: string; extra?: string }>
@@ -253,25 +185,15 @@ export interface RoomPlayInfoResponse {
   }
 }
 
-/** Resolved audio-only FLV stream candidates for a live room. */
-export interface AudioStreamInfo {
-  /** Candidate HTTPS FLV URLs in priority order (hostname CDN nodes first, IP fallbacks last). */
-  urls: string[]
-  /** True iff the API was reachable but the room doesn't expose a playable audio-only FLV stream. */
-  unavailable?: boolean
-}
-
-/** Extract prioritized HTTPS audio-only FLV candidate URLs from a `getRoomPlayInfo` payload. */
-export function extractAudioOnlyStreamInfo(data: RoomPlayInfoResponse): AudioStreamInfo {
+/** Prioritized HTTPS audio-only FLV URLs from a `getRoomPlayInfo` payload; empty when the room has no playable one. */
+export function extractAudioOnlyStreamUrls(data: RoomPlayInfoResponse): string[] {
   // 1 = broadcasting; 0 (off-air) / 2 (carousel) serve no attachable stream.
-  if (data.data?.live_status !== 1) {
-    return { urls: [], unavailable: true }
-  }
+  if (data.data?.live_status !== 1) return []
 
   // Prefer FLV — mpegts.js demuxes it directly; HLS would need hls.js.
   // Prefer non-IP hosts across all active codec slots: `*.bilivideo.com` certs omit raw IPs from SANs.
-  const hostUrls: string[] = []
-  const ipUrls: string[] = []
+  const hostUrls = new Set<string>()
+  const ipUrls = new Set<string>()
   const streams = data.data?.playurl_info?.playurl?.stream ?? []
   for (const stream of streams) {
     if (stream.protocol_name !== 'http_stream') continue
@@ -283,19 +205,17 @@ export function extractAudioOnlyStreamInfo(data: RoomPlayInfoResponse): AudioStr
 
         for (const info of codec.url_info) {
           if (!info?.host) continue
-          const full = `${info.host}${codec.base_url}${info.extra ?? ''}`.replace(/^http:\/\//, 'https://')
           const bucket = isIpHost(info.host) ? ipUrls : hostUrls
-          if (!bucket.includes(full)) bucket.push(full)
+          bucket.add(`${info.host}${codec.base_url}${info.extra ?? ''}`.replace(/^http:\/\//, 'https://'))
         }
       }
     }
   }
-  const urls = [...hostUrls, ...ipUrls]
-  return urls.length > 0 ? { urls } : { urls: [], unavailable: true }
+  return [...hostUrls, ...ipUrls]
 }
 
 /** Query the Android `getRoomPlayInfo` endpoint for audio-only FLV stream candidates. */
-async function fetchAudioOnlyStreamUrl(roomId: number): Promise<AudioStreamInfo> {
+async function fetchAudioOnlyStreamUrls(roomId: number): Promise<string[]> {
   // Needs matching mobi_app/platform/appkey/build/device params or bilibili rejects with `argument illegal`.
   const params = new URLSearchParams({
     appkey: 'iVGUTjsxvpLeuDCf',
@@ -331,21 +251,19 @@ async function fetchAudioOnlyStreamUrl(roomId: number): Promise<AudioStreamInfo>
   const data: RoomPlayInfoResponse = await resp.json()
 
   if (data.code !== 0) throw new Error(`API error code=${data.code} message=${data.message ?? ''}`)
-  return extractAudioOnlyStreamInfo(data)
+  return extractAudioOnlyStreamUrls(data)
 }
-
-// === Playback pipeline ===================================================
 
 let audioEl: HTMLAudioElement | null = null
 let mpegtsPlayer: Mpegts.Player | null = null
-let streamRefreshTimer: ReturnType<typeof setTimeout> | null = null
-let streamRecoveryTimer: ReturnType<typeof setTimeout> | null = null
+let streamRefreshTimer: ReturnType<typeof setTimeout> | undefined
+let streamRecoveryTimer: ReturnType<typeof setTimeout> | undefined
 /** Consecutive reconnect attempts since the last time the stream was actually flowing. */
 let streamRecoveryAttempts = 0
-let watchdogTimer: ReturnType<typeof setInterval> | null = null
+let watchdogTimer: ReturnType<typeof setInterval> | undefined
 /** Bumped on every (re)engagement; async work from an older gen short-circuits after a bump. */
 let engagementGen = 0
-/** True between stopPlayback and reload, i.e. ours is the live source. Not implied by `mpegtsPlayer`, which also exists while prerolling or handing off. */
+/** Ours is the live source: stopPlayback ran, no reload yet. `mpegtsPlayer` also exists mid-preroll and mid-handoff. */
 let nativePlayerStopped = false
 /** Our stream is warming up silently beside the still-playing native player (before the engage swap). */
 let prerolling = false
@@ -354,86 +272,48 @@ let handoff: Promise<void> | null = null
 let lastAttachError: string | null = null
 /** `streamEdgeKey` of the last stream that dropped mid-play; tried last on reconnect. */
 let lastFailedStreamKey: string | null = null
-let supplyCheckTimer: ReturnType<typeof setInterval> | null = null
+let supplyCheckTimer: ReturnType<typeof setInterval> | undefined
 /** Transcodes (`streamName`) seen falling behind real time this engagement; tried last from then on. */
 const laggingStreamNames = new Set<string>()
 
-function clearSupplyCheck(): void {
-  if (supplyCheckTimer !== null) {
-    clearInterval(supplyCheckTimer)
-    supplyCheckTimer = null
-  }
-}
-
-function clearStreamRefreshTimer(): void {
-  if (streamRefreshTimer !== null) {
-    clearTimeout(streamRefreshTimer)
-    streamRefreshTimer = null
-  }
-}
-
-function clearStreamRecoveryTimer(): void {
-  if (streamRecoveryTimer !== null) {
-    clearTimeout(streamRecoveryTimer)
-    streamRecoveryTimer = null
-  }
-}
-
-function clearWatchdog(): void {
-  if (watchdogTimer !== null) {
-    clearInterval(watchdogTimer)
-    watchdogTimer = null
-  }
+/** Stop every timer that acts on the stream or the native player; the stream itself keeps playing. */
+function clearPipelineTimers(): void {
+  clearInterval(watchdogTimer)
+  clearTimeout(streamRefreshTimer)
+  clearTimeout(streamRecoveryTimer)
+  clearInterval(supplyCheckTimer)
 }
 
 /**
- * Re-call `stopPlayback()` whenever something re-engaged the native
- * player (e.g. BLTH's SwitchLiveStreamQuality), else video + audio stream
- * at once. Detected via `blob:` src (MediaSource = streaming) vs the mp4
- * poster left after stopPlayback. 1.5s tick: slow enough not to fight a
- * one-shot auto-quality cycle, fast enough to avoid sustained doubling.
+ * Re-stop the native player whenever something restarts it (e.g. BLTH's SwitchLiveStreamQuality), else video and audio
+ * stream at once. 1.5 s: slow enough not to fight a one-shot auto-quality cycle, fast enough to cut doubling short.
  */
 function startWatchdog(): void {
-  clearWatchdog()
+  clearInterval(watchdogTimer)
   watchdogTimer = setInterval(() => {
-    if (!audioOnlyActive.value) return
-    const v = getPlayerVideo()
-    if (!v) return
-    // `blob:` src = re-engaged MediaSource. Re-stop.
-    if (isNativePlayerStreaming(v)) {
-      const player = getLivePlayer()
-      try {
-        player?.stopPlayback?.()
-        // Record it here too: in the cold-start race the engage-time
-        // stopPlayback was a no-op (livePlayer null), so this is the call
-        // that actually halts the player — without the flag the first
-        // disengage would skip reload() and leave a frozen poster.
-        nativePlayerStopped = true
-      } catch (err) {
-        console.warn('[audio-only] watchdog stopPlayback failed:', err)
-      }
+    if (!audioOnlyActive.value || !getStreamingPlayerVideo()) return
+    try {
+      getLivePlayer()?.stopPlayback?.()
+      // In the cold-start race this is the call that actually halts the player; without the flag the first disengage
+      // would skip reload() and leave a frozen poster.
+      nativePlayerStopped = true
+    } catch (err) {
+      console.warn('[audio-only] watchdog stopPlayback failed:', err)
     }
   }, 1500)
 }
 
-/**
- * Snapshot native volume/mute into the `audioOnly*` signals. Must run
- * BEFORE stopPlayback, which nulls `getPlayerInfo()`. Seeds the slider so
- * the level carries over seamlessly.
- */
+/** Seed the audio-only volume/mute from the native player; run before stopPlayback, which nulls `getPlayerInfo()`. */
 function captureNativeVolume(): void {
   const info = getLivePlayer()?.getPlayerInfo?.()
   const v = info?.volume?.value
   if (typeof v === 'number' && Number.isFinite(v)) {
     audioOnlyVolume.value = Math.max(0, Math.min(1, v / 100))
   } else {
-    // Fall back to the bare `<video>` when getPlayerInfo() isn't wired yet
-    // (cold start with persisted audio-only).
+    // getPlayerInfo() isn't wired yet (cold start with audio-only persisted): read the bare `<video>`, mute included.
     const ve = getPlayerVideo()
     if (ve) {
       if (Number.isFinite(ve.volume)) audioOnlyVolume.value = ve.volume
-      // Capture mute here too — the `disabled` read below never fires on
-      // this branch, so a muted player would come back unmuted.
       audioOnlyMuted.value = ve.muted
     }
   }
@@ -455,12 +335,7 @@ export function persistAudioOnlyVolume(): void {
   }
 }
 
-/**
- * Push `audioOnlyVolume`/`audioOnlyMuted` onto the hidden <audio>. Reads
- * both signals BEFORE the null-guard so the live-apply effect subscribes
- * even before a pipeline exists — else a pre-attach slider move wouldn't
- * re-trigger it.
- */
+/** Push the volume/mute signals onto the `<audio>`, reading both first so the effect subscribes before it exists. */
 function syncVolumeToAudioEl(): void {
   const volume = audioOnlyVolume.value
   const muted = audioOnlyMuted.value
@@ -468,18 +343,13 @@ function syncVolumeToAudioEl(): void {
   applyAudioOnlyVolume(audioEl, volume, muted, prerolling)
 }
 
-/** Whether B站's own `<video>` is streaming and actually playing (not stalled or paused). */
-function isNativePlaying(): boolean {
-  const v = getPlayerVideo()
-  return !!v && isNativePlayerStreaming(v) && !v.paused && v.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
-}
-
-/** Resolve once the reloaded native player is playing, or after `SWAP_TIMEOUT_MS`. */
+/** Resolve once the reloaded native player streams and plays (not stalled or paused), or after `SWAP_TIMEOUT_MS`. */
 function waitForNativePlayback(): Promise<void> {
   return new Promise(resolve => {
     // `playing` doesn't bubble, but a capture listener still sees it, even on the fresh `<video>` reload() mounts.
     const onPlaying = (): void => {
-      if (!isNativePlaying()) return
+      const v = getStreamingPlayerVideo()
+      if (!v || v.paused || v.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return
       document.removeEventListener('playing', onPlaying, true)
       clearTimeout(timer)
       resolve()
@@ -493,9 +363,8 @@ function waitForNativePlayback(): Promise<void> {
 }
 
 /**
- * Keep our stream audible until the reloaded native player plays, then drop it and carry its
- * level over (counterpart of `captureNativeVolume`; covers a level `persistAudioOnlyVolume` couldn't save).
- * Runs to completion even if re-engaged meanwhile: that engage waits on `handoff` before starting.
+ * Keep ours audible until the reloaded native player plays, then drop it and carry its level over (covers a level
+ * `persistAudioOnlyVolume` couldn't save). Always runs to completion: a re-engage meanwhile waits on `handoff`.
  */
 async function handOffToNativePlayer(volume: number, muted: boolean): Promise<void> {
   await waitForNativePlayback()
@@ -509,32 +378,21 @@ async function handOffToNativePlayer(volume: number, muted: boolean): Promise<vo
 
 /** Stop, unload, detach, and destroy the active `mpegts.js` player instance, ending its supply check. */
 function destroyMpegtsPlayer(): void {
-  clearSupplyCheck()
+  clearInterval(supplyCheckTimer)
   const player = mpegtsPlayer
   if (!player) return
   mpegtsPlayer = null
-  try {
-    player.pause()
-  } catch {}
-  try {
-    player.unload()
-  } catch {}
-  try {
-    player.detachMediaElement()
-  } catch {}
-  try {
-    player.destroy()
-  } catch {}
+  // Step by step, so one that throws can't leak the rest into the next enable.
+  for (const step of [player.pause, player.unload, player.detachMediaElement, player.destroy]) {
+    try {
+      step.call(player)
+    } catch {}
+  }
 }
 
-/**
- * Tear down the audio pipeline. Idempotent; per-step errors swallowed so a
- * mid-teardown failure doesn't leak handles into the next enable.
- */
+/** Tear down the audio pipeline; idempotent. */
 function destroyAudioPipeline(): void {
-  clearStreamRefreshTimer()
-  clearStreamRecoveryTimer()
-  clearWatchdog()
+  clearPipelineTimers()
   destroyMpegtsPlayer()
   if (audioEl) {
     audioEl.pause()
@@ -546,9 +404,8 @@ function destroyAudioPipeline(): void {
 }
 
 /**
- * Reconnect after the FLV stream ends or errors, on a bounded backoff.
- * `isLive` disables mpegts.js's own retry (it escalates EARLY_EOF straight to
- * UNRECOVERABLE_EARLY_EOF), so without this a stream restart is terminal.
+ * Reconnect after the FLV stream ends or errors, on a bounded backoff. `isLive` disables mpegts.js's own retry (it
+ * escalates EARLY_EOF straight to UNRECOVERABLE_EARLY_EOF), so without this a stream restart is terminal.
  */
 function scheduleStreamRecovery(roomId: number, gen: number, reason: string): void {
   if (gen !== engagementGen || !audioOnlyActive.value) return
@@ -557,8 +414,8 @@ function scheduleStreamRecovery(roomId: number, gen: number, reason: string): vo
     audioEl?.pause()
     return
   }
-  clearStreamRecoveryTimer()
-  clearSupplyCheck()
+  clearTimeout(streamRecoveryTimer)
+  clearInterval(supplyCheckTimer)
 
   if (streamRecoveryAttempts >= STREAM_RECOVERY_MAX_ATTEMPTS) {
     appendLog(
@@ -573,7 +430,6 @@ function scheduleStreamRecovery(roomId: number, gen: number, reason: string): vo
   )
 
   streamRecoveryTimer = setTimeout(() => {
-    streamRecoveryTimer = null
     if (gen !== engagementGen || !audioOnlyActive.value) return
     void refreshStream(roomId, gen)
   }, delay)
@@ -591,7 +447,7 @@ async function attachMpegtsPlayer(
   timeoutMs: number
 ): Promise<boolean> {
   // A fresh attach supersedes any pending reconnect.
-  clearStreamRecoveryTimer()
+  clearTimeout(streamRecoveryTimer)
 
   if (!audioEl) {
     audioEl = document.createElement('audio')
@@ -626,11 +482,8 @@ async function attachMpegtsPlayer(
     scheduleStreamRecovery(roomId, gen, reason)
   }
 
-  // Must be bound before load(): mpegts.js emits ERROR through the bundled
-  // `events` polyfill, which throws "Unhandled error." when nothing is
-  // listening — so the absence of a listener is itself a failure mode.
-  // LOADING_COMPLETE covers the silent case: a clean live EOF ends playback
-  // with no error at all.
+  // Bound before load(): mpegts.js's `events` polyfill throws "Unhandled error." on an ERROR nobody listens to.
+  // LOADING_COMPLETE catches a clean live EOF, which ends playback with no error at all.
   player.on(mpegts.Events.ERROR, (type: string, detail: string) => {
     if (player !== mpegtsPlayer) return
     console.warn('[audio-only] mpegts error:', type, detail)
@@ -681,19 +534,18 @@ async function attachMpegtsPlayer(
   }
 }
 
-/** Try candidate stream URLs in order within `totalTimeoutMs`, then supply-check the one that plays. */
+/** Try candidate stream URLs in order within `SWAP_TIMEOUT_MS`, then supply-check the one that plays. */
 async function attachFirstPlayableStream(
   urls: readonly string[],
   mpegts: typeof Mpegts,
   roomId: number,
-  gen: number,
-  totalTimeoutMs = SWAP_TIMEOUT_MS
+  gen: number
 ): Promise<boolean> {
   lastAttachError = null
   const orderedUrls = orderStreamCandidates(urls, lastFailedStreamKey, laggingStreamNames)
-  const deadline = Date.now() + totalTimeoutMs
+  const deadline = Date.now() + SWAP_TIMEOUT_MS
+  // Callers check `gen` right before calling, and it's rechecked after every await.
   for (let i = 0; i < orderedUrls.length; i++) {
-    if (gen !== engagementGen) return false
     const remainingBudget = Math.max(0, deadline - Date.now())
     const attemptTimeout = Math.ceil(remainingBudget / (orderedUrls.length - i))
     if (attemptTimeout <= 0) return false
@@ -709,7 +561,7 @@ async function attachFirstPlayableStream(
 
 /** Swap transcodes once the playing one falls behind real time, which drains the buffer into auto-seek's slowdowns. */
 function startSupplyCheck(url: string, candidates: readonly string[], roomId: number, gen: number): void {
-  clearSupplyCheck()
+  clearInterval(supplyCheckTimer)
   const name = streamName(url)
   // Already known to lag: it only got picked because nothing better started.
   if (laggingStreamNames.has(name)) return
@@ -720,7 +572,7 @@ function startSupplyCheck(url: string, candidates: readonly string[], roomId: nu
     if (buffered.length === 0) return
     const lag = supplyLag.push(performance.now(), buffered.end(buffered.length - 1))
     if (lag < SUPPLY_LAG_LIMIT_S) return
-    clearSupplyCheck()
+    clearInterval(supplyCheckTimer)
     laggingStreamNames.add(name)
     const behind = `⚠️ 仅音频流跟不上直播（已落后 ${lag.toFixed(1)} 秒）`
     if (candidates.every(u => laggingStreamNames.has(streamName(u)))) {
@@ -734,11 +586,9 @@ function startSupplyCheck(url: string, candidates: readonly string[], roomId: nu
 
 /** Schedule the periodic signed-URL refresh timer before the current stream URL expires. */
 function scheduleStreamRefresh(roomId: number, gen: number): void {
-  clearStreamRefreshTimer()
+  clearTimeout(streamRefreshTimer)
   streamRefreshTimer = setTimeout(() => {
-    streamRefreshTimer = null
-    if (gen !== engagementGen) return
-    if (!audioOnlyActive.value) return
+    if (gen !== engagementGen || !audioOnlyActive.value) return
     void refreshStream(roomId, gen)
   }, STREAM_REFRESH_MS)
 }
@@ -749,9 +599,9 @@ function scheduleStreamRefresh(roomId: number, gen: number): void {
  */
 async function refreshStream(roomId: number, gen: number, urgent = false): Promise<void> {
   try {
-    const [{ urls, unavailable }, mpegts] = await Promise.all([fetchAudioOnlyStreamUrl(roomId), loadMpegts()])
+    const [urls, mpegts] = await Promise.all([fetchAudioOnlyStreamUrls(roomId), loadMpegts()])
     if (gen !== engagementGen) return
-    if (unavailable || urls.length === 0) {
+    if (urls.length === 0) {
       // Mid-reconnect or mid-switch, a stream that's briefly down is one failed attempt, not the end of the ladder.
       if (urgent || streamRecoveryAttempts > 0) scheduleStreamRecovery(roomId, gen, '直播流暂不可用')
       else appendLog('⚠️ 仅音频流刷新失败：直播间未在直播')
@@ -766,7 +616,7 @@ async function refreshStream(roomId: number, gen: number, urgent = false): Promi
     scheduleStreamRefresh(roomId, gen)
   } catch (err) {
     if (gen !== engagementGen) return
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = errorMessage(err)
     // Mid-reconnect or mid-switch, stay on the backoff ladder (it logs the reason); otherwise
     // retry on the refresh cadence so transient errors don't kill the mode.
     if (urgent || streamRecoveryAttempts > 0) {
@@ -779,12 +629,8 @@ async function refreshStream(roomId: number, gen: number, urgent = false): Promi
 }
 
 /**
- * Engage audio-only: load mpegts, fetch the FLV URL, preroll our pipeline
- * silently, then stop the native HLS pull once ours plays. Throws so the
- * caller degrades gracefully (native playback was never interrupted).
- *
- * `gen` is bumped and owned by the caller so its `catch` can tell a failure of
- * the current attempt from one of a superseded attempt.
+ * Preroll our stream silently beside the native player, then stop the native HLS pull once ours plays. Throws on
+ * failure (native playback never stopped); the caller bumps `gen` first so its `catch` can spot a superseded attempt.
  */
 async function engageAudioOnly(gen: number): Promise<void> {
   // Mid-handoff: let the native player take over first, then preroll beside it as usual.
@@ -794,20 +640,15 @@ async function engageAudioOnly(gen: number): Promise<void> {
   const roomId = await ensureRoomId()
   if (gen !== engagementGen) return
 
-  const [info, mpegts] = await Promise.all([fetchAudioOnlyStreamUrl(roomId), loadMpegts()])
+  const [urls, mpegts] = await Promise.all([fetchAudioOnlyStreamUrls(roomId), loadMpegts()])
   if (gen !== engagementGen) return
 
-  if (info.unavailable || info.urls.length === 0) {
-    throw new Error('该直播间未提供仅音频流（可能未开播或推流中断）')
-  }
+  if (urls.length === 0) throw new Error('该直播间未提供仅音频流（可能未开播或推流中断）')
 
-  // Wait for the cold-start race (see `waitForLivePlayer`); near-instant
-  // in dev, ~hundreds of ms in prod with audio-only persisted on.
   const player = await waitForLivePlayer()
   if (gen !== engagementGen) return
 
-  // After the wait so getPlayerInfo() has data, but before stopPlayback
-  // nulls it.
+  // After the wait so getPlayerInfo() has data.
   captureNativeVolume()
 
   // Fresh engage, not a reconnect — start the backoff ladder from the top.
@@ -815,16 +656,13 @@ async function engageAudioOnly(gen: number): Promise<void> {
   lastFailedStreamKey = null
   laggingStreamNames.clear()
   prerolling = true
-  const playing = await attachFirstPlayableStream(info.urls, mpegts, roomId, gen)
-  if (gen !== engagementGen) {
-    // Gen bumped during preroll = disengage ran and tore ours down (the
-    // native player never stopped). Do NOT destroyAudioPipeline() here — a
-    // subsequent engage may own the current handles.
-    return
-  }
+  const playing = await attachFirstPlayableStream(urls, mpegts, roomId, gen)
+  // Superseded mid-preroll: that disengage tore ours down and a newer engage may own the handles, so leave them be.
+  if (gen !== engagementGen) return
   if (!playing) throw new Error('仅音频流未能开始播放')
 
-  // Swap in one task: stop the native pull, then unsilence ours.
+  // Swap in one task: stop the native pull, then unsilence ours. Without a player (deleted room, extreme cold start)
+  // the watchdog stays the safety net and sets the flag if it stops one later.
   if (player?.stopPlayback) {
     try {
       player.stopPlayback()
@@ -833,8 +671,6 @@ async function engageAudioOnly(gen: number): Promise<void> {
       console.warn('[audio-only] stopPlayback failed:', err)
     }
   }
-  // Null player (deleted room / extreme cold-start): skip stopPlayback;
-  // the watchdog stays the safety net and sets the flag if it stops later.
   prerolling = false
   syncVolumeToAudioEl()
 
@@ -844,13 +680,10 @@ async function engageAudioOnly(gen: number): Promise<void> {
 }
 
 /**
- * Disengage: reload() the native player (which restores the prior quality
- * on its own) and hand off once it plays. Safe when nothing is engaged
- * (`hadPipeline` keeps it silent), and must run even when `mpegtsPlayer`
- * is null to cancel a partial engage (see `applyAudioOnlyActive`).
+ * Disengage: reload() the native player (which restores the prior quality on its own) and hand off once it plays.
+ * Silent when nothing is engaged, and must run even then to cancel a partial engage (see `applyAudioOnlyActive`).
  */
 function disengageAudioOnly(): void {
-  // Snapshot before teardown to decide whether to log + reload.
   const hadPipeline = mpegtsPlayer !== null || nativePlayerStopped
 
   // Bump even on the no-op path so a racing engage can't pass an old gen check.
@@ -858,8 +691,7 @@ function disengageAudioOnly(): void {
   // The in-flight handoff already lands on video, gaplessly.
   if (handoff) return
 
-  // `nativePlayerStopped` (not `mpegtsPlayer`) is authoritative for "must
-  // reload": a prerolling pipeline exists while the native player still plays.
+  // `nativePlayerStopped` decides the reload, not `mpegtsPlayer`: a prerolling pipeline exists while the native plays.
   const player = getLivePlayer()
   if (!nativePlayerStopped || !player?.reload) {
     destroyAudioPipeline()
@@ -869,10 +701,7 @@ function disengageAudioOnly(): void {
   }
   nativePlayerStopped = false
   // Ours stays audible until the native player plays; nothing may fight the reload meanwhile.
-  clearWatchdog()
-  clearStreamRefreshTimer()
-  clearStreamRecoveryTimer()
-  clearSupplyCheck()
+  clearPipelineTimers()
   try {
     player.reload()
   } catch (err) {
@@ -886,66 +715,45 @@ function disengageAudioOnly(): void {
   handoff = handOffToNativePlayer(audioOnlyVolume.value, audioOnlyMuted.value)
 }
 
-// Bounce through a macrotask: calling appendLog synchronously from the
-// signal effect trips @preact/signals "Cycle detected".
-let pendingApplyTimer: ReturnType<typeof setTimeout> | null = null
-
-function clearPendingApply(): void {
-  if (pendingApplyTimer !== null) {
-    clearTimeout(pendingApplyTimer)
-    pendingApplyTimer = null
-  }
-}
+// Applied in a macrotask: appendLog called synchronously from the signal effect trips @preact/signals "Cycle detected".
+let pendingApplyTimer: ReturnType<typeof setTimeout> | undefined
 
 function applyAudioOnlyActive(active: boolean): void {
   ensureStyleEl()
   document.documentElement.classList.toggle(HTML_FLAG_CLASS, active)
 
-  clearPendingApply()
+  clearTimeout(pendingApplyTimer)
   pendingApplyTimer = setTimeout(async () => {
-    pendingApplyTimer = null
     // Re-read so a rapid toggle before this macrotask lands on latest intent.
     const desired = audioOnlyActive.value
-    // Null until an engage actually starts, so the catch can distinguish
-    // "this engage failed" from "disengage failed" / "never engaged".
+    // Set only once an engage starts, so the catch can tell "this engage failed" from a disengage failure.
     let engageGen: number | null = null
     try {
       if (desired) {
         // Already live; a pipeline mid-handoff or mid-preroll doesn't count and re-engages.
         if (mpegtsPlayer && nativePlayerStopped) return
-        // Bumped here, not inside engageAudioOnly, so the catch below can check it.
         engageGen = ++engagementGen
         await engageAudioOnly(engageGen)
       } else {
-        // Always disengage, even with no visible pipeline: it bumps
-        // `engagementGen` to short-circuit an in-flight engage. The
-        // `hadPipeline` guard keeps the initial-off no-op silent.
+        // Always disengage, even with no visible pipeline: the `engagementGen` bump cancels an in-flight engage.
         disengageAudioOnly()
       }
     } catch (err) {
-      // A newer engage/disengage superseded this one and now owns the pipeline
-      // and the signals, so the teardown below would kill a live session. The
-      // rejection is stale — the current attempt reports its own outcome.
+      // A newer engage/disengage superseded this one and now owns the pipeline and the signals, so tearing down
+      // would kill a live session; the current attempt reports its own outcome.
       if (engageGen !== null && engageGen !== engagementGen) {
         console.warn('[audio-only] ignoring stale engage failure:', err)
         return
       }
-      const msg = err instanceof Error ? err.message : String(err)
       console.warn('[audio-only] apply failed:', err)
-      appendLog(`⚠️ 仅音频模式启动失败：${msg}`)
-      // Tear down half-built state; reload only if we actually stopped the
-      // player (else a pre-stopPlayback failure would interrupt good video).
+      appendLog(`⚠️ 仅音频模式启动失败：${errorMessage(err)}`)
+      // Reload only if we actually stopped the player, else a pre-stopPlayback failure would interrupt good video.
       destroyAudioPipeline()
       if (nativePlayerStopped) {
         nativePlayerStopped = false
-        const player = getLivePlayer()
-        if (player?.reload) {
-          try {
-            player.reload()
-          } catch {
-            // best-effort recovery
-          }
-        }
+        try {
+          getLivePlayer()?.reload?.()
+        } catch {}
       }
       // Revert to video; the effect re-run strips the hide-video class instead of stranding a blank frame.
       // 仅音频 drops back to 视频; 自适应音频 stays armed and retries on the next hide.
@@ -963,29 +771,17 @@ function ensureStyleEl(): void {
   document.head.appendChild(el)
 }
 
-function removeStyleEl(): void {
-  document.getElementById(STYLE_ID)?.remove()
-}
-
-let autoEngageTimer: ReturnType<typeof setTimeout> | null = null
-
-function clearAutoEngageTimer(): void {
-  if (autoEngageTimer !== null) {
-    clearTimeout(autoEngageTimer)
-    autoEngageTimer = null
-  }
-}
+let autoEngageTimer: ReturnType<typeof setTimeout> | undefined
 
 /**
  * Derive `audioOnlyActive` from `audioOnlyMode`: 'auto' engages once the tab has stayed hidden
  * for `AUTO_ENGAGE_DELAY_MS` and drops back the moment it's visible.
  */
 function syncAudioOnlyActive(): void {
-  clearAutoEngageTimer()
+  clearTimeout(autoEngageTimer)
   const mode = audioOnlyMode.value
   if (mode === 'auto' && isTabHidden()) {
     autoEngageTimer = setTimeout(() => {
-      autoEngageTimer = null
       // PiP keeps the video on screen even though the tab is hidden.
       if (!document.pictureInPictureElement) audioOnlyActive.value = true
     }, AUTO_ENGAGE_DELAY_MS)
@@ -996,16 +792,11 @@ function syncAudioOnlyActive(): void {
 
 let effectDisposers: Array<() => void> = []
 
-/**
- * Public entrypoint, wired once from `app-room.tsx`; idempotent. Owns the
- * stylesheet, effects, and pipeline — the mode picker is a separate
- * component (`components/audio-only-mode-select.tsx`).
- */
+/** Wire up audio-only (stylesheet, effects, pipeline) once from `app-room.tsx`; idempotent. */
 export function startAudioOnly(): void {
   if (effectDisposers.length > 0) return
-  ensureStyleEl()
   document.addEventListener('visibilitychange', syncAudioOnlyActive)
-  // Derivation first so the state effect's initial run already sees it.
+  // Derivation first so the state effect's initial run (which injects the stylesheet) already sees it.
   effectDisposers = [
     effect(syncAudioOnlyActive),
     effect(() => applyAudioOnlyActive(audioOnlyActive.value)),
@@ -1019,13 +810,13 @@ export function stopAudioOnly(): void {
   for (const dispose of effectDisposers) dispose()
   effectDisposers = []
   document.removeEventListener('visibilitychange', syncAudioOnlyActive)
-  clearAutoEngageTimer()
-  clearPendingApply()
+  clearTimeout(autoEngageTimer)
+  clearTimeout(pendingApplyTimer)
   destroyAudioPipeline()
   lastFailedStreamKey = null
   laggingStreamNames.clear()
   // Clear so a later `startAudioOnly()` (HMR remount) doesn't owe a reload.
   nativePlayerStopped = false
   document.documentElement.classList.remove(HTML_FLAG_CLASS)
-  removeStyleEl()
+  document.getElementById(STYLE_ID)?.remove()
 }

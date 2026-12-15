@@ -1,8 +1,5 @@
-/**
- * Global send queue serializing all outbound danmaku against Bilibili's
- * per-account rate limit: one POST in flight; manual actions cancel pending
- * AUTO items but only reorder STT; the in-flight send is never cancelled.
- */
+// Serializes all outbound danmaku under B站's per-account rate limit: one POST in flight; MANUAL cancels pending AUTO
+// items (never the in-flight one) and only reorders STT/COPY ahead of AUTO.
 
 import type { ActionSource } from '@laplace.live/kakashi-protocol'
 
@@ -82,29 +79,21 @@ async function processQueue(): Promise<void> {
   processing = true
   try {
     while (queue.length > 0) {
-      if (lastSendCompletedAt > 0) {
-        const sinceLast = Date.now() - lastSendCompletedAt
-        if (sinceLast < HARD_MIN_GAP_MS) {
-          await new Promise(r => setTimeout(r, HARD_MIN_GAP_MS - sinceLast))
-        }
-      }
+      const wait = lastSendCompletedAt + HARD_MIN_GAP_MS - Date.now()
+      if (wait > 0) await new Promise(r => setTimeout(r, wait))
       // Picked after the wait so a manual send arriving during it still preempts or jumps ahead.
       while (queue.length > 0 && queue[0].cancelled) queue.shift()
       const item = queue.shift()
       if (!item) break
 
-      if (item.guard) {
-        let allowed: boolean
-        try {
-          allowed = item.guard()
-        } catch (err) {
-          item.reject(err)
-          continue
-        }
-        if (!allowed) {
+      try {
+        if (item.guard && !item.guard()) {
           item.resolve(cancelledResult(item, 'cancelled'))
           continue
         }
+      } catch (err) {
+        item.reject(err)
+        continue
       }
       try {
         const result = await sendDanmaku(item.message, item.roomId, item.csrfToken)
@@ -149,9 +138,4 @@ export function enqueueDanmaku(
 
     void processQueue()
   })
-}
-
-/** Number of pending (non-cancelled) items. */
-export function getQueueDepth(): number {
-  return queue.reduce((n, q) => (q.cancelled ? n : n + 1), 0)
 }

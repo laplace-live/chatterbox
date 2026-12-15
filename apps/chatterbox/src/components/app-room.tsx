@@ -28,48 +28,30 @@ import { startUserBlacklistHijack, stopUserBlacklistHijack } from '../lib/user-b
 import { startVisionController, stopVisionController } from '../lib/vision/controller'
 import { AudioOnlyControls } from './audio-only-controls'
 import { AudioOnlyModeSelect } from './audio-only-mode-select'
-import { Configurator, clampWidth } from './configurator'
-import { ConfiguratorButton } from './configurator-button'
+import { Configurator, ConfiguratorButton, clampWidth } from './configurator'
 import { FloatingInputBox, FloatingInputToggleButton } from './floating-input-box'
 import { FoldableInfoItems } from './info-items'
 import { StatusBar } from './status-bar'
 import { AlertDialog } from './ui/alert-dialog'
 import { UnlockChip } from './unlock-chip'
 
+/** Runs `start` while `on` and `stop` otherwise, stopping on unmount too. */
+function useModule(start: () => void, stop: () => void, on = true): void {
+  useEffect(() => {
+    if (on) start()
+    else stop()
+    return stop
+  }, [on])
+}
+
 export function AppRoom() {
   useEffect(() => {
     void loop()
   }, [])
 
-  useEffect(() => {
-    if (danmakuDirectMode.value) {
-      startDanmakuDirect()
-    } else {
-      stopDanmakuDirect()
-    }
-    return () => stopDanmakuDirect()
-  }, [danmakuDirectMode.value])
-
-  useEffect(() => {
-    if (autoBlendEnabled.value) {
-      startAutoBlend()
-    } else {
-      stopAutoBlend()
-    }
-    return () => stopAutoBlend()
-  }, [autoBlendEnabled.value])
-
-  // Start/stop is ref-counted inside the engine so strict-mode double-effect can't
-  // tear down a still-needed subscription; unmount stops (not no-op) so HMR reload
-  // doesn't leak a danmaku-stream subscription on an old effect.
-  useEffect(() => {
-    if (aiChatEnabled.value) {
-      startAiChatEngine()
-    } else {
-      stopAiChatEngine()
-    }
-    return () => stopAiChatEngine()
-  }, [aiChatEnabled.value])
+  useModule(startDanmakuDirect, stopDanmakuDirect, danmakuDirectMode.value)
+  useModule(startAutoBlend, stopAutoBlend, autoBlendEnabled.value)
+  useModule(startAiChatEngine, stopAiChatEngine, aiChatEnabled.value)
 
   // Reconnects when the URL or token is committed (inputs write on change, not per keystroke).
   useEffect(() => {
@@ -78,48 +60,18 @@ export function AppRoom() {
     return () => stopCopyNinja()
   }, [copyNinjaEnabled.value, copyNinjaServerUrl.value, copyNinjaToken.value])
 
-  useEffect(() => {
-    if (!laplaceChatRelayEnabled.value) return
-    startLaplaceChatRelay()
-    return () => stopLaplaceChatRelay()
-  }, [laplaceChatRelayEnabled.value])
+  useModule(startLaplaceChatRelay, stopLaplaceChatRelay, laplaceChatRelayEnabled.value)
 
-  // Always-on: the 礼物 tab lists every paid event seen in this room, even while the panel is closed.
-  useEffect(() => {
-    startLiveEvents()
-    return () => stopLiveEvents()
-  }, [])
-
-  // Always-on so users can pre-blacklist spammers via the chat-item menu even while 自动融入 is off.
-  useEffect(() => {
-    startUserBlacklistHijack()
-    return () => stopUserBlacklistHijack()
-  }, [])
-
-  // Signal-driven and idempotent; mounted unconditionally so the 视频/仅音频/自适应音频 picker always works.
-  useEffect(() => {
-    startAudioOnly()
-    return () => stopAudioOnly()
-  }, [])
-
-  // Signal-driven (reads `autoSeekEnabled`) and a no-op while off; mounted unconditionally so the setting flips without a reload.
-  useEffect(() => {
-    startAutoSeek()
-    return () => stopAutoSeek()
-  }, [])
-
-  // Signal-driven: samples frames only while vision is on and AI 融入 / 自动融入 can use them.
-  useEffect(() => {
-    startVisionController()
-    return () => stopVisionController()
-  }, [])
-
-  // One-shot: polls for `livePlayer`, switches to 原画, stops. Runtime toggling intentionally
-  // does NOT re-fire (applies on next reload); internal `started` guard makes remounts safe.
-  useEffect(() => {
-    startAutoQuality()
-    return () => stopAutoQuality()
-  }, [])
+  // Always on: the 礼物 tab lists every paid event seen in this room, even while the panel is closed.
+  useModule(startLiveEvents, stopLiveEvents)
+  // Always on so users can pre-blacklist spammers via the chat-item menu even while 自动融入 is off.
+  useModule(startUserBlacklistHijack, stopUserBlacklistHijack)
+  // Signal-driven and idle while their setting is off, so they mount unconditionally and flip without a reload.
+  useModule(startAudioOnly, stopAudioOnly)
+  useModule(startAutoSeek, stopAutoSeek)
+  useModule(startVisionController, stopVisionController)
+  // One-shot: switches to 原画 once `livePlayer` shows up; toggling it applies on the next reload.
+  useModule(startAutoQuality, stopAutoQuality)
 
   // B站 re-applies inline styles on `.app-body` post-hydration, so use a !important <style>
   // rule its inline writes can't clobber; rule text is rewritten reactively via `textContent`.
@@ -139,9 +91,8 @@ export function AppRoom() {
     }
   }, [optimizeLayout.value])
 
-  // Cap `max-width`, not `margin-right`: B站 pins width via JS keyed to `window.innerWidth`, so a
-  // margin frees no space. `calc(100% - …)` stays responsive without a resize listener; +24 covers
-  // the dialog's `right-1` offset plus a gap, and `clampWidth` matches the dialog so reserve can't drift.
+  // Cap `max-width`, not `margin-right`: B站 pins the width via JS keyed to `window.innerWidth`, so a margin frees no
+  // space. +24 covers the dialog's `right-1` offset plus a gap; `clampWidth` keeps the reserve matching the dialog.
   useEffect(() => {
     const style = layoutStyleRef.current
     if (!style) return

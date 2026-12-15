@@ -1,16 +1,14 @@
 import type { BilibiliWbiKeys } from '../types'
 
-import { Md5 } from './md5'
+import { md5 } from './md5'
 
 /** WBI keys captured by XHR hijack; set when /x/web-interface/nav response is received. */
 export let cachedWbiKeys: BilibiliWbiKeys | null = null
 
-function setCachedWbiKeys(keys: BilibiliWbiKeys) {
-  cachedWbiKeys = keys
-}
+/** A key is its image URL's file name without the extension. */
+const keyFromUrl = (url?: string) => url?.split('/').pop()?.split('.')[0] ?? ''
 
-;(() => {
-  if (!location.hostname.endsWith('.bilibili.com')) return
+if (location.hostname.endsWith('.bilibili.com')) {
   const originalOpen = XMLHttpRequest.prototype.open
   const originalSend = XMLHttpRequest.prototype.send
   const xhrUrls = new WeakMap<XMLHttpRequest, string>()
@@ -36,16 +34,10 @@ function setCachedWbiKeys(keys: BilibiliWbiKeys) {
           const data: {
             data?: { wbi_img?: { img_url?: string; sub_url?: string } }
           } = JSON.parse(this.responseText)
-          if (data?.data?.wbi_img) {
-            console.log('[LAPLACE Chatterbox] wbi_img:', data.data.wbi_img)
-
-            const img_url = data.data.wbi_img.img_url
-            const sub_url = data.data.wbi_img.sub_url
-
-            const img_key = img_url?.split('/').pop()?.split('.')[0] ?? ''
-            const sub_key = sub_url?.split('/').pop()?.split('.')[0] ?? ''
-
-            setCachedWbiKeys({ img_key, sub_key })
+          const wbiImg = data?.data?.wbi_img
+          if (wbiImg) {
+            console.log('[LAPLACE Chatterbox] wbi_img:', wbiImg)
+            cachedWbiKeys = { img_key: keyFromUrl(wbiImg.img_url), sub_key: keyFromUrl(wbiImg.sub_url) }
             console.log('[LAPLACE Chatterbox] Extracted WBI keys:', cachedWbiKeys)
           } else {
             console.log('[LAPLACE Chatterbox] Response received but wbi_img not found:', data)
@@ -58,16 +50,14 @@ function setCachedWbiKeys(keys: BilibiliWbiKeys) {
 
     return originalSend.call(this, body)
   }
-})()
+}
 
-/** Waits for WBI keys to become available via XHR interception. */
-export async function waitForWbiKeys(timeout = 5000, interval = 100): Promise<boolean> {
+/** Waits up to 5 s for the XHR hijack to capture the WBI keys; false on timeout. */
+export async function waitForWbiKeys(): Promise<boolean> {
   const startTime = Date.now()
   while (!cachedWbiKeys) {
-    if (Date.now() - startTime > timeout) {
-      return false
-    }
-    await new Promise(r => setTimeout(r, interval))
+    if (Date.now() - startTime > 5000) return false
+    await new Promise(r => setTimeout(r, 100))
   }
   return true
 }
@@ -79,39 +69,22 @@ const mixinKeyEncTab = [
   44, 52,
 ]
 
-function getMixinKey(orig: string): string {
-  return mixinKeyEncTab
-    .map(n => orig[n])
-    .join('')
-    .slice(0, 32)
+/** `key=value` pairs for `keys` of `params`, with `!'()*` stripped from values. */
+function toQuery(params: Record<string, string | number>, keys: string[]): string {
+  return keys
+    .map(key => `${encodeURIComponent(key)}=${encodeURIComponent(String(params[key] ?? '').replace(/[!'()*]/g, ''))}`)
+    .join('&')
 }
 
 /** Adds wts and w_rid to request parameters (WBI signature). */
 export function encodeWbi(params: Record<string, string | number>, wbiKeys: BilibiliWbiKeys): string {
-  const mixin_key = getMixinKey(wbiKeys.img_key + wbiKeys.sub_key)
-  const currentTime = Math.round(Date.now() / 1000)
-  const charaFilter = /[!'()*]/g
-
-  const paramsWithWts: Record<string, string | number> = { ...params, wts: currentTime }
-
-  const sortedQuery = Object.keys(paramsWithWts)
-    .sort()
-    .map(key => {
-      const resolvedValue = paramsWithWts[key]?.toString() ?? ''
-      const value = resolvedValue.replace(charaFilter, '')
-      return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`
-    })
-    .join('&')
-
-  const wbi_sign = Md5.hashStr(sortedQuery + mixin_key)
-
-  const unsortedQuery = Object.keys(params)
-    .map(key => {
-      const resolvedValue = params[key]?.toString() ?? ''
-      const value = resolvedValue.replace(charaFilter, '')
-      return `${encodeURIComponent(key)}=${encodeURIComponent(value)}`
-    })
-    .join('&')
-
-  return `${unsortedQuery}&w_rid=${wbi_sign}&wts=${currentTime}`
+  const rawKey = wbiKeys.img_key + wbiKeys.sub_key
+  const mixinKey = mixinKeyEncTab
+    .map(n => rawKey[n])
+    .join('')
+    .slice(0, 32)
+  const wts = Math.round(Date.now() / 1000)
+  const signed = { ...params, wts }
+  const wRid = md5(toQuery(signed, Object.keys(signed).sort()) + mixinKey)
+  return `${toQuery(params, Object.keys(params))}&w_rid=${wRid}&wts=${wts}`
 }

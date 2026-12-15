@@ -2,7 +2,11 @@
 
 import type { SttChunk, SttModelOption } from './types'
 
+import { isRecord, readField, readStringField } from '../utils'
 import { translationCapabilities } from './capabilities'
+
+/** Coerce a thrown value into an `Error`. */
+export const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)))
 
 /** Parsed Soniox realtime WebSocket frame. */
 export interface ParsedSonioxMessage {
@@ -15,7 +19,7 @@ export interface ParsedSonioxMessage {
 
 /** Parse a raw Soniox WebSocket JSON frame; `null` for non-object / malformed payloads. */
 export function parseSonioxMessage(value: unknown): ParsedSonioxMessage | null {
-  if (typeof value !== 'object' || value === null) return null
+  if (!isRecord(value)) return null
   const errCode = readField(value, 'error_code')
   const errMsg = readStringField(value, 'error_message')
   if (errCode !== undefined || errMsg !== undefined) {
@@ -55,11 +59,6 @@ export function parseSonioxMessage(value: unknown): ParsedSonioxMessage | null {
   }
 }
 
-/** Wrap an ElevenLabs partial/committed transcript string as one chunk. */
-export function elevenLabsTextToChunk(text: string, isFinal: boolean): SttChunk {
-  return { text, isFinal, kind: 'original' }
-}
-
 /** Collapse chunks into new-final + non-final text; keeps only translation or original so Soniox's interleaved streams don't bleed. */
 export function reduceChunks(chunks: SttChunk[], translationEnabled: boolean): { newFinal: string; nonFinal: string } {
   let newFinal = ''
@@ -71,32 +70,6 @@ export function reduceChunks(chunks: SttChunk[], translationEnabled: boolean): {
     else nonFinal += chunk.text
   }
   return { newFinal, nonFinal }
-}
-
-/** Type guard for the ElevenLabs single-use-token response (`{ token: string }`). */
-export function isSingleUseTokenResponse(value: unknown): value is { token: string } {
-  if (typeof value !== 'object' || value === null) return false
-  if (!('token' in value)) return false
-  return typeof value.token === 'string'
-}
-
-/** Type guard for the Gladia `POST /v2/live` init response; `url` is the per-session WebSocket URL with embedded token. */
-export function isGladiaLiveResponse(value: unknown): value is { url: string } {
-  if (typeof value !== 'object' || value === null) return false
-  if (!('url' in value)) return false
-  return typeof value.url === 'string'
-}
-
-/** Read a dynamic key off an unknown value as `unknown` (no `as` cast). */
-export function readField(value: unknown, key: string): unknown {
-  if (typeof value !== 'object' || value === null) return undefined
-  return Object.getOwnPropertyDescriptor(value, key)?.value
-}
-
-/** `readField` narrowed to a string (or `undefined` if absent / not a string). */
-export function readStringField(value: unknown, key: string): string | undefined {
-  const field = readField(value, key)
-  return typeof field === 'string' ? field : undefined
 }
 
 /** Parse a Deepgram `Results` message; `null` for other/malformed messages. `speech_final` marks the utterance boundary (our endpoint). */
@@ -135,10 +108,8 @@ export function tidyGeminiText(text: string): string {
   return /^[\p{Script=Latin}\p{Script=Hangul}\d]/u.test(tidy) ? ` ${tidy}` : tidy
 }
 
-/** The parts of a Gemini Live server message the transcription engine acts on; texts pass through {@link tidyGeminiText}. */
+/** The transcripts in a Gemini Live server message; texts pass through {@link tidyGeminiText}. */
 export interface GeminiLiveMessage {
-  setupComplete: boolean
-  goAway: boolean
   /** `inputTranscription`: authoritative text of a finished utterance; '' if the server sent none. */
   final?: string
   /** `interimInputTranscription`: the whole running hypothesis for the utterance in progress, not a delta. */
@@ -151,10 +122,7 @@ export function parseGeminiLiveMessage(value: unknown): GeminiLiveMessage {
   const input = readField(content, 'inputTranscription')
   const interim = readStringField(readField(content, 'interimInputTranscription'), 'text')
   return {
-    setupComplete: readField(value, 'setupComplete') !== undefined,
-    goAway: readField(value, 'goAway') !== undefined,
-    final:
-      typeof input === 'object' && input !== null ? tidyGeminiText(readStringField(input, 'text') ?? '') : undefined,
+    final: isRecord(input) ? tidyGeminiText(readStringField(input, 'text') ?? '') : undefined,
     interim: interim === undefined ? undefined : tidyGeminiText(interim),
   }
 }
@@ -164,16 +132,13 @@ export function parseGeminiTranslationMessage(value: unknown): {
   original?: string
   translation?: string
   complete: boolean
-  hasAudio: boolean
   error?: string
 } {
   const content = readField(value, 'serverContent')
-  const parts = readField(readField(content, 'modelTurn'), 'parts')
   return {
     original: readStringField(readField(content, 'inputTranscription'), 'text'),
     translation: readStringField(readField(content, 'outputTranscription'), 'text'),
     complete: readField(content, 'generationComplete') === true || readField(content, 'turnComplete') === true,
-    hasAudio: Array.isArray(parts) && parts.some(part => readStringField(readField(part, 'inlineData'), 'data')),
     error: readStringField(readField(value, 'error'), 'message'),
   }
 }
@@ -214,6 +179,15 @@ export function parseGeminiModels(value: unknown): SttModelOption[] {
   })
 }
 
+/** Parse Soniox's `GET /v1/models` response; keeps real-time models only (async ones fail at session start). */
+export function parseSonioxModels(value: unknown): SttModelOption[] {
+  return toModelOptions(readField(value, 'models'), entry =>
+    readStringField(entry, 'transcription_mode') === 'real_time'
+      ? { id: readStringField(entry, 'id')?.trim(), name: readStringField(entry, 'name') }
+      : undefined
+  )
+}
+
 /** Parse Deepgram's `GET /v1/models` response into picker options; keeps only `streaming: true`, ids from `canonical_name` (fallback `name`), sorted + de-duped. */
 export function parseDeepgramModels(value: unknown): SttModelOption[] {
   return toModelOptions(readField(value, 'stt'), entry => {
@@ -224,9 +198,8 @@ export function parseDeepgramModels(value: unknown): SttModelOption[] {
 }
 
 /**
- * Whisper's stock hallucinations on near-silence: subtitle credits, sign-offs,
- * and Amara.org attributions. Anchored to the whole segment on purpose — a
- * substring test would eat legitimate speech that merely mentions 字幕 or 观看.
+ * Whisper's stock hallucinations on near-silence (subtitle credits, sign-offs, Amara.org), anchored to the whole
+ * segment so speech that merely mentions 字幕 or 观看 survives.
  */
 const WHISPER_HALLUCINATIONS: RegExp[] = [
   /^字幕(由|製作|制作|志願者?|志愿者?)[^。！？]{0,24}(提供|製作|制作|社[區区群])$/,

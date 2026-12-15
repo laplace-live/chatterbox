@@ -39,15 +39,7 @@ export function moveFloatingRect(
   dy: number,
   viewport: ViewportSize
 ): FloatingRect {
-  return clampFloatingRect(
-    {
-      right: startRect.right - dx,
-      bottom: startRect.bottom - dy,
-      width: startRect.width,
-      height: startRect.height,
-    },
-    viewport
-  )
+  return clampFloatingRect({ ...startRect, right: startRect.right - dx, bottom: startRect.bottom - dy }, viewport)
 }
 
 /** Resize `startRect` from its bottom-right corner by `(dx, dy)`; the top-left corner stays put and the box on screen. */

@@ -1,4 +1,4 @@
-import { getPromptPreview } from '../lib/prompts'
+import { getGraphemes, trimText } from '../lib/utils'
 import { Combobox } from './ui/combobox'
 
 export interface PromptPickerProps {
@@ -15,8 +15,6 @@ export interface PromptPickerProps {
   className?: string
   /** Native HTML title (tooltip). Useful when there's no visible label. */
   title?: string
-  /** Force-disable the picker; empty lists also disable automatically. */
-  disabled?: boolean
 
   /** Cap on each option's first-line preview length; defaults to 24 via `getPromptPreview`. */
   previewGraphemes?: number
@@ -25,11 +23,14 @@ export interface PromptPickerProps {
   emptyText?: string
 }
 
-/**
- * Shared dropdown for picking the active draft from a per-feature prompt list.
- * Clamps out-of-range indices for render only; renders a disabled placeholder
- * on empty (rather than null) so layout doesn't reflow as prompts change.
- */
+/** First line of a prompt draft, cut with an ellipsis past `maxGraphemes`; `(空)` keeps an empty draft pickable. */
+function getPromptPreview(prompt: string, maxGraphemes = 24): string {
+  const firstLine = (prompt.split('\n')[0] ?? '').trim()
+  if (!firstLine) return '(空)'
+  return getGraphemes(firstLine).length > maxGraphemes ? `${trimText(firstLine, maxGraphemes)[0]}…` : firstLine
+}
+
+/** Dropdown picking the active draft of a prompt list; an empty list renders disabled rather than null so layout doesn't reflow. */
 export function PromptPicker({
   prompts,
   activeIndex,
@@ -37,20 +38,19 @@ export function PromptPicker({
   id,
   className,
   title,
-  disabled,
   previewGraphemes,
-  emptyText,
+  emptyText = '(空)',
 }: PromptPickerProps) {
-  // Clamp for render only — writing back here would re-enter during commit.
-  const safeIndex = prompts.length > 0 ? Math.min(Math.max(0, activeIndex), prompts.length - 1) : 0
   const isEmpty = prompts.length === 0
+  // Clamp for render only — writing back here would re-enter during commit.
+  const safeIndex = Math.min(Math.max(0, activeIndex), prompts.length - 1)
 
   return (
     <Combobox
       id={id}
       className={className}
       title={title}
-      disabled={disabled || isEmpty}
+      disabled={isEmpty}
       // Empty value falls back to `placeholder` instead of echoing a stale index.
       value={isEmpty ? '' : String(safeIndex)}
       options={prompts.map((p, i) => ({
@@ -62,7 +62,7 @@ export function PromptPicker({
         const idx = parseInt(v, 10)
         if (!Number.isNaN(idx)) onActiveIndexChange(idx)
       }}
-      placeholder={emptyText ?? '(空)'}
+      placeholder={emptyText}
     />
   )
 }

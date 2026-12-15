@@ -1,24 +1,15 @@
 /**
- * Auto-seek (自动追帧): minimize live-stream latency by nudging
- * `mediaElement.playbackRate` to keep the buffered-ahead window near
- * `autoSeekBufferThreshold` seconds. Ladder/defaults adapted from
- * c-basalt's `Bilibili直播自动追帧` (GPL-3.0), reimplemented event-driven.
- *
- * - Event-driven (progress/waiting/timeupdate/playing), not interval-polled: zero wakeups while idle, throttled against event bursts.
- * - Round-play/轮播 (`live_status === 2`) serves a finite-duration VOD; the core holds 1x on finite `duration` so the ladder doesn't peg it at 1.3x. Real live reports non-finite duration.
- * - Speed-ups key off the recent buffer low (`createBufferLowTracker`): B站's HLS lands media in ~2 s bursts.
- * - On a slow link B站 skips segments, leaving holes Chrome freezes at for seconds; a stalled live playhead jumps them (`findHoleSkip`) and buffer readings exclude them.
- * - With `autoSeekAvoidPops`, live rests at 0.99x instead of a click-prone 1x (`IDLE_SLOW_RATE`).
- * - Hidden tab without `autoSeekWhenHidden`: idle rates only, so no rate sticks mid-chase; `visibilitychange` re-ticks on every flip.
- * - Target element is swapped by B站 (quality/roundplay) and by audio-only engage/refresh; a `MutationObserver` re-attaches, every tick re-queries.
+ * Auto-seek (自动追帧): nudge `playbackRate` to keep the buffered-ahead window near `autoSeekBufferThreshold` seconds,
+ * driven by media events rather than polling. Ladder/defaults adapted from c-basalt's `Bilibili直播自动追帧` (GPL-3.0).
  */
 
 import { effect } from '@preact/signals'
 
 import {
+  BUFFER_LOW_WINDOW_MS,
   type BufferedRanges,
   bufferedAhead,
-  createBufferLowTracker,
+  createSlidingMin,
   decidePlaybackRate,
   findHoleSkip,
   isLiveDuration,
@@ -41,27 +32,15 @@ import {
 // `playbackRate` writes. 150ms: below the ~150ms perceptible window, above burst spacing (<16ms).
 const TICK_THROTTLE_MS = 150
 
-// === Element & listener tracking ========================================
-
 /** Media element we currently have listeners on (page `<video>` or hidden audio-only `<audio>`). */
 let attachedMedia: HTMLMediaElement | null = null
-
-/** DOM observer that re-attaches when the target media element mounts or swaps. */
 let containerObserver: MutationObserver | null = null
-
-/** Last tick timestamp for throttling. */
 let lastTickAt = 0
-
-/** Pending throttled-tick handle, if any. */
 let pendingTickTimer: ReturnType<typeof setTimeout> | null = null
-
-/** Dispose handle for the @preact/signals effect that drives start/stop. */
 let stateEffectDispose: (() => void) | null = null
 
 /** Recent buffer readings of `attachedMedia`; reset whenever the target element changes. */
-const bufferLowTracker = createBufferLowTracker()
-
-// === Helpers ============================================================
+const bufferLowTracker = createSlidingMin(BUFFER_LOW_WINDOW_MS)
 
 /**
  * Pick the element to seek on: hidden `<audio>` in audio-only mode (native player stopped), else the `<video>`.
@@ -98,8 +77,6 @@ function resetMetrics(): void {
   autoSeekCurrentBufferLow.value = 0
   autoSeekCurrentRate.value = 1
 }
-
-// === Core tick logic ====================================================
 
 /** Inspect the current media buffer and maybe adjust `playbackRate`. */
 function tick(): void {
@@ -162,8 +139,6 @@ function scheduleTick(): void {
   }, TICK_THROTTLE_MS - elapsed)
 }
 
-// === Listener (de)attach ================================================
-
 const EVENTS_OF_INTEREST: ReadonlyArray<keyof HTMLMediaElementEventMap> = [
   // primary trigger: fires as the buffer grows (2-10Hz on live streams)
   'progress',
@@ -197,37 +172,8 @@ function detachListeners(): void {
   attachedMedia = null
 }
 
-/** Watch the DOM for target media element swaps (quality/roundplay/audio-only) and re-attach. */
-function ensureContainerObserver(): void {
-  if (containerObserver) return
-  const apply = (): void => {
-    const target = getMediaTarget()
-    if (target && target !== attachedMedia) {
-      attachListeners(target)
-    } else if (!target && attachedMedia) {
-      // Target gone mid-cycle — drop the handle; the next observer hit re-attaches.
-      detachListeners()
-      resetMetrics()
-    }
-  }
-  // Initial attach for a target already in the DOM.
-  apply()
-  // Document-wide so we catch the new element in any mode, including cold start.
-  containerObserver = new MutationObserver(apply)
-  containerObserver.observe(document.documentElement, { childList: true, subtree: true })
-}
-
-function destroyContainerObserver(): void {
-  containerObserver?.disconnect()
-  containerObserver = null
-}
-
-// Re-resolve the target on a video↔audio-only flip immediately, not on the next observer
-// tick: otherwise the seeker keeps ticking a `<video>` the native player already stopped
-// feeding (or vice versa), publishing misleading buffer numbers until the observer fires.
-effect(() => {
-  void audioOnlyActive.value // subscribe; read is the dependency trigger, value unused
-  if (!autoSeekEnabled.value) return
+/** Attach to the current target element, or drop a vanished one until it's back. */
+function syncTarget(): void {
   const target = getMediaTarget()
   if (target) {
     attachListeners(target)
@@ -235,50 +181,52 @@ effect(() => {
     detachListeners()
     resetMetrics()
   }
-})
-
-// === Public entrypoints =================================================
-
-/** Wire up auto-seek. Idempotent; tracks `autoSeekEnabled` so toggling takes effect without reload. */
-export function startAutoSeek(): void {
-  if (stateEffectDispose) return
-  stateEffectDispose = effect(() => {
-    const enabled = autoSeekEnabled.value
-    if (enabled) {
-      ensureContainerObserver()
-      document.addEventListener('visibilitychange', scheduleTick)
-    } else {
-      destroyContainerObserver()
-      detachListeners()
-      document.removeEventListener('visibilitychange', scheduleTick)
-      if (pendingTickTimer !== null) {
-        clearTimeout(pendingTickTimer)
-        pendingTickTimer = null
-      }
-      resetMetrics()
-      // Restore both possible targets to 1x — either could be sitting at a nudged rate.
-      const v = getPlayerVideo()
-      if (v && Math.abs(v.playbackRate - 1) > RATE_EPSILON) {
-        v.playbackRate = 1
-      }
-      const a = getAudioOnlyElement()
-      if (a && Math.abs(a.playbackRate - 1) > RATE_EPSILON) {
-        a.playbackRate = 1
-      }
-    }
-  })
 }
 
-export function stopAutoSeek(): void {
-  if (stateEffectDispose) {
-    stateEffectDispose()
-    stateEffectDispose = null
-  }
-  destroyContainerObserver()
+// Re-resolve the target on a video↔audio-only flip right away: until the observer fires, the seeker would otherwise
+// keep ticking an element the native player no longer feeds, publishing misleading buffer numbers.
+effect(() => {
+  void audioOnlyActive.value // subscribe; read is the dependency trigger, value unused
+  if (autoSeekEnabled.value) syncTarget()
+})
+
+/** Drop the observer, listeners and pending tick; rates and metrics stay as they are. */
+function teardown(): void {
+  containerObserver?.disconnect()
+  containerObserver = null
   detachListeners()
   document.removeEventListener('visibilitychange', scheduleTick)
   if (pendingTickTimer !== null) {
     clearTimeout(pendingTickTimer)
     pendingTickTimer = null
   }
+}
+
+/** Wire up auto-seek. Idempotent; tracks `autoSeekEnabled` so toggling takes effect without reload. */
+export function startAutoSeek(): void {
+  if (stateEffectDispose) return
+  stateEffectDispose = effect(() => {
+    if (autoSeekEnabled.value) {
+      if (!containerObserver) {
+        syncTarget()
+        // Document-wide, cold start included: B站 (quality/roundplay) and audio-only engage/refresh swap the target.
+        containerObserver = new MutationObserver(syncTarget)
+        containerObserver.observe(document.documentElement, { childList: true, subtree: true })
+      }
+      document.addEventListener('visibilitychange', scheduleTick)
+      return
+    }
+    teardown()
+    resetMetrics()
+    // Restore both possible targets to 1x — either could be sitting at a nudged rate.
+    for (const m of [getPlayerVideo(), getAudioOnlyElement()]) {
+      if (m && Math.abs(m.playbackRate - 1) > RATE_EPSILON) m.playbackRate = 1
+    }
+  })
+}
+
+export function stopAutoSeek(): void {
+  stateEffectDispose?.()
+  stateEffectDispose = null
+  teardown()
 }

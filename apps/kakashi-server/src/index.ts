@@ -19,12 +19,8 @@ Options:
   -h, --help              Show this help
 `
 
-function timestamp(): string {
-  return new Date().toLocaleTimeString('en-GB', { hour12: false })
-}
-
 function log(line: string): void {
-  console.log(`[${timestamp()}] ${line}`)
+  console.log(`[${new Date().toLocaleTimeString('en-GB', { hour12: false })}] ${line}`)
 }
 
 /** Keep a double-clicked Windows console open long enough to read why it exited. */
@@ -72,10 +68,9 @@ if (!token && !isLoopbackHost(hostname)) {
   exitWithError(`--token is required when listening on ${hostname}: anyone on the network could drive your accounts.`)
 }
 
-const extraOrigins = [
-  ...(args['allow-origin'] ?? []),
-  ...(process.env.KAKASHI_ALLOW_ORIGINS?.split(',') ?? []),
-].flatMap(origin => (origin.trim() ? [origin.trim()] : []))
+const extraOrigins = [...(args['allow-origin'] ?? []), ...(process.env.KAKASHI_ALLOW_ORIGINS?.split(',') ?? [])]
+  .map(origin => origin.trim())
+  .filter(Boolean)
 
 const debugEnabled = !!args.debug || process.env.DEBUG === '1' || process.env.DEBUG?.toLowerCase() === 'true'
 

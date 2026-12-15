@@ -22,6 +22,8 @@ describe('isNativePlayerStreaming', () => {
 
 describe('getAudioOnlyElement', () => {
   const originalDocument = globalThis.document
+  const stubGetElementById = (getElementById: (id: string) => unknown) =>
+    Reflect.set(globalThis, 'document', { getElementById })
 
   afterEach(() => {
     globalThis.document = originalDocument
@@ -29,19 +31,13 @@ describe('getAudioOnlyElement', () => {
 
   test('returns the #lc-audio-only-stream element only when it is an <audio>', () => {
     const audio = { id: AUDIO_EL_ID, tagName: 'AUDIO' }
-    globalThis.document = {
-      getElementById: (id: string) => (id === AUDIO_EL_ID ? audio : null),
-    } as unknown as Document
-    expect(getAudioOnlyElement()).toBe(audio as unknown as HTMLAudioElement)
+    stubGetElementById(id => (id === AUDIO_EL_ID ? audio : null))
+    expect<unknown>(getAudioOnlyElement()).toBe(audio)
 
-    globalThis.document = {
-      getElementById: () => ({ id: AUDIO_EL_ID, tagName: 'DIV' }),
-    } as unknown as Document
+    stubGetElementById(() => ({ id: AUDIO_EL_ID, tagName: 'DIV' }))
     expect(getAudioOnlyElement()).toBeNull()
 
-    globalThis.document = {
-      getElementById: () => null,
-    } as unknown as Document
+    stubGetElementById(() => null)
     expect(getAudioOnlyElement()).toBeNull()
   })
 })

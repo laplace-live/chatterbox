@@ -24,6 +24,7 @@ import {
   settingsDecisionOpen,
   updateDecisionProvider,
 } from '../lib/decision-settings'
+import { errorMessage } from '../lib/utils'
 import { DecisionPresetSelect } from './decision-preset-select'
 import { AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
@@ -97,10 +98,7 @@ export function DecisionModelSettings() {
       fetchState.value = { kind: 'done', text: `已获取 ${models.length} 个模型` }
     } catch (error) {
       if (request.current !== controller) return
-      fetchState.value = {
-        kind: 'failed',
-        text: `获取失败：${error instanceof Error ? error.message : String(error)}`,
-      }
+      fetchState.value = { kind: 'failed', text: `获取失败：${errorMessage(error)}` }
     } finally {
       if (request.current === controller) request.current = null
     }

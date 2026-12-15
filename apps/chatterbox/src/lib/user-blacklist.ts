@@ -13,40 +13,34 @@ const MESSAGE_INJECTED_CLASS = 'lc-blacklist-msg-toggle'
 const MEME_INJECTED_CLASS = 'lc-meme-contribute'
 const INJECTED_CLASSES = [USER_INJECTED_CLASS, MESSAGE_INJECTED_CLASS, MEME_INJECTED_CLASS]
 
-let pendingUid: string | null = null
-let pendingUname: string | null = null
-let pendingText: string | null = null
-let pendingMemeText: string | null = null
-let clickHandler: ((e: MouseEvent) => void) | null = null
-
-/** Records the clicked row; returns false for clicks that can't open the menu. */
-function captureFromClick(e: MouseEvent): boolean {
-  const target = e.target
-  // `Element`, not `HTMLElement`: an SVG icon inside `.open-menu` can be the target.
-  if (!(target instanceof Element)) return false
-  if (!target.closest('.open-menu')) return false
-  const item = target.closest<HTMLElement>('[data-uid]')
-  if (!item) {
-    pendingUid = null
-    pendingUname = null
-    pendingText = null
-    pendingMemeText = null
-    return true
-  }
-  pendingUid = item.dataset.uid ?? null
-  pendingUname = item.dataset.uname ?? null
-  // `data-danmaku` only on danmaku rows (not gift/welcome/system); trim to
-  // match the key `auto-blend` uses.
-  const raw = item.dataset.danmaku
-  pendingText = raw !== undefined ? raw.trim() : null
-  if (pendingText === '') pendingText = null
-  pendingMemeText = isEmoteDanmaku(item) ? null : pendingText
-  return true
+/** The chat row whose menu was opened; `null` fields get no menu item. */
+interface MenuRow {
+  uid: string | null
+  uname: string | null
+  text: string | null
+  memeText: string | null
 }
 
-/**
- * Clone `template` into an item labelled `label` that runs `onClick`, then hides the menu.
- */
+let clickHandler: ((e: MouseEvent) => void) | null = null
+
+/** The clicked row, or `null` for clicks that can't open the menu. */
+function captureFromClick(e: MouseEvent): MenuRow | null {
+  const target = e.target
+  // `Element`, not `HTMLElement`: an SVG icon inside `.open-menu` can be the target.
+  if (!(target instanceof Element) || !target.closest('.open-menu')) return null
+  const item = target.closest<HTMLElement>('[data-uid]')
+  if (!item) return { uid: null, uname: null, text: null, memeText: null }
+  // `data-danmaku` is only on danmaku rows (not gift/welcome/system); trimmed to match the key `auto-blend` uses.
+  const text = item.dataset.danmaku?.trim() || null
+  return {
+    uid: item.dataset.uid ?? null,
+    uname: item.dataset.uname ?? null,
+    text,
+    memeText: isEmoteDanmaku(item) ? null : text,
+  }
+}
+
+/** Clone `template` into an item labelled `label` that runs `onClick`, then hides the menu. */
 function buildMenuItem(template: HTMLElement, className: string, label: string, onClick: () => void): HTMLElement {
   // Clone for B站's scoped styling; its Vue @click lives on vnodes, so the clone starts inert.
   // `importNode` not `cloneNode`: same deep clone, but typed as the input element.
@@ -54,9 +48,7 @@ function buildMenuItem(template: HTMLElement, className: string, label: string, 
   div.classList.add(className)
   // First item (`.go-space`) carries `target="_blank"`; we're not a link.
   div.removeAttribute('target')
-  for (const a of Array.from(div.querySelectorAll('a'))) {
-    a.removeAttribute('href')
-  }
+  for (const a of div.querySelectorAll('a')) a.removeAttribute('href')
   const span = div.querySelector('span')
   if (span) span.textContent = label
 
@@ -73,9 +65,7 @@ function buildMenuItem(template: HTMLElement, className: string, label: string, 
   return div
 }
 
-/**
- * Build a menu item that toggles `uid` in `autoBlendUserBlacklist`.
- */
+/** Build a menu item that toggles `uid` in `autoBlendUserBlacklist`. */
 function buildUserToggleItem(template: HTMLElement, uid: string, uname: string | null): HTMLElement {
   const isBlacklisted = uid in autoBlendUserBlacklist.value
   const label = isBlacklisted ? '🟣 解除融入黑名单' : '🟣 添加融入黑名单'
@@ -94,12 +84,9 @@ function buildUserToggleItem(template: HTMLElement, uid: string, uname: string |
   })
 }
 
-/**
- * Build a menu item that toggles `text` in `autoBlendMessageBlacklist`.
- */
+/** Build a menu item that toggles `text` in `autoBlendMessageBlacklist`. */
 function buildMessageToggleItem(template: HTMLElement, text: string): HTMLElement {
-  // `Object.hasOwn` not `in`: keys are arbitrary user text, and `in` would
-  // match prototype props like "toString".
+  // `Object.hasOwn` not `in`: keys are arbitrary user text, and `in` would match prototype props like "toString".
   const isBlacklisted = Object.hasOwn(autoBlendMessageBlacklist.value, text)
   const label = isBlacklisted ? '🟣 解除融入消息黑名单' : '🟣 添加融入消息黑名单'
 
@@ -116,52 +103,42 @@ function buildMessageToggleItem(template: HTMLElement, text: string): HTMLElemen
   })
 }
 
-/**
- * Build a menu item that opens laplace.live's meme contribution form prefilled with `text`.
- */
+/** Build a menu item that opens laplace.live's meme contribution form prefilled with `text`. */
 function buildMemeContributeItem(template: HTMLElement, text: string): HTMLElement {
   return buildMenuItem(template, MEME_INJECTED_CLASS, '贡献烂梗', () => {
     window.open(buildMemeContributeUrl(cachedStreamerUid.value, text), '_blank', 'noopener')
   })
 }
 
-function ensureItemsInMenu(): void {
-  const menu = document.querySelector<HTMLElement>('.danmaku-menu')
-  if (!menu) return
-  const list = menu.querySelector<HTMLElement>('.none-select')
+function ensureItemsInMenu({ uid, uname, text, memeText }: MenuRow): void {
+  const list = document.querySelector<HTMLElement>('.danmaku-menu')?.querySelector<HTMLElement>('.none-select')
   if (!list) return
 
-  // Re-inject with current pending values so click closures reference the
-  // just-clicked row, not a previous selection.
+  // Re-inject so click closures reference the just-clicked row, not a previous selection.
   for (const cls of INJECTED_CLASSES) {
     list.querySelector(`.${cls}`)?.remove()
   }
   const template = list.firstElementChild
   if (!(template instanceof HTMLElement)) return
 
-  if (pendingUid) {
-    list.appendChild(buildUserToggleItem(template, pendingUid, pendingUname))
-  }
-  if (pendingText) {
-    list.appendChild(buildMessageToggleItem(template, pendingText))
-  }
-  if (pendingMemeText) {
-    list.appendChild(buildMemeContributeItem(template, pendingMemeText))
-  }
+  if (uid) list.appendChild(buildUserToggleItem(template, uid, uname))
+  if (text) list.appendChild(buildMessageToggleItem(template, text))
+  if (memeText) list.appendChild(buildMemeContributeItem(template, memeText))
 }
 
 export function startUserBlacklistHijack(): void {
   if (clickHandler) return
 
-  clickHandler = e => {
-    if (!captureFromClick(e)) return
-    // rAF lets Vue flush the username/position update first, so we read the
-    // menu B站 just (re)showed.
+  const handler = (e: MouseEvent) => {
+    const row = captureFromClick(e)
+    if (!row) return
+    // rAF lets Vue flush the username/position update first, so we read the menu B站 just (re)showed.
     requestAnimationFrame(() => {
-      if (clickHandler) ensureItemsInMenu()
+      if (clickHandler === handler) ensureItemsInMenu(row)
     })
   }
-  document.addEventListener('click', clickHandler, true)
+  clickHandler = handler
+  document.addEventListener('click', handler, true)
 }
 
 export function stopUserBlacklistHijack(): void {
@@ -169,11 +146,5 @@ export function stopUserBlacklistHijack(): void {
     document.removeEventListener('click', clickHandler, true)
     clickHandler = null
   }
-  pendingUid = null
-  pendingUname = null
-  pendingText = null
-  pendingMemeText = null
-  for (const el of Array.from(document.querySelectorAll(INJECTED_CLASSES.map(cls => `.${cls}`).join(',')))) {
-    el.remove()
-  }
+  for (const el of document.querySelectorAll(INJECTED_CLASSES.map(cls => `.${cls}`).join(','))) el.remove()
 }

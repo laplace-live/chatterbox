@@ -3,12 +3,7 @@
 /** Bytes of RIFF header preceding the sample data. */
 const HEADER_BYTES = 44
 
-/**
- * Wrap mono s16le PCM in a WAV container. `samples` must already be at `sampleRate`.
- *
- * Sample bytes are copied via `Int16Array.set`, so this assumes a little-endian
- * host — same assumption `int16ToBase64` already makes.
- */
+/** Wrap mono s16le PCM (already at `sampleRate`) in a WAV container; assumes a little-endian host. */
 export function encodeWav(samples: Int16Array, sampleRate: number): Uint8Array<ArrayBuffer> {
   const dataBytes = samples.length * 2
   const out = new Uint8Array(HEADER_BYTES + dataBytes)
