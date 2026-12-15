@@ -23,7 +23,7 @@ import {
   roomDanmakuChars,
   sendMsg,
 } from '../lib/store'
-import { countDanmakuMessages, getGraphemes, trimText } from '../lib/utils'
+import { countDanmakuMessages, previewFirstLine } from '../lib/utils'
 import { persistRoomStateCheckbox, yoloControls } from './send-panel-controls'
 import { AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
@@ -40,14 +40,6 @@ const OPTION_TOGGLES = [
 ]
 
 const PREVIEW_GRAPHEMES = 40
-
-function getPreview(template: string): string {
-  const firstLine = template.split('\n')[0].trim()
-  if (!firstLine) return '(空)'
-  return getGraphemes(firstLine).length > PREVIEW_GRAPHEMES
-    ? `${trimText(firstLine, PREVIEW_GRAPHEMES)[0]}…`
-    : firstLine
-}
 
 export function AutoSendControls() {
   const templates = msgTemplates.value
@@ -117,7 +109,7 @@ export function AutoSendControls() {
             value={String(idx)}
             options={templates.map((t, i) => ({
               value: String(i),
-              label: `${i + 1}: ${getPreview(t)}`,
+              label: `${i + 1}: ${previewFirstLine(t, PREVIEW_GRAPHEMES)}`,
               searchText: t,
             }))}
             onChange={v => {

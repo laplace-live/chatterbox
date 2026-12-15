@@ -214,17 +214,33 @@ describe('Deepgram stop', () => {
 })
 
 const COMMIT = { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: 16000 }
+const AUDIO_CHUNK = { message_type: 'input_audio_chunk', audio_base_64: expect.any(String), sample_rate: 16000 }
 const COMMIT_WAIT_MS = 3000
+
+/** A captured frame, which the engine sends while the socket is open. */
+const AUDIO = 'audio'
+
+/** An open ElevenLabs session after `steps`: captured frames and server messages, in order. */
+async function elevenLabsAfter(steps: unknown[]) {
+  const session = await start('elevenlabs', false)
+  const ws = FakeWebSocket.instances[0]
+  ws.open()
+  for (const step of steps) {
+    if (step === AUDIO) session.h.captureState.options?.onFrame(new Int16Array(160))
+    else ws.receive(step)
+  }
+  return { ...session, ws }
+}
 
 describe('ElevenLabs stop', () => {
   test('commits an outstanding partial and finishes on its committed transcript', async () => {
-    const { engine, events } = await start('elevenlabs', false)
-    const ws = FakeWebSocket.instances[0]
-    ws.open()
-    ws.receive({ message_type: 'session_started', session_id: 's1' })
-    ws.receive({ message_type: 'partial_transcript', text: '晚上好' })
+    const { engine, events, ws } = await elevenLabsAfter([
+      { message_type: 'session_started', session_id: 's1' },
+      AUDIO,
+      { message_type: 'partial_transcript', text: '晚上好' },
+    ])
     await engine.stop()
-    expect(ws.sent).toEqual([COMMIT])
+    expect(ws.sent).toEqual([AUDIO_CHUNK, COMMIT])
     expect(ws.readyState).toBe(FakeWebSocket.OPEN)
 
     ws.receive({ message_type: 'committed_transcript', text: '晚上好各位' })
@@ -238,11 +254,34 @@ describe('ElevenLabs stop', () => {
     expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
   })
 
+  test('commits audio sent before any partial reply', async () => {
+    const { engine, events, ws } = await elevenLabsAfter([AUDIO])
+    await engine.stop()
+    expect(ws.sent).toEqual([AUDIO_CHUNK, COMMIT])
+    expect(ws.readyState).toBe(FakeWebSocket.OPEN)
+
+    ws.receive({ message_type: 'committed_transcript', text: '晚上好' })
+    expect(events).toEqual([
+      { type: 'connected' },
+      { type: 'transcript', chunks: [{ text: '晚上好', isFinal: true, kind: 'original' }] },
+      { type: 'endpoint' },
+      { type: 'finished' },
+    ])
+  })
+
+  test('commits audio sent after the last committed transcript', async () => {
+    const { engine, ws } = await elevenLabsAfter([
+      AUDIO,
+      { message_type: 'committed_transcript', text: '晚上好' },
+      AUDIO,
+    ])
+    await engine.stop()
+    expect(ws.sent.at(-1)).toEqual(COMMIT)
+    expect(ws.readyState).toBe(FakeWebSocket.OPEN)
+  })
+
   test('an empty committed transcript also ends the commit wait', async () => {
-    const { engine, events } = await start('elevenlabs', false)
-    const ws = FakeWebSocket.instances[0]
-    ws.open()
-    ws.receive({ message_type: 'partial_transcript', text: '嗯' })
+    const { engine, events, ws } = await elevenLabsAfter([AUDIO, { message_type: 'partial_transcript', text: '嗯' }])
     await engine.stop()
     expect(ws.readyState).toBe(FakeWebSocket.OPEN)
     ws.receive({ message_type: 'committed_transcript', text: '' })
@@ -253,10 +292,10 @@ describe('ElevenLabs stop', () => {
 
   test('finishes cleanly when the commit answer never comes', async () => {
     jest.useFakeTimers()
-    const { engine, events } = await start('elevenlabs', false)
-    const ws = FakeWebSocket.instances[0]
-    ws.open()
-    ws.receive({ message_type: 'partial_transcript', text: '晚上好' })
+    const { engine, events, ws } = await elevenLabsAfter([
+      AUDIO,
+      { message_type: 'partial_transcript', text: '晚上好' },
+    ])
     await engine.stop()
     jest.advanceTimersByTime(COMMIT_WAIT_MS - 1)
     expect(events.at(-1)?.type).toBe('transcript')
@@ -266,26 +305,24 @@ describe('ElevenLabs stop', () => {
     expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
   })
 
-  const nothingOutstanding: [string, unknown[]][] = [
-    ['no transcript yet', []],
+  const nothingUncommitted: [string, unknown[]][] = [
+    ['no audio went out', []],
     [
-      'the last partial already committed',
+      'a committed transcript followed every frame',
       [
+        AUDIO,
         { message_type: 'partial_transcript', text: '晚上' },
         { message_type: 'committed_transcript', text: '晚上好' },
-        { message_type: 'partial_transcript', text: '' },
       ],
     ],
+    ['an empty committed transcript followed every frame', [AUDIO, { message_type: 'committed_transcript', text: '' }]],
   ]
 
-  test.each(nothingOutstanding)('closes at once without a commit when %s', async (_label, messages) => {
-    const { engine, events } = await start('elevenlabs', false)
-    const ws = FakeWebSocket.instances[0]
-    ws.open()
-    for (const message of messages) ws.receive(message)
+  test.each(nothingUncommitted)('closes at once without a commit when %s', async (_label, steps) => {
+    const { engine, events, ws } = await elevenLabsAfter(steps)
     ws.deferClose = true
     await engine.stop()
-    expect(ws.sent).toEqual([])
+    expect(ws.sent).not.toContainEqual(COMMIT)
     expect(ws.readyState).toBe(FakeWebSocket.CLOSING)
     ws.finishClose(1000)
     expect(events.at(-1)).toEqual({ type: 'finished' })

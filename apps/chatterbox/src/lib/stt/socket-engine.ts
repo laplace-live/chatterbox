@@ -24,6 +24,7 @@ export interface SocketEngineSpec {
   startup?: Deadline
   /** Socket address, after any token mint or session setup; `signal` aborts once the session ends. */
   connect: (signal: AbortSignal) => Promise<{ url: string; protocols?: string[] }>
+  /** Called only for frames that go out on the open socket. */
   encodeFrame: (frame: Int16Array<ArrayBuffer>) => string | Int16Array<ArrayBuffer>
   /** Handles one parsed JSON text frame; `draining` once `stop()` sent the drain message. */
   onMessage: (

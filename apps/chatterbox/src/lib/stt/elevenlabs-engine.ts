@@ -25,8 +25,8 @@ const FATAL_MESSAGE_TYPES = new Set([
 const COMMIT_WAIT_MS = 3000
 
 export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
-  // A non-empty partial since the last committed transcript: speech VAD hasn't committed yet.
-  let partialPending = false
+  // Audio sent since the last committed transcript, which VAD may not have committed yet.
+  let uncommittedAudio = false
 
   return createSocketEngine(
     {
@@ -52,19 +52,20 @@ export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEng
         url.searchParams.set('token', token)
         return { url: url.toString() }
       },
-      encodeFrame: frame =>
-        JSON.stringify({
+      encodeFrame: frame => {
+        uncommittedAudio = true
+        return JSON.stringify({
           message_type: 'input_audio_chunk',
           audio_base_64: int16ToBase64(frame),
           sample_rate: PCM_SAMPLE_RATE,
-        }),
+        })
+      },
       onMessage: (message, { finish, fail, draining }) => {
         const messageType = readStringField(message, 'message_type')
         if (messageType === 'partial_transcript' || messageType === 'committed_transcript') {
           const text = readStringField(message, 'text')
           const isFinal = messageType === 'committed_transcript'
-          if (isFinal) partialPending = false
-          else if (text) partialPending = true
+          if (isFinal) uncommittedAudio = false
           if (text) {
             onEvent({ type: 'transcript', chunks: [{ text, isFinal, kind: 'original' }] })
             if (isFinal) onEvent({ type: 'endpoint' })
@@ -78,7 +79,7 @@ export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEng
       // Commit pending speech on stop; ElevenLabs answers with committed_transcript but leaves closing to us.
       drain: {
         message: () =>
-          partialPending
+          uncommittedAudio
             ? { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: PCM_SAMPLE_RATE }
             : undefined,
         ms: COMMIT_WAIT_MS,

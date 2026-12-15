@@ -31,9 +31,10 @@ export class FakeNode extends EventTarget {
   }
 
   insertBefore(node: FakeNode, ref: FakeNode | null): FakeNode {
+    if (ref && !this.childNodes.includes(ref)) throw notAChildError()
+    const before = ref === node ? node.nextSibling : ref
     node.remove()
-    const at = ref ? this.childNodes.indexOf(ref) : -1
-    this.childNodes.splice(at < 0 ? this.childNodes.length : at, 0, node)
+    this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, node)
     node.parentNode = this
     return node
   }
@@ -43,7 +44,9 @@ export class FakeNode extends EventTarget {
   }
 
   removeChild(node: FakeNode): FakeNode {
-    this.childNodes.splice(this.childNodes.indexOf(node), 1)
+    const at = this.childNodes.indexOf(node)
+    if (at < 0) throw notAChildError()
+    this.childNodes.splice(at, 1)
     node.parentNode = null
     return node
   }
@@ -73,6 +76,10 @@ export class FakeNode extends EventTarget {
   has(tag: string): boolean {
     return this.find(tag) !== undefined
   }
+}
+
+function notAChildError(): DOMException {
+  return new DOMException('The node is not a child of this node.', 'NotFoundError')
 }
 
 const fakeDocument = {

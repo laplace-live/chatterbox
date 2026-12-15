@@ -1,4 +1,4 @@
-import { getGraphemes, trimText } from '../lib/utils'
+import { previewFirstLine } from '../lib/utils'
 import { Combobox } from './ui/combobox'
 
 export interface PromptPickerProps {
@@ -16,18 +16,11 @@ export interface PromptPickerProps {
   /** Native HTML title (tooltip). Useful when there's no visible label. */
   title?: string
 
-  /** Cap on each option's first-line preview length; defaults to 24 via `getPromptPreview`. */
+  /** Cap on each option's first-line preview length; defaults to 24. */
   previewGraphemes?: number
 
   /** Trigger placeholder when `prompts` is empty. Defaults to `(空)`. */
   emptyText?: string
-}
-
-/** First line of a prompt draft, cut with an ellipsis past `maxGraphemes`; `(空)` keeps an empty draft pickable. */
-function getPromptPreview(prompt: string, maxGraphemes = 24): string {
-  const firstLine = (prompt.split('\n')[0] ?? '').trim()
-  if (!firstLine) return '(空)'
-  return getGraphemes(firstLine).length > maxGraphemes ? `${trimText(firstLine, maxGraphemes)[0]}…` : firstLine
 }
 
 /** Dropdown picking the active draft of a prompt list; an empty list renders disabled rather than null so layout doesn't reflow. */
@@ -38,7 +31,7 @@ export function PromptPicker({
   id,
   className,
   title,
-  previewGraphemes,
+  previewGraphemes = 24,
   emptyText = '(空)',
 }: PromptPickerProps) {
   const isEmpty = prompts.length === 0
@@ -56,7 +49,7 @@ export function PromptPicker({
       options={prompts.map((p, i) => ({
         value: String(i),
         // Numeric prefix gives a stable handle even when previews look similar.
-        label: `${i + 1}: ${getPromptPreview(p, previewGraphemes)}`,
+        label: `${i + 1}: ${previewFirstLine(p, previewGraphemes)}`,
       }))}
       onChange={v => {
         const idx = parseInt(v, 10)

@@ -192,12 +192,16 @@ describe('buildMemeContributeUrl', () => {
 /** Endpoint gate for user-entered service addresses (openai-compat STT). */
 describe('isHttpUrl', () => {
   test.each([
-    ['accepts absolute http and https URLs', ['http://127.0.0.1:8080/v1', 'https://api.groq.com/openai/v1'], true],
-    ['rejects schemeless host:port — new URL parses it with a bogus protocol', ['localhost:8080/v1'], false],
-    ['rejects empty and non-URL strings', ['', 'whisper'], false],
-    ['rejects non-http schemes', ['ftp://example.com', 'ws://127.0.0.1:8080'], false],
-  ])('%s', (_name, urls, expected) => {
-    for (const url of urls) expect(isHttpUrl(url)).toBe(expected)
+    ['http://127.0.0.1:8080/v1', true],
+    ['https://api.groq.com/openai/v1', true],
+    // Schemeless host:port, which new URL parses with a bogus protocol.
+    ['localhost:8080/v1', false],
+    ['', false],
+    ['whisper', false],
+    ['ftp://example.com', false],
+    ['ws://127.0.0.1:8080', false],
+  ])('%p → %p', (url, expected) => {
+    expect(isHttpUrl(url)).toBe(expected)
   })
 })
 

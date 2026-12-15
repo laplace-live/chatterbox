@@ -58,10 +58,10 @@ function storedMap<T extends object>(map: T): Partial<T> {
   return isRecord(map) && !Array.isArray(map) ? map : {}
 }
 
-/** Role this account claims; mirrors by default. */
+/** Role this account claims; mirror unless `master` is stored, so a hand-edited role can't fail the hello. */
 export const copyNinjaClaimedRole = computed<Role>(() => {
   const uid = copyNinjaSelfUid.value
-  return (uid && storedMap(copyNinjaRoles.value)[uid]) || 'mirror'
+  return uid && storedMap(copyNinjaRoles.value)[uid] === 'master' ? 'master' : 'mirror'
 })
 
 /** Claim `role` for this account; mirror is stored as no entry. */

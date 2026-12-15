@@ -7,7 +7,11 @@ const tsx = new Bun.Transpiler({
   tsconfig: { compilerOptions: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'Fragment' } },
 })
 const jsxStub = {
-  h: (type: unknown, props: object | null, ...children: unknown[]) => ({ type, props: { ...props, children } }),
+  // Like Preact, positional children replace `props.children`; without any, children given as a prop stay.
+  h: (type: unknown, props: object | null, ...children: unknown[]) => ({
+    type,
+    props: children.length > 0 ? { ...props, children } : { ...props },
+  }),
   Fragment: 'Fragment',
 }
 let loads = 0

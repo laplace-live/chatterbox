@@ -28,6 +28,13 @@ export function trimText(text: string, maxLength: number): string[] {
   return parts
 }
 
+/** First line of `text`, cut with an ellipsis past `maxGraphemes`; `(空)` keeps an empty draft pickable. */
+export function previewFirstLine(text: string, maxGraphemes: number): string {
+  const firstLine = text.split('\n')[0].trim()
+  if (!firstLine) return '(空)'
+  return getGraphemes(firstLine).length > maxGraphemes ? `${trimText(firstLine, maxGraphemes)[0]}…` : firstLine
+}
+
 /**
  * Bilibili `/msg/send` unit weight per Unicode code point: printable ASCII (`0x20..0x7E`) = 1, any other code point (CJK, symbol, or astral emoji) = 2.
  * Matched against `getInfoByUser`'s `data.property.danmu.length` (`80` = 40 CJK/emoji chars or 80 ASCII chars; B站 web `utilDanmuLength` multiplies by UTF-16 `ch.length`, over-counting astral emojis as 4).

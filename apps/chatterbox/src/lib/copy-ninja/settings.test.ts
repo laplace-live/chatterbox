@@ -26,3 +26,12 @@ test('a non-object role or source map is replaced, not merged into, on the next 
   expect(settings.store.get('copyNinjaRoles')).toEqual({ 42: 'master' })
   expect(settings.store.get('copyNinjaSources')).toEqual({ loop: false })
 })
+
+test('a stored role other than master claims mirror', async () => {
+  const settings = await load({ copyNinjaRoles: { 42: 'admin', 43: 'mirror', 44: true, 45: 'master' } })
+  const claimed = (uid: string) => {
+    settings.copyNinjaSelfUid.value = uid
+    return settings.copyNinjaClaimedRole.value
+  }
+  expect(['42', '43', '44', '45'].map(claimed)).toEqual(['mirror', 'mirror', 'mirror', 'master'])
+})
