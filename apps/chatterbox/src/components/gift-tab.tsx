@@ -1,5 +1,5 @@
 import type { Toast } from '@laplace.live/chat-sdk'
-import { computed, signal, useSignal } from '@preact/signals'
+import { computed, type Signal, signal, useSignal } from '@preact/signals'
 import { IconChevronDown, IconDots, IconHelp, IconTrash } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import { type ComponentChildren, Fragment } from 'preact'
@@ -27,7 +27,7 @@ import {
   superChatsSending,
 } from '../lib/live-events'
 import { appendLog } from '../lib/log'
-import { elapsedSince, formatRelativeTime, timeFromNow } from '../lib/relative-time'
+import { formatRelativeTime, timeFromNow } from '../lib/relative-time'
 import {
   activeTab,
   cachedRoomId,
@@ -40,6 +40,7 @@ import {
   giftTabSortReverse,
   optimizeLayout,
 } from '../lib/store'
+import { errorMessage } from '../lib/utils'
 import { showConfirm } from './ui/alert-dialog'
 import { Button } from './ui/button'
 import {
@@ -159,20 +160,18 @@ function Icon({ src, title }: { src: string; title?: string }) {
 }
 
 interface Described {
-  who: string
-  /** `who` names the event, not a viewer. */
-  system?: true
+  /** Names the event in place of its sender. */
+  label?: string
   what: ComponentChildren
   hint?: string
 }
 
-/** Who and what, for every kind but 醒目留言. */
+/** What happened, for every kind but 醒目留言. */
 function describe(event: Exclude<StoredLiveEvent, StoredSuperChat>): Described {
   switch (event.type) {
     case 'gift': {
       const blind = event.blindGift
       return {
-        who: event.username,
         what: (
           <>
             <Icon src={event.giftIcon} />
@@ -187,7 +186,6 @@ function describe(event: Exclude<StoredLiveEvent, StoredSuperChat>): Described {
     }
     case 'toast':
       return {
-        who: event.username,
         what: (
           <span class={cn('truncate rounded px-1 text-white', GUARD_TINTS[event.toastType] ?? GUARD_TINTS[3])}>
             {guardText(event)}
@@ -196,7 +194,6 @@ function describe(event: Exclude<StoredLiveEvent, StoredSuperChat>): Described {
       }
     case 'red-envelope-start':
       return {
-        who: event.username,
         what: (
           <>
             <span class='shrink-0'>红包</span>
@@ -210,18 +207,16 @@ function describe(event: Exclude<StoredLiveEvent, StoredSuperChat>): Described {
         hint: event.message ? `参与弹幕：${event.message}` : undefined,
       }
     case 'red-envelope-result':
-      return { who: '红包结果', system: true, what: <WinnersButton event={event} /> }
+      return { label: '红包结果', what: <WinnersButton event={event} /> }
     case 'lottery-start':
       return {
-        who: '天选时刻',
-        system: true,
+        label: '天选时刻',
         what: <span class='truncate'>{`${event.rewardName}${event.rewardNum > 1 ? ` ×${event.rewardNum}` : ''}`}</span>,
         hint: [event.requirement, event.messageToJoin && `参与弹幕：${event.messageToJoin}`].filter(Boolean).join('\n'),
       }
     case 'lottery-result':
       return {
-        who: '天选结果',
-        system: true,
+        label: '天选结果',
         what: (
           <>
             <span class='truncate'>{event.rewardName}</span>
@@ -291,7 +286,7 @@ function Time({ at }: { at: number }) {
 function TimeDetails({ at }: { at: number }) {
   return (
     <div class='grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-1 whitespace-nowrap tabular-nums'>
-      <div class='col-span-3 text-[11px] text-ga6'>{formatRelativeTime(elapsedSince(at, now.value))}</div>
+      <div class='col-span-3 text-[11px] text-ga6'>{formatRelativeTime(at, now.value)}</div>
       {zonedTimes(at).map(({ zone, date, time }) => (
         <Fragment key={zone}>
           <span class='rounded bg-ga2 px-1 text-center font-mono text-[11px] text-ga6'>{zone}</span>
@@ -327,8 +322,7 @@ function WinnersButton({ event }: { event: Draw }) {
         open && 'text-brand'
       )}
       onClick={e => {
-        const anchor = e.currentTarget
-        openWinners.value = open ? null : { draw: event, anchor }
+        openWinners.value = open ? null : { draw: event, anchor: e.currentTarget }
       }}
     >
       {nf.format(count)} 人中奖
@@ -361,12 +355,12 @@ function WinnersPopover() {
 }
 
 function EventRow({ event }: { event: Exclude<StoredLiveEvent, StoredSuperChat> }) {
-  const { who, system, what, hint } = describe(event)
+  const { label, what, hint } = describe(event)
   return (
     <Row event={event} hint={hint} className='flex items-center gap-1.5'>
       <Price value={priceOf(event)} />
-      <span class={cn('max-w-[40%] shrink-0 truncate', system && 'text-ga6')}>
-        {system ? who : <Sender uid={event.uid} name={who} />}
+      <span class={cn('max-w-[40%] shrink-0 truncate', label && 'text-ga6')}>
+        {label ?? <Sender uid={event.uid} name={event.username} />}
       </span>
       <span class='flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap'>{what}</span>
       <Time at={event.timestampNormalized} />
@@ -449,14 +443,11 @@ function Cleanup() {
     let stale = false
     count.value = target ? null : 0
     if (!target) return
-    countLiveEvents(target).then(
-      n => {
+    countLiveEvents(target)
+      .catch(() => 0)
+      .then(n => {
         if (!stale) count.value = n
-      },
-      () => {
-        if (!stale) count.value = 0
-      }
-    )
+      })
     return () => {
       stale = true
     }
@@ -470,7 +461,7 @@ function Cleanup() {
       await purgeLiveEvents(target)
       open.value = false
     } catch (err) {
-      appendLog(`❌ 清理礼物记录失败：${err instanceof Error ? err.message : String(err)}`)
+      appendLog(`❌ 清理礼物记录失败：${errorMessage(err)}`)
     } finally {
       busy.value = false
     }
@@ -488,7 +479,7 @@ function Cleanup() {
           <IconTrash size={14} aria-hidden='true' />
         </Button>
       </PopoverTrigger>
-      <PopoverContent side='bottom' align='end' className='flex w-56 flex-col gap-2 p-2 text-[13px]'>
+      <PopoverContent align='end' className='flex w-56 flex-col gap-2 p-2 text-[13px]'>
         <div class='font-bold'>清理礼物记录</div>
         <div class='text-[11px] text-ga6'>记录只保存在本浏览器，删除后无法恢复</div>
         <div class='flex items-center justify-between gap-2'>
@@ -556,7 +547,7 @@ function SearchHelp() {
           <IconHelp size={14} aria-hidden='true' />
         </Button>
       </PopoverTrigger>
-      <PopoverContent side='bottom' align='end' className='flex w-60 flex-col gap-1 p-2 text-[11px] text-ga6'>
+      <PopoverContent align='end' className='flex w-60 flex-col gap-1 p-2 text-[11px] text-ga6'>
         {SEARCH_HELP.map(([syntax, meaning]) => (
           <div key={syntax}>
             <code class='mr-1.5 font-mono text-brand'>{syntax}</code>
@@ -678,6 +669,19 @@ function KindFilter() {
   )
 }
 
+function SettingCheckbox({ setting, children }: { setting: Signal<boolean>; children: string }) {
+  return (
+    <DropdownMenuCheckboxItem
+      checked={setting.value}
+      onCheckedChange={checked => {
+        setting.value = checked
+      }}
+    >
+      {children}
+    </DropdownMenuCheckboxItem>
+  )
+}
+
 function ListMessage({ children }: { children: string }) {
   return <div class='py-6 text-center text-ga5'>{children}</div>
 }
@@ -706,13 +710,11 @@ export function GiftTab() {
   const list = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
-  const hideRead = giftTabHideRead.value
-  const sortReverse = giftTabSortReverse.value
   const sortByPrice = giftTabSortByPrice.value
   const giftFloor = giftTabGiftFilterByPrice.value
   const viewOptions = [
-    hideRead && '已隐藏已读',
-    sortReverse && '倒序',
+    giftTabHideRead.value && '已隐藏已读',
+    giftTabSortReverse.value && '倒序',
     sortByPrice && '按价格排序',
     giftFloor > 0 && giftFloorLabel(giftFloor),
   ]
@@ -767,22 +769,8 @@ export function GiftTab() {
               </Button>
             }
           >
-            <DropdownMenuCheckboxItem
-              checked={hideRead}
-              onCheckedChange={checked => {
-                giftTabHideRead.value = checked
-              }}
-            >
-              隐藏已读
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem
-              checked={sortReverse}
-              onCheckedChange={checked => {
-                giftTabSortReverse.value = checked
-              }}
-            >
-              倒序
-            </DropdownMenuCheckboxItem>
+            <SettingCheckbox setting={giftTabHideRead}>隐藏已读</SettingCheckbox>
+            <SettingCheckbox setting={giftTabSortReverse}>倒序</SettingCheckbox>
             <DropdownMenuRadioGroup label='事件排序'>
               <DropdownMenuRadioItem
                 checked={!sortByPrice}
@@ -816,14 +804,7 @@ export function GiftTab() {
             <DropdownMenuSeparator />
             <GiftPriceFilter />
             <DropdownMenuSeparator />
-            <DropdownMenuCheckboxItem
-              checked={giftTabAutoMarkRead.value}
-              onCheckedChange={checked => {
-                giftTabAutoMarkRead.value = checked
-              }}
-            >
-              发送后自动标为已读
-            </DropdownMenuCheckboxItem>
+            <SettingCheckbox setting={giftTabAutoMarkRead}>发送后自动标为已读</SettingCheckbox>
           </DropdownMenu>
         </div>
       </div>

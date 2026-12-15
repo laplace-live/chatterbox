@@ -18,34 +18,26 @@ import {
   parseCustomChar,
   parseEmbeddedJson,
   processDanmakuMessages,
+  readStringField,
   resolveInvisibleChar,
   trimDanmakuByUnits,
 } from './utils'
 
 /** Derives the BV id from bilibili video URLs; `undefined` for non-BV paths (legacy `av`, case-sensitive prefix). */
 describe('extractBvid', () => {
-  test('plain video URL', () => {
-    expect(extractBvid('https://www.bilibili.com/video/BV1NbE866EK7')).toBe('BV1NbE866EK7')
-  })
-
-  test('trailing slash and query params', () => {
-    expect(extractBvid('https://www.bilibili.com/video/BV1NbE866EK7/?p=2&t=10')).toBe('BV1NbE866EK7')
-  })
-
-  test('hash / fragment after the id', () => {
-    expect(extractBvid('https://www.bilibili.com/video/BV1NbE866EK7#reply123')).toBe('BV1NbE866EK7')
-  })
-
-  test('legacy av short link has no BV id', () => {
-    expect(extractBvid('https://www.bilibili.com/video/av170001')).toBeUndefined()
-  })
-
-  test('non-video path returns undefined', () => {
-    expect(extractBvid('https://www.bilibili.com/')).toBeUndefined()
-  })
-
-  test('case-sensitive BV prefix — lowercase bv is not a BV id', () => {
-    expect(extractBvid('https://www.bilibili.com/video/bv1NbE866EK7')).toBeUndefined()
+  test.each([
+    ['plain video URL', 'https://www.bilibili.com/video/BV1NbE866EK7', 'BV1NbE866EK7'],
+    ['trailing slash and query params', 'https://www.bilibili.com/video/BV1NbE866EK7/?p=2&t=10', 'BV1NbE866EK7'],
+    ['hash / fragment after the id', 'https://www.bilibili.com/video/BV1NbE866EK7#reply123', 'BV1NbE866EK7'],
+    ['legacy av short link has no BV id', 'https://www.bilibili.com/video/av170001', undefined],
+    ['non-video path returns undefined', 'https://www.bilibili.com/', undefined],
+    [
+      'case-sensitive BV prefix — lowercase bv is not a BV id',
+      'https://www.bilibili.com/video/bv1NbE866EK7',
+      undefined,
+    ],
+  ])('%s', (_name, url, expected) => {
+    expect(extractBvid(url)).toBe(expected)
   })
 })
 
@@ -199,23 +191,17 @@ describe('buildMemeContributeUrl', () => {
 
 /** Endpoint gate for user-entered service addresses (openai-compat STT). */
 describe('isHttpUrl', () => {
-  test('accepts absolute http and https URLs', () => {
-    expect(isHttpUrl('http://127.0.0.1:8080/v1')).toBe(true)
-    expect(isHttpUrl('https://api.groq.com/openai/v1')).toBe(true)
-  })
-
-  test('rejects schemeless host:port — new URL parses it with a bogus protocol', () => {
-    expect(isHttpUrl('localhost:8080/v1')).toBe(false)
-  })
-
-  test('rejects empty and non-URL strings', () => {
-    expect(isHttpUrl('')).toBe(false)
-    expect(isHttpUrl('whisper')).toBe(false)
-  })
-
-  test('rejects non-http schemes', () => {
-    expect(isHttpUrl('ftp://example.com')).toBe(false)
-    expect(isHttpUrl('ws://127.0.0.1:8080')).toBe(false)
+  test.each([
+    ['http://127.0.0.1:8080/v1', true],
+    ['https://api.groq.com/openai/v1', true],
+    // Schemeless host:port, which new URL parses with a bogus protocol.
+    ['localhost:8080/v1', false],
+    ['', false],
+    ['whisper', false],
+    ['ftp://example.com', false],
+    ['ws://127.0.0.1:8080', false],
+  ])('%p → %p', (url, expected) => {
+    expect(isHttpUrl(url)).toBe(expected)
   })
 })
 
@@ -456,5 +442,18 @@ describe('parseEmbeddedJson', () => {
     ['{"a": } broken', undefined],
   ])('%j', (text, expected) => {
     expect(parseEmbeddedJson(text)).toEqual(expected)
+  })
+})
+
+describe('readStringField', () => {
+  test('returns the string value for a present string key', () => {
+    expect(readStringField({ message_type: 'partial_transcript' }, 'message_type')).toBe('partial_transcript')
+  })
+
+  test('returns undefined for non-objects, missing keys, and non-string values', () => {
+    expect(readStringField(null, 'x')).toBeUndefined()
+    expect(readStringField('str', 'x')).toBeUndefined()
+    expect(readStringField({}, 'x')).toBeUndefined()
+    expect(readStringField({ x: 5 }, 'x')).toBeUndefined()
   })
 })

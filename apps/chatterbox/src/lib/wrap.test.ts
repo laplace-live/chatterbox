@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 
-import { BRACKET_RESERVE, BRACKET_UNIT_RESERVE, unwrapSegment, wrapSegment, wrapSplitLen, wrapSplitUnits } from './wrap'
+import { unwrapSegment, wrapSegment, wrapSplitLen, wrapSplitUnits } from './wrap'
 
 /** Split length must reserve the two 【】 graphemes so a wrapped segment still fits maxLen. */
 describe('wrapSplitLen', () => {
   test('reserves the wrapper graphemes when wrapping', () => {
-    expect(wrapSplitLen(40, true)).toBe(40 - BRACKET_RESERVE)
+    expect(wrapSplitLen(40, true)).toBe(38)
   })
 
   test('passes maxLen through unchanged when not wrapping', () => {
@@ -34,7 +34,6 @@ describe('wrapSegment', () => {
   })
 
   test('wrapSplitUnits reserves 4 half-width units for 【】 (76 units = 38 CJK or 76 ASCII)', () => {
-    expect(wrapSplitUnits(80, true)).toBe(80 - BRACKET_UNIT_RESERVE)
     expect(wrapSplitUnits(80, true)).toBe(76)
     expect(wrapSplitUnits(80, false)).toBe(80)
     expect(wrapSplitUnits(2, true)).toBe(1)

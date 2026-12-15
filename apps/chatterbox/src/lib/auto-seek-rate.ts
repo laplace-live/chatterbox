@@ -1,6 +1,6 @@
 /** Pure rate-decision core for auto-seek (自动追帧), unit-testable without a browser. */
 
-// Speedup `[delta, rate]` (delta = bufferLen - threshold); slowdown `[absBufferLen, rate]` (compared to bufferLen directly, no offset).
+// Speedup `[delta, rate]` against `bufferLow - threshold`; slowdown `[bufferLen, rate]` against `bufferLen` directly.
 const SPEEDUP_LADDER: ReadonlyArray<readonly [number, number]> = [
   [2, 1.3],
   [1, 1.2],
@@ -65,7 +65,7 @@ export function findHoleSkip(ranges: BufferedRanges, currentTime: number): numbe
   return null
 }
 
-/** Span of {@link createBufferLowTracker}; must cover a full HLS burst cycle (B站 lands ~2 s of media every ~2 s, gaps up to ~4 s). */
+/** Span of the `bufferLow` window; must cover a full HLS burst cycle (B站 lands ~2 s of media every ~2 s, gaps up to ~4 s). */
 export const BUFFER_LOW_WINDOW_MS = 5000
 
 /** Sliding minimum of the readings taken within the last `windowMs`. */
@@ -82,11 +82,6 @@ export function createSlidingMin(windowMs: number) {
       samples = []
     },
   }
-}
-
-/** Sliding minimum of buffer readings, the level speed-ups are judged on (`bufferLow`). */
-export function createBufferLowTracker() {
-  return createSlidingMin(BUFFER_LOW_WINDOW_MS)
 }
 
 /** Options for {@link decidePlaybackRate}. */

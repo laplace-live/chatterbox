@@ -192,7 +192,7 @@ export function createLiveEventStore(
     return opening
   }
 
-  /** Run `body` in one transaction; resolves with its result getter once the transaction commits. */
+  /** Run `body` in one transaction; resolves with its getter's value on commit, when every request has its result. */
   const transact = async <T>(mode: IDBTransactionMode, body: (events: IDBObjectStore) => () => T): Promise<T> => {
     const db = await open()
     return new Promise<T>((resolve, reject) => {
@@ -216,86 +216,62 @@ export function createLiveEventStore(
     return { source: events, range: undefined }
   }
 
-  return {
-    putCaptured: event =>
-      transact('readwrite', events => {
-        const existing = events.get(event.id)
+  /** Store what `update` makes of each record by id; it gets null for a missing or malformed one, and null skips it. */
+  const rewrite = (ids: readonly string[], update: (stored: StoredLiveEvent | null) => StoredLiveEvent | null) =>
+    transact('readwrite', events => {
+      for (const id of ids) {
+        const existing = events.get(id)
         existing.onsuccess = () => {
           const value: unknown = existing.result
-          events.put(isStoredLiveEvent(value) ? mergeCaptured(value, event) : event)
+          const next = update(isStoredLiveEvent(value) ? value : null)
+          if (next) events.put(next)
         }
-        return () => undefined
-      }),
+      }
+      return () => undefined
+    })
 
-    mark: (ids, marks) =>
-      transact('readwrite', events => {
-        for (const id of ids) {
-          const existing = events.get(id)
-          existing.onsuccess = () => {
-            const value: unknown = existing.result
-            if (isStoredLiveEvent(value)) events.put({ ...value, ...marks })
-          }
-        }
-        return () => undefined
-      }),
+  return {
+    putCaptured: event => rewrite([event.id], stored => (stored ? mergeCaptured(stored, event) : event)),
+
+    mark: (ids, marks) => rewrite(ids, stored => stored && { ...stored, ...marks }),
 
     findSuperChatIds: (roomId, scIds) =>
       transact('readonly', events => {
-        const ids: string[] = []
         const index = events.index(BY_ROOM_SC)
-        for (const scId of scIds) {
-          const request = index.getAllKeys([roomId, scId])
-          request.onsuccess = () => {
-            for (const key of request.result) if (typeof key === 'string') ids.push(key)
-          }
-        }
-        return () => ids
+        const requests = scIds.map(scId => index.getAllKeys([roomId, scId]))
+        return () => requests.flatMap(request => request.result.filter(key => typeof key === 'string'))
       }),
 
     listRoom: roomId =>
       transact('readonly', events => {
-        let rows: unknown[] = []
         const request = events.index(BY_ROOM_TIME).getAll(keyRange.bound([roomId, -Infinity], [roomId, Infinity]))
-        request.onsuccess = () => {
-          rows = request.result
-        }
-        return () => rows.filter(isStoredLiveEvent)
+        return () => request.result.filter(isStoredLiveEvent)
       }),
 
     count: scope =>
       transact('readonly', events => {
-        let total = 0
         const { source, range } = scoped(events, scope)
         const request = source.count(range)
-        request.onsuccess = () => {
-          total = request.result
-        }
-        return () => total
+        return () => request.result
       }),
 
     purge: scope =>
       transact('readwrite', events => {
-        let deleted = 0
         const { source, range } = scoped(events, scope)
         const request = source.getAllKeys(range)
         request.onsuccess = () => {
-          deleted = request.result.length
           for (const key of request.result) events.delete(key)
         }
-        return () => deleted
+        return () => request.result.length
       }),
   }
 }
 
-let defaultStore: LiveEventStore | null | undefined
+let defaultStore: LiveEventStore | undefined
 
 /** This origin's store, shared by every live.bilibili.com tab; null where IndexedDB is unavailable. */
 export function getLiveEventStore(): LiveEventStore | null {
-  if (defaultStore === undefined) {
-    defaultStore =
-      typeof indexedDB === 'undefined' || typeof IDBKeyRange === 'undefined'
-        ? null
-        : createLiveEventStore(indexedDB, IDBKeyRange)
-  }
+  if (typeof indexedDB === 'undefined' || typeof IDBKeyRange === 'undefined') return null
+  defaultStore ??= createLiveEventStore(indexedDB, IDBKeyRange)
   return defaultStore
 }

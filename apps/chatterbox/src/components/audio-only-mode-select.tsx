@@ -9,13 +9,7 @@ import { type AudioOnlyMode, audioOnlyActive, audioOnlyMode } from '../lib/store
 import { STATUS_BAR_BUTTON_CLASS } from './status-bar'
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 
-interface ModeOption {
-  value: AudioOnlyMode
-  label: string
-  hint: string
-}
-
-const MODE_OPTIONS: ModeOption[] = [
+const MODE_OPTIONS: Array<{ value: AudioOnlyMode; label: string; hint: string }> = [
   { value: 'off', label: '视频', hint: '正常播放直播画面' },
   { value: 'on', label: '仅音频', hint: '只播放音频，节省约 90% 带宽' },
   {
@@ -25,10 +19,7 @@ const MODE_OPTIONS: ModeOption[] = [
   },
 ]
 
-/**
- * 视频 / 仅音频 / 自适应音频 picker.
- * Lives in our DOM, not the player controls: `stopPlayback()` destroys the controller subtree.
- */
+/** 视频 / 仅音频 / 自适应音频 picker; lives in our DOM, not the player controls, which `stopPlayback()` destroys. */
 export function AudioOnlyModeSelect() {
   const open = useSignal(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -45,11 +36,6 @@ export function AudioOnlyModeSelect() {
   const close = () => {
     open.value = false
     triggerRef.current?.focus()
-  }
-
-  const select = (mode: AudioOnlyMode) => {
-    audioOnlyMode.value = mode
-    close()
   }
 
   // <Popover> closes on Escape too; handling it here also returns focus to the trigger.
@@ -93,7 +79,10 @@ export function AudioOnlyModeSelect() {
                 type='button'
                 role='option'
                 aria-selected={selected}
-                onClick={() => select(opt.value)}
+                onClick={() => {
+                  audioOnlyMode.value = opt.value
+                  close()
+                }}
                 class={cn(
                   'box-border w-full',
                   'flex items-start gap-2',

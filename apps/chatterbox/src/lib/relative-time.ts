@@ -1,54 +1,30 @@
 // Ports of LAPLACE Chat's relative times, Chinese only: `timeFromNow` (dayjs `fromNow`) and `utils/relative-time.ts`.
 
-/** Time between two moments; months count 30 days and years 365, so neither is calendar-exact. */
-export interface Elapsed {
-  years: number
-  months: number
-  days: number
-  hours: number
-  minutes: number
-  seconds: number
-}
-
-/** How long before `now` the epoch-ms `timestamp` was; a future one counts as now. */
-export function elapsedSince(timestamp: number, now: number): Elapsed {
+/**
+ * How long before `now` the epoch-ms `timestamp` was (a future one counts as now): its largest non-zero unit and up
+ * to two after it, skipping zeros; months count 30 days and years 365.
+ * @example formatRelativeTime(at, Date.now()) // '2 小时 5 分钟前'
+ */
+export function formatRelativeTime(timestamp: number, now: number): string {
   const seconds = Math.floor(Math.max(0, now - timestamp) / 1000)
   const minutes = Math.floor(seconds / 60)
   const hours = Math.floor(minutes / 60)
   const days = Math.floor(hours / 24)
-  const years = Math.floor(days / 365)
   // Months count what whole years leave, so a year to the day reads as `1 年`, not `1 年 5 天`.
-  const daysInYear = days - years * 365
-  const months = Math.floor(daysInYear / 30)
-  return {
-    years,
-    months,
-    days: daysInYear - months * 30,
-    hours: hours - days * 24,
-    minutes: minutes - hours * 60,
-    seconds: seconds - minutes * 60,
-  }
-}
-
-const UNITS = [
-  ['years', '年'],
-  ['months', '个月'],
-  ['days', '天'],
-  ['hours', '小时'],
-  ['minutes', '分钟'],
-  ['seconds', '秒'],
-] as const
-
-/**
- * The largest non-zero unit and up to two after it, skipping zeros.
- * @example formatRelativeTime(elapsedSince(at, Date.now())) // '2 小时 5 分钟前'
- */
-export function formatRelativeTime(elapsed: Elapsed): string {
-  const first = UNITS.findIndex(([unit]) => elapsed[unit] > 0)
+  const units: [amount: number, label: string][] = [
+    [Math.floor(days / 365), '年'],
+    [Math.floor((days % 365) / 30), '个月'],
+    [(days % 365) % 30, '天'],
+    [hours % 24, '小时'],
+    [minutes % 60, '分钟'],
+    [seconds % 60, '秒'],
+  ]
+  const first = units.findIndex(([amount]) => amount > 0)
   if (first === -1) return '0 秒前'
-  const parts = UNITS.slice(first, first + 3)
-    .filter(([unit]) => elapsed[unit] > 0)
-    .map(([unit, label]) => `${elapsed[unit]} ${label}`)
+  const parts = units
+    .slice(first, first + 3)
+    .filter(([amount]) => amount > 0)
+    .map(([amount, label]) => `${amount} ${label}`)
   return `${parts.join(' ')}前`
 }
 

@@ -99,14 +99,7 @@ export function VisionSettings() {
         <div class={HINT_CLASS}>
           让「AI 融入」看到直播画面，并把画面要点提供给「自动融入」的决策模型与 YOLO。画面在本地截取，不会持续上传。
         </div>
-        <Checkbox
-          id='visionEnabled'
-          checked={enabled}
-          onInput={e => {
-            visionEnabled.value = e.currentTarget.checked
-          }}
-          label='启用画面识别'
-        />
+        <Checkbox id='visionEnabled' bind={visionEnabled} label='启用画面识别' />
         <div class={CHECKBOX_HINT_CLASS}>
           截图只会发送给你配置的模型服务商；标签页在后台、仅音频模式或画面暂停时自动暂停。
         </div>
@@ -221,7 +214,7 @@ export function VisionSettings() {
             >
               {VISION_EDGES.map(edge => (
                 <option key={edge} value={edge}>
-                  {EDGE_LABELS[edge] ?? ''}（{edge}px）
+                  {EDGE_LABELS[edge]}（{edge}px）
                 </option>
               ))}
             </NativeSelect>
@@ -255,10 +248,7 @@ export function VisionSettings() {
         <Checkbox
           id='visionVisualTrigger'
           disabled={disabled}
-          checked={visionVisualTrigger.value}
-          onInput={e => {
-            visionVisualTrigger.value = e.currentTarget.checked
-          }}
+          bind={visionVisualTrigger}
           label='画面变化时触发 AI 融入'
         />
         <div class={CHECKBOX_HINT_CLASS}>

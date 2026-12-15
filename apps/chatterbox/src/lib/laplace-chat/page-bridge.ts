@@ -101,10 +101,11 @@ function pickRoomTab(roomId: number, since: number): string | null {
     if (!key.startsWith(TAB_KEY_PREFIX)) continue
     const state = readRoomTabState(GM_getValue(key))
     if (!state || state.seenAt < since || !state.roomIds.includes(roomId)) continue
-    if (key.slice(TAB_KEY_PREFIX.length) === busyTabId) return busyTabId
+    const tabId = key.slice(TAB_KEY_PREFIX.length)
+    if (tabId === busyTabId) return tabId
     const better =
       !best || (state.visible && !best.visible) || (state.visible === best.visible && state.seenAt > best.seenAt)
-    if (better) best = { tabId: key.slice(TAB_KEY_PREFIX.length), visible: state.visible, seenAt: state.seenAt }
+    if (better) best = { tabId, visible: state.visible, seenAt: state.seenAt }
   }
   return best?.tabId ?? null
 }

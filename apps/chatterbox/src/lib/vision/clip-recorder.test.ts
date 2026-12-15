@@ -5,6 +5,7 @@ import type { ClipCanvas, ClipRecorderDeps, ClipVideo } from './clip-recorder'
 import type { VisionAvailability } from './types'
 
 import { loadWithMocks } from '../../testing/load-with-mocks'
+import { errorMessage } from '../utils'
 import * as config from './config'
 
 // Page imports stubbed: the real frame sampler touches the DOM on import.
@@ -13,6 +14,7 @@ const { createClipRecorder, getRecentClip, isClipRecordingSupported, startClipRe
     '../log': { appendLog: () => {} },
     '../player-dom': { getStreamingPlayerVideo: () => null },
     '../store': { visionMaxEdge: signal(768) },
+    '../utils': { errorMessage },
     './config': config,
     './frame-sampler': { visionAvailability: signal<VisionAvailability>('off') },
   })
@@ -91,8 +93,9 @@ interface FakePage {
 }
 
 type FakeDeps = ClipRecorderDeps<ClipVideo, FakeStream, string>
+type EnvOptions = { types?: readonly string[]; deps?: Partial<FakeDeps> }
 
-function createEnv(options: { types?: readonly string[]; deps?: Partial<FakeDeps> } = {}) {
+function createEnv(options: EnvOptions = {}) {
   const clock = createClock()
   const types = options.types ?? MIME_TYPES
   const page: FakePage = {
@@ -182,6 +185,14 @@ function createEnv(options: { types?: readonly string[]; deps?: Partial<FakeDeps
   return { clock, page, canvas, recorder, recorders, probed, draws, streams, logs, runs }
 }
 
+/** `createEnv(options)` with the recorder started `ms` ago. */
+function startedEnv(ms: number, options?: EnvOptions) {
+  const env = createEnv(options)
+  env.recorder.start()
+  env.clock.advance(ms)
+  return env
+}
+
 describe('support', () => {
   test('probes mime types in preference order and stops at the first supported one', () => {
     const env = createEnv({ types: ['video/webm;codecs=vp8', 'video/webm'] })
@@ -189,7 +200,7 @@ describe('support', () => {
     expect(env.probed).toEqual(['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8'])
   })
 
-  const cases: [string, { types?: readonly string[]; deps?: Partial<FakeDeps> }][] = [
+  const cases: [string, EnvOptions][] = [
     ['MediaRecorder is missing', { deps: { MediaRecorder: undefined } }],
     ['no mime type is supported', { types: [] }],
     ['there is no DOM', { deps: { createCanvas: () => null } }],
@@ -242,9 +253,7 @@ describe('mime type', () => {
   ]
   for (const [types, mimeType, baseMime] of cases) {
     test(`records ${mimeType} and labels the clip ${baseMime}`, async () => {
-      const env = createEnv({ types })
-      env.recorder.start()
-      env.clock.advance(3250)
+      const env = startedEnv(3250, { types })
       expect(env.recorders[0].options).toEqual({ mimeType, videoBitsPerSecond: 500_000 })
       const clip = await env.recorder.getRecentClip()
       expect(clip?.mimeType).toBe(baseMime)
@@ -284,9 +293,7 @@ describe('drawing', () => {
   }
 
   test('skips draws and stops recording while frames are unavailable, then starts a fresh pair', () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(4250)
+    const env = startedEnv(4250)
     env.page.availability = 'hidden'
     env.clock.advance(1000)
     expect(env.draws).toHaveLength(17)
@@ -304,9 +311,7 @@ describe('drawing', () => {
   })
 
   test('stops recording when the player video goes away', () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(4250)
+    const env = startedEnv(4250)
     env.page.video = null
     env.clock.advance(250)
     expect(env.recorders.map(r => r.state)).toEqual(['inactive', 'inactive'])
@@ -314,9 +319,7 @@ describe('drawing', () => {
   })
 
   test('starts a fresh pair at the new size when the long edge changes', () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(4250)
+    const env = startedEnv(4250)
     env.page.maxEdge = 512
     env.clock.advance(250)
     expect([env.canvas.width, env.canvas.height]).toEqual([512, 288])
@@ -330,9 +333,7 @@ describe('drawing', () => {
 
 describe('recording', () => {
   test('staggers two recorders by 4 s and restarts each every 8 s', () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(250)
+    const env = startedEnv(250)
     expect(env.runs()).toEqual([[250, null]])
     env.clock.advance(4000)
     expect(env.runs()).toEqual([
@@ -357,9 +358,7 @@ describe('recording', () => {
   })
 
   test('getRecentClip finalizes the longest-running recorder, restarts it and returns the clip', async () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(6250)
+    const env = startedEnv(6250)
     expect(await env.recorder.getRecentClip()).toEqual({
       dataUrl: `data:video/mp4;base64,${btoa('clip-1')}`,
       mimeType: 'video/mp4',
@@ -381,9 +380,7 @@ describe('recording', () => {
   })
 
   test('a restarted recorder keeps its 8 s rotation', async () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(6250)
+    const env = startedEnv(6250)
     await env.recorder.getRecentClip()
     env.clock.advance(2000)
     expect(env.runs()).toEqual([
@@ -406,9 +403,7 @@ describe('recording', () => {
   })
 
   test('getRecentClip returns null when the recorder never finalizes', async () => {
-    const env = createEnv()
-    env.recorder.start()
-    env.clock.advance(6250)
+    const env = startedEnv(6250)
     env.page.finalize = false
     const clip = env.recorder.getRecentClip()
     env.clock.advance(2000)

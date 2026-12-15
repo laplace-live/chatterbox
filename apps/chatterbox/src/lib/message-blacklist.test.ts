@@ -1,24 +1,20 @@
 import { describe, expect, test } from 'bun:test'
 
-import {
-  compileMessageBlacklist,
-  isRegexEntry,
-  parseRegexEntry,
-  testMessageBlacklist,
-  validateRegexEntry,
-} from './message-blacklist'
+import { compileMessageBlacklist, isRegexEntry, testMessageBlacklist, validateRegexEntry } from './message-blacklist'
 
 /**
  * `/.../flags` keys are regex (substring match); anything else is a literal (whole trimmed message).
  * `g`/`y` stripped before compile so repeated `.test()` can't desync via shared `lastIndex`; invalid patterns skipped at match-time, not thrown.
  */
-describe('parseRegexEntry', () => {
+describe('regex entry parsing', () => {
   test.each([
     { key: '/口.*交/', source: '口.*交', flags: '' },
     { key: '/口.*交/i', source: '口.*交', flags: 'i' },
-    { key: '/a/gimsuy', source: 'a', flags: 'gimsuy' },
+    { key: '/a/gimsuy', source: 'a', flags: 'imsu' },
   ])('$key → regex', ({ key, source, flags }) => {
-    expect(parseRegexEntry(key)).toEqual({ source, flags })
+    const { literals, regexes } = compileMessageBlacklist([key])
+    expect(literals.size).toBe(0)
+    expect(regexes.map(re => ({ source: re.source, flags: re.flags }))).toEqual([{ source, flags }])
   })
 
   test.each([
@@ -27,8 +23,9 @@ describe('parseRegexEntry', () => {
     { label: 'trailing slash only', key: 'abc/' },
     { label: 'empty body', key: '//' },
     { label: 'empty string', key: '' },
-  ])('$label → null (literal)', ({ key }) => {
-    expect(parseRegexEntry(key)).toBeNull()
+  ])('$label → literal', ({ key }) => {
+    expect(isRegexEntry(key)).toBe(false)
+    expect(compileMessageBlacklist([key])).toEqual({ literals: new Set([key]), regexes: [] })
   })
 })
 

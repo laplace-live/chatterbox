@@ -3,8 +3,7 @@ import { type ComponentChild, render } from 'preact'
 import { unsafeWindow } from '$'
 import css from './styles.css?inline'
 import './lib/fetch-hijack'
-import './lib/live-message-hijack'
-import './lib/neptune-hijack'
+import './lib/live-room-hijack'
 
 import { AppOpus } from './components/app-opus'
 import { AppRoom } from './components/app-room'
@@ -24,9 +23,8 @@ declare global {
   }
 }
 
-// Browsers ignore `@property` inside shadow roots, so Tailwind v4's `--tw-*`
-// composites (shadow, transform, …) break there. Register just the `@property`
-// blocks once in <head> (global scope). Idempotent via marker id.
+// Browsers ignore `@property` inside shadow roots, which breaks Tailwind v4's `--tw-*` composites (shadow, transform, …)
+// there, so register just those blocks once in the document.
 function registerTailwindProperties() {
   const markerId = 'laplace-chatterbox-tw-properties'
   if (document.getElementById(markerId)) return
@@ -40,13 +38,23 @@ function registerTailwindProperties() {
   ;(document.head ?? document.documentElement).appendChild(style)
 }
 
-function mount(tree: ComponentChild) {
-  // Mount the tree in a shadow root so Tailwind utilities stay scoped to it.
+/** Render `tree` in a shadow root, so Tailwind utilities stay scoped to it, once <body> exists. */
+function mount(tree: ComponentChild): void {
+  // Runs at document-start, so <body> may not exist yet; defer until it does.
+  if (!document.body) {
+    const observer = new MutationObserver(() => {
+      if (!document.body) return
+      observer.disconnect()
+      mount(tree)
+    })
+    observer.observe(document.documentElement, { childList: true })
+    return
+  }
+
   const host = document.createElement('div')
   host.id = 'laplace-chatterbox-host'
   const root = host.attachShadow({ mode: 'open' })
-  // Shadow boundary hides our field focus from page/extension document-level
-  // key handlers, so guard against them hijacking keystrokes.
+  // Page/extension key handlers can't see focus inside the shadow root, so keep them from hijacking our keystrokes.
   installShadowKeyboardGuard(root)
 
   registerTailwindProperties()
@@ -61,67 +69,33 @@ function mount(tree: ComponentChild) {
   render(tree, app)
 }
 
-function waitForBody(cb: () => void): void {
-  if (document.body) {
-    cb()
-    return
-  }
-  // Runs at document-start, so <body> may not exist yet; defer until it does.
-  const observer = new MutationObserver(() => {
-    if (document.body) {
-      observer.disconnect()
-      cb()
-    }
-  })
-  observer.observe(document.documentElement, { childList: true })
-}
+const { hostname } = location
 
-// Each bilibili surface gets its own tree; the two `www.bilibili.com` surfaces
-// (video, opus) are disambiguated by path below rather than by host.
-const isLiveHost = location.hostname === 'live.bilibili.com'
-const isSpaceHost = location.hostname === 'space.bilibili.com'
-const isWwwHost = location.hostname === 'www.bilibili.com'
-
-// Activity shells embed the real room in a same-origin `/blanc/<id>` iframe and
-// the script runs in both, so pick the one functional frame to avoid double
-// send loops / hijacks: `/blanc/<id>` mounts unconditionally; other number-paths
-// only if a real room and not an activity shell. Gotcha: some `/5555` shells
-// also define `__NEPTUNE_IS_MY_WAIFU__`, so that probe alone double-mounts —
-// hence the `__BILIACT_*` exclusion below.
-const hasResolvableRoom = extractRoomNumber(location.href) !== undefined
-const isBlancEmbed = /^\/blanc\/\d+/.test(location.pathname)
-
-// Activity/campaign shells expose `__BILIACT_*` SSR globals (absent on real rooms).
-function isActivityShell(): boolean {
-  return Object.keys(unsafeWindow).some(key => key.startsWith('__BILIACT_'))
-}
-
-if (isLiveHost && hasResolvableRoom) {
-  if (isBlancEmbed) {
-    waitForBody(() => mount(<AppRoom />))
+// Activity shells embed the real room in a same-origin `/blanc/<id>` iframe and the script runs in both, so mount in one
+// frame only (no double send loops / hijacks): `/blanc/<id>` always, other room paths only on a real room.
+if (hostname === 'live.bilibili.com' && extractRoomNumber(location.href) !== undefined) {
+  if (/^\/blanc\/\d+/.test(location.pathname)) {
+    mount(<AppRoom />)
   } else {
     whenDomReady(() => {
-      if (!isActivityShell() && unsafeWindow.__NEPTUNE_IS_MY_WAIFU__) waitForBody(() => mount(<AppRoom />))
+      // Activity shells expose `__BILIACT_*` SSR globals; some `/5555` ones define `__NEPTUNE_IS_MY_WAIFU__` too.
+      const isActivityShell = Object.keys(unsafeWindow).some(key => key.startsWith('__BILIACT_'))
+      if (!isActivityShell && unsafeWindow.__NEPTUNE_IS_MY_WAIFU__) mount(<AppRoom />)
     })
   }
-} else if (isSpaceHost) {
+} else if (hostname === 'space.bilibili.com') {
   // Pre-seed uid from the `/${uid}` path so the popover has identity before render;
   // legacy /space/uid forms won't match and fall back to "正在解析".
-  const match = location.pathname.match(/^\/(\d+)/)
-  if (match) {
-    const uid = Number(match[1])
-    if (Number.isFinite(uid)) infoCurrentUid.value = uid
-  }
-  waitForBody(() => mount(<AppSpace />))
-} else if (isWwwHost) {
-  // `www.bilibili.com` hosts two surfaces, disambiguated by path:
+  const uid = Number(location.pathname.match(/^\/(\d+)/)?.[1])
+  if (Number.isFinite(uid)) infoCurrentUid.value = uid
+  mount(<AppSpace />)
+} else if (hostname === 'www.bilibili.com') {
   const bvid = extractBvid(location.href)
   if (bvid) {
     // Only mount with a BV id; legacy `av` links have nothing to archive.
-    waitForBody(() => mount(<AppVideo bvid={bvid} />))
+    mount(<AppVideo bvid={bvid} />)
   } else if (location.pathname.startsWith('/opus/')) {
-    // Opus pages carry no uid in the URL; read the author from the SSR snapshot
-    // (populated by whenDomReady) and only mount once it resolves.
+    // Opus URLs carry a post id, not the uid; read the author from the SSR snapshot and mount only once it resolves.
     whenDomReady(() => {
       const state = unsafeWindow.__INITIAL_STATE__
       const uid = extractOpusAuthorUid(state)
@@ -132,11 +106,11 @@ if (isLiveHost && hasResolvableRoom) {
           source: location.origin + location.pathname,
           date: extractOpusPubDate(state) ?? null,
         }
-        waitForBody(() => mount(<AppOpus />))
+        mount(<AppOpus />)
       }
     })
   }
-} else if ([...LAPLACE_CHAT_HOSTS, 'localhost', '127.0.0.1'].includes(location.hostname)) {
+} else if ([...LAPLACE_CHAT_HOSTS, 'localhost', '127.0.0.1'].includes(hostname)) {
   // LAPLACE Chat dashboard: no UI, only the bridge relaying its sends to a live-room tab. Loopback is
   // reached only through a user-added @match, for testing against a local dashboard.
   startLaplaceChatBridge()

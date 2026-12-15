@@ -6,11 +6,10 @@ import { volumeIconState } from '../lib/audio-only-volume'
 import { audioOnlyActive, audioOnlyMuted, audioOnlyVolume } from '../lib/store'
 import { STATUS_BAR_BUTTON_CLASS, StatusBarCollapsible, useStatusBarCompact } from './status-bar'
 
-/**
- * Level restored when unmuting at 0. Dragging the slider to 0 destroys the
- * level, so unlike the mute button there is nothing to return to.
- */
+/** Level restored when unmuting at 0: dragging the slider to 0, unlike muting, leaves no level to return to. */
 const UNMUTE_FALLBACK_VOLUME = 0.5
+
+const VOLUME_ICONS = { muted: IconVolumeOff, low: IconVolume2, high: IconVolume }
 
 /**
  * Audio-only mute toggle and volume slider (a vertical popup when compact), replacing the
@@ -22,16 +21,15 @@ export function AudioOnlyControls() {
 
   const volume = audioOnlyVolume.value
   const muted = audioOnlyMuted.value
-  const Icon = pickIcon(volume, muted)
+  const Icon = VOLUME_ICONS[volumeIconState(volume, muted)]
+  const muteLabel = muted ? '取消静音' : '静音'
 
   // Reads 0 while muted; pre-mute level survives in `audioOnlyVolume` (no separate "last volume").
   const percent = muted ? 0 : Math.round(volume * 100)
 
   const toggleMute = () => {
     const nextMuted = !audioOnlyMuted.value
-    // Unmuting at 0 would stay silent AND keep the muted glyph (`volumeIconState`
-    // reads 0 as muted), so the button looks inert. Only reachable via the slider —
-    // muting with this button leaves the level intact.
+    // Unmuting at 0 would stay silent under the muted glyph, so the button would look inert; only the slider sets 0.
     if (!nextMuted && audioOnlyVolume.value <= 0) audioOnlyVolume.value = UNMUTE_FALLBACK_VOLUME
     audioOnlyMuted.value = nextMuted
     persistAudioOnlyVolume()
@@ -65,8 +63,8 @@ export function AudioOnlyControls() {
         type='button'
         id='laplace-audio-only-mute'
         onClick={toggleMute}
-        title={muted ? '取消静音' : '静音'}
-        aria-label={muted ? '取消静音' : '静音'}
+        title={muteLabel}
+        aria-label={muteLabel}
         class={cn(STATUS_BAR_BUTTON_CLASS, 'w-8 justify-center px-0 hover:bg-white/10')}
       >
         <Icon size={16} stroke={2} />
@@ -93,12 +91,4 @@ export function AudioOnlyControls() {
       <StatusBarCollapsible>{renderSlider('mr-2 ml-1 w-20')}</StatusBarCollapsible>
     </div>
   )
-}
-
-/** Map the volume/mute state to its Tabler speaker glyph. */
-function pickIcon(volume: number, muted: boolean) {
-  const state = volumeIconState(volume, muted)
-  if (state === 'muted') return IconVolumeOff
-  if (state === 'low') return IconVolume2
-  return IconVolume
 }

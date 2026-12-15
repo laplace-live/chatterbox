@@ -2,24 +2,26 @@ import type { ComponentChildren, VNode } from 'preact'
 import { cloneElement } from 'preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 
-import { computePopoverPosition, type PopoverAlign, type PopoverSide } from '../../lib/popover-position'
+import { computePopoverPosition, type PopoverAlign } from '../../lib/popover-position'
 
 const OPEN_DELAY_MS = 300
 
 interface TriggerProps {
   onPointerEnter?: (e: PointerEvent) => void
-  onPointerLeave?: (e: PointerEvent) => void
+  onPointerLeave?: () => void
   onFocus?: (e: FocusEvent) => void
-  onBlur?: (e: FocusEvent) => void
+  onBlur?: () => void
   title?: string
 }
 
 export interface TooltipProps {
   /** Shown on hover or keyboard focus; rendered only while open. */
   content: ComponentChildren
-  side?: PopoverSide
   align?: PopoverAlign
-  /** An element that takes these props; it gets an empty `title` so no native tooltip, its own or an ancestor's, doubles up. */
+  /**
+   * The trigger; its pointer/focus handlers are replaced, and it gets an empty `title` so no native tooltip, its own
+   * or an ancestor's, doubles up.
+   */
   children: VNode<TriggerProps>
 }
 
@@ -31,10 +33,10 @@ function moved(from: DOMRect, to: DOMRect): boolean {
 }
 
 /**
- * A hover tooltip. It renders in the top layer, so no ancestor's overflow, mask, opacity or filter can clip,
- * dim or move it, and it hides once its trigger moves or the window resizes rather than following it.
+ * A hover tooltip, above its trigger when there's room. It renders in the top layer, so no ancestor's overflow, mask,
+ * opacity or filter can clip, dim or move it, and it hides once its trigger moves or the window resizes.
  */
-export function Tooltip({ content, side = 'top', align = 'center', children }: TooltipProps) {
+export function Tooltip({ content, align = 'center', children }: TooltipProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const tipRef = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -60,7 +62,7 @@ export function Tooltip({ content, side = 'top', align = 'center', children }: T
         anchor.getBoundingClientRect(),
         { width: tip.offsetWidth, height: tip.offsetHeight },
         { width: window.innerWidth, height: window.innerHeight },
-        { side, align }
+        { side: 'top', align }
       )
       tip.style.left = `${left}px`
       tip.style.top = `${top}px`
@@ -87,27 +89,18 @@ export function Tooltip({ content, side = 'top', align = 'center', children }: T
       window.removeEventListener('resize', hide)
       document.removeEventListener('keydown', onKey)
     }
-  }, [anchor, side, align])
+  }, [anchor, align])
 
-  const { onPointerEnter, onPointerLeave, onFocus, onBlur } = children.props
   const trigger = cloneElement(children, {
     title: '',
     onPointerEnter: (e: PointerEvent) => {
-      onPointerEnter?.(e)
       if (e.pointerType === 'mouse') show(e.currentTarget, OPEN_DELAY_MS)
     },
-    onPointerLeave: (e: PointerEvent) => {
-      onPointerLeave?.(e)
-      hide()
-    },
+    onPointerLeave: hide,
     onFocus: (e: FocusEvent) => {
-      onFocus?.(e)
       if (e.currentTarget instanceof Element && e.currentTarget.matches(':focus-visible')) show(e.currentTarget, 0)
     },
-    onBlur: (e: FocusEvent) => {
-      onBlur?.(e)
-      hide()
-    },
+    onBlur: hide,
   })
 
   return (

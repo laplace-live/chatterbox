@@ -3,18 +3,13 @@ import { isEmoticonUnique } from './emoticon'
 import { appendLog } from './log'
 import { enqueueDanmaku, SendPriority, type SendSource } from './send-queue'
 import { aiEvasion, danmakuMaxUnits, invisibleChar } from './store'
-import { getDanmakuUnits, getGraphemes, trimDanmakuByUnits } from './utils'
+import { errorMessage, getDanmakuUnits, getGraphemes, readPath, trimDanmakuByUnits } from './utils'
 import { unwrapSegment, wrapSegment, wrapSplitUnits } from './wrap'
 
-interface DetectionResult {
-  hasSensitiveContent?: boolean
-  sensitiveWords?: string[]
-  severity?: string
-  categories?: string[]
-}
+const isWord = (value: unknown): value is string => typeof value === 'string' && value !== ''
 
-/** Calls Laplace chat-audit API to detect sensitive words. */
-export async function detectSensitiveWords(text: string): Promise<DetectionResult> {
+/** Calls Laplace chat-audit API to detect sensitive words; [] when it finds none, fails, or replies malformed. */
+async function detectSensitiveWords(text: string): Promise<string[]> {
   try {
     const resp = await fetch(BASE_URL.LAPLACE_CHAT_AUDIT, {
       method: 'POST',
@@ -24,25 +19,22 @@ export async function detectSensitiveWords(text: string): Promise<DetectionResul
       }),
     })
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-    const data: { completion?: DetectionResult } = await resp.json()
-    return data.completion ?? { hasSensitiveContent: false }
+    const data: unknown = await resp.json()
+    if (!readPath(data, 'completion', 'hasSensitiveContent')) return []
+    const words = readPath(data, 'completion', 'sensitiveWords')
+    return Array.isArray(words) && words.every(isWord) ? words : []
   } catch (err) {
     console.error('AI detection error:', err)
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`⚠️ AI检测服务出错：${msg}`)
-    return { hasSensitiveContent: false }
+    appendLog(`⚠️ AI检测服务出错：${errorMessage(err)}`)
+    return []
   }
 }
 
-function insertInvisibleChars(word: string): string {
-  const graphemes = getGraphemes(word)
-  return graphemes.join(invisibleChar.value)
-}
-
-export function replaceSensitiveWords(text: string, sensitiveWords: string[]): string {
+/** Breaks up each sensitive word with the invisible char between its graphemes. */
+function replaceSensitiveWords(text: string, sensitiveWords: string[]): string {
   let result = text
   for (const word of sensitiveWords) {
-    result = result.split(word).join(insertInvisibleChars(word))
+    result = result.split(word).join(getGraphemes(word).join(invisibleChar.value))
   }
   return result
 }
@@ -59,7 +51,6 @@ export function splitEvadedMessage(evadedMessage: string, maxUnits: number): str
 
 export interface TryAiEvasionResult {
   success: boolean
-  evadedMessage?: string
   error?: string
   /** The guard stopped a resend before it posted. */
   cancelled?: boolean
@@ -87,25 +78,25 @@ export async function tryAiEvasion(
 
   appendLog(`🤖 ${logPrefix}AI规避：正在检测敏感词…`)
 
-  const detection = await detectSensitiveWords(message)
+  const sensitiveWords = await detectSensitiveWords(message)
 
-  if (detection.hasSensitiveContent && detection.sensitiveWords && detection.sensitiveWords.length > 0) {
-    appendLog(`🤖 ${logPrefix}检测到敏感词：${detection.sensitiveWords.join(', ')}，正在尝试规避…`)
+  if (sensitiveWords.length > 0) {
+    appendLog(`🤖 ${logPrefix}检测到敏感词：${sensitiveWords.join(', ')}，正在尝试规避…`)
 
-    const evadedMessage = replaceSensitiveWords(message, detection.sensitiveWords)
+    const evadedMessage = replaceSensitiveWords(message, sensitiveWords)
     const chunks = splitEvadedMessage(evadedMessage, danmakuMaxUnits.value)
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]
       const suffix = chunks.length > 1 ? ` [${i + 1}/${chunks.length}]` : ''
       const retryResult = await enqueueDanmaku(chunk, roomId, csrfToken, SendPriority.MANUAL, source, guard)
-      if (retryResult.cancelled) return { success: false, evadedMessage, cancelled: true, posted: i }
+      if (retryResult.cancelled) return { success: false, cancelled: true, posted: i }
       if (!retryResult.success) {
         appendLog(`❌ ${logPrefix}AI规避失败${suffix}: ${chunk}，原因：${retryResult.error}`)
-        return { success: false, evadedMessage, error: retryResult.error, posted: i }
+        return { success: false, error: retryResult.error, posted: i }
       }
       appendLog(`✅ ${logPrefix}AI规避成功${suffix}: ${chunk}`)
     }
-    return { success: true, evadedMessage, posted: chunks.length }
+    return { success: true, posted: chunks.length }
   }
 
   appendLog(`⚠️ ${logPrefix}无法检测到敏感词，请手动检查`)

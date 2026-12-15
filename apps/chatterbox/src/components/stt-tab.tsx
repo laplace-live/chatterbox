@@ -1,7 +1,15 @@
 import { type Signal, useSignal } from '@preact/signals'
 import { useEffect, useRef } from 'preact/hooks'
 
-import type { SttChunk, SttModelOption, SttProvider, SttSessionParams } from '../lib/stt/types'
+import type {
+  SttChunk,
+  SttEngine,
+  SttEngineEvent,
+  SttEngineFactory,
+  SttModelOption,
+  SttProvider,
+  SttSessionParams,
+} from '../lib/stt/types'
 
 import { tryAiEvasion } from '../lib/ai-evasion'
 import { ensureRoomId, getCsrfToken } from '../lib/api'
@@ -25,8 +33,8 @@ import {
 import { appendLog } from '../lib/log'
 import { applyReplacements } from '../lib/replacement'
 import { enqueueDanmaku, SendPriority } from '../lib/send-queue'
-import { fetchSonioxModels } from '../lib/soniox-models'
 import {
+  aiChatEnabled,
   deepgramApiKey,
   deepgramLanguage,
   deepgramModel,
@@ -72,16 +80,22 @@ import {
   sttWrapBrackets,
 } from '../lib/store'
 import { translationCapabilities } from '../lib/stt/capabilities'
-import { fetchDeepgramModels } from '../lib/stt/deepgram-models'
-import { fetchGeminiModels } from '../lib/stt/gemini-models'
+import { createDeepgramEngine } from '../lib/stt/deepgram-engine'
+import { createElevenLabsEngine } from '../lib/stt/elevenlabs-engine'
+import { createElevenLabsTranslationEngine } from '../lib/stt/elevenlabs-translation-engine'
+import { createGeminiEngine } from '../lib/stt/gemini-engine'
+import { createGladiaEngine } from '../lib/stt/gladia-engine'
+import { fetchDeepgramModels, fetchGeminiModels, fetchSonioxModels } from '../lib/stt/model-list'
 import { reduceChunks } from '../lib/stt/normalize'
-import { useSttRecording } from '../lib/use-stt-recording'
-import { isHttpUrl, splitTextSmart, stripTrailingPunctuation } from '../lib/utils'
+import { createOpenAiCompatEngine } from '../lib/stt/openai-compat-engine'
+import { createOpenAiTranslationEngine } from '../lib/stt/openai-translation-engine'
+import { createSonioxEngine } from '../lib/stt/soniox-engine'
+import { errorMessage, isHttpUrl, splitTextSmart, stripTrailingPunctuation } from '../lib/utils'
 import { wrapSegment, wrapSplitLen } from '../lib/wrap'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Combobox } from './ui/combobox'
-import { Input } from './ui/input'
+import { Input, type InputProps } from './ui/input'
 import { Label } from './ui/label'
 import { NativeSelect } from './ui/native-select'
 import { ScrollArea } from './ui/scroll-area'
@@ -91,116 +105,186 @@ const STT_FLUSH_DELAY_MS = 5000
 
 const HEADING_CLASS = 'font-bold mb-2'
 const ROW_CLASS = 'flex gap-2 items-center flex-wrap mb-2'
+const FIELDSET_CLASS = 'm-0 min-w-0 border-0 p-0'
 
-// Per-provider display label + signup link, so the API-key section renders generically.
-const PROVIDER_META: Record<SttProvider, { label: string; signupUrl: string }> = {
-  soniox: { label: 'Soniox', signupUrl: 'https://soniox.com/' },
-  elevenlabs: { label: 'ElevenLabs', signupUrl: 'https://elevenlabs.io/' },
-  deepgram: { label: 'Deepgram', signupUrl: 'https://deepgram.com/' },
-  gladia: { label: 'Gladia', signupUrl: 'https://gladia.io/' },
-  gemini: { label: 'Google AI Studio', signupUrl: 'https://aistudio.google.com/apikey' },
-  openai: { label: 'OpenAI 实时翻译', signupUrl: 'https://platform.openai.com/api-keys' },
-  'openai-compat': { label: '本地 / OpenAI 兼容', signupUrl: WHISPER_CPP_URL },
-}
+const IDLE_STATUS = '未启动'
+const MODEL_FETCH_COLORS = { loading: '#666', done: '#36a185', failed: '#f44' }
 
-/** `PROVIDER_META` is keyed by every provider, so membership is the validity test. */
-const isSttProvider = (value: string): value is SttProvider => value in PROVIDER_META
-
-const API_KEY_SIGNALS: Record<SttProvider, Signal<string>> = {
-  soniox: sonioxApiKey,
-  elevenlabs: elevenLabsApiKey,
-  deepgram: deepgramApiKey,
-  gladia: gladiaApiKey,
-  gemini: geminiApiKey,
-  openai: openaiTranslationApiKey,
-  'openai-compat': openaiSttApiKey,
-}
+const TARGET_LABELS: Record<string, string> = { en: 'English', zh: '中文', ja: '日本語', ko: '한국어' }
 
 type LanguageOption = { value: string; label: string }
 
+const AUTO_DETECT: LanguageOption = { value: '', label: '自动检测' }
+/** Picker option labeled with `code`'s `TARGET_LABELS` name; `value` defaults to the code. */
+const lang = (code: string, value = code): LanguageOption => ({ value, label: TARGET_LABELS[code] })
+
 // Single-value language pickers; Soniox uses multi-hint checkboxes instead.
 // '' = auto-detect, except Deepgram ('multi'); Gemini needs full BCP-47 tags.
-const AUTO_DETECT_LANGUAGES: LanguageOption[] = [
-  { value: '', label: '自动检测' },
-  { value: 'zh', label: '中文' },
-  { value: 'en', label: 'English' },
-  { value: 'ja', label: '日本語' },
-  { value: 'ko', label: '한국어' },
-]
-const DEEPGRAM_LANGUAGES: LanguageOption[] = [
-  { value: 'multi', label: '多语种' },
-  { value: 'en', label: 'English' },
-  { value: 'zh', label: '中文' },
-  { value: 'ja', label: '日本語' },
-  { value: 'ko', label: '한국어' },
-]
-const GEMINI_LANGUAGES: LanguageOption[] = [
-  { value: '', label: '自动检测' },
-  { value: 'cmn-Hans-CN', label: '中文' },
-  { value: 'en-US', label: 'English' },
-  { value: 'ja-JP', label: '日本語' },
-  { value: 'ko-KR', label: '한국어' },
+const AUTO_DETECT_LANGUAGES = [AUTO_DETECT, lang('zh'), lang('en'), lang('ja'), lang('ko')]
+const DEEPGRAM_LANGUAGES = [{ value: 'multi', label: '多语种' }, lang('en'), lang('zh'), lang('ja'), lang('ko')]
+const GEMINI_LANGUAGES = [
+  AUTO_DETECT,
+  lang('zh', 'cmn-Hans-CN'),
+  lang('en', 'en-US'),
+  lang('ja', 'ja-JP'),
+  lang('ko', 'ko-KR'),
 ]
 
-const LANGUAGE_SETTINGS: Record<
-  Exclude<SttProvider, 'soniox' | 'openai'>,
-  { signal: Signal<string>; options: LanguageOption[] }
-> = {
-  elevenlabs: { signal: elevenLabsLanguageCode, options: AUTO_DETECT_LANGUAGES },
-  deepgram: { signal: deepgramLanguage, options: DEEPGRAM_LANGUAGES },
-  gladia: { signal: gladiaLanguage, options: AUTO_DETECT_LANGUAGES },
-  gemini: { signal: geminiLanguage, options: GEMINI_LANGUAGES },
-  'openai-compat': { signal: openaiSttLanguage, options: AUTO_DETECT_LANGUAGES },
+interface ProviderSettings {
+  label: string
+  signupUrl: string
+  apiKey: Signal<string>
+  /** Model id the session uses. */
+  model: () => string
+  /** Custom API root input. */
+  baseUrl?: { id: string; label: string; signal: Signal<string>; placeholder: string }
+  language?: { signal: Signal<string>; options: LanguageOption[] }
+  /** Model-list endpoint; the others have a fixed or free-text model. */
+  picker?: {
+    model: Signal<string>
+    models: Signal<SttModelOption[]>
+    fetch: (apiKey: string) => Promise<SttModelOption[]>
+  }
+  translation?: { enabled?: Signal<boolean>; target?: Signal<string> }
+  /** Builds one session's engine from params snapshotted at start. */
+  engine: SttEngineFactory
 }
 
-type ModelPicker = {
-  model: Signal<string>
-  models: Signal<SttModelOption[]>
-  fetch: (apiKey: string) => Promise<SttModelOption[]>
+// Key order is the provider dropdown order.
+const PROVIDERS: Record<SttProvider, ProviderSettings> = {
+  soniox: {
+    label: 'Soniox',
+    signupUrl: 'https://soniox.com/',
+    apiKey: sonioxApiKey,
+    model: () => sonioxModel.value || SONIOX_DEFAULT_MODEL,
+    picker: { model: sonioxModel, models: sonioxModels, fetch: fetchSonioxModels },
+    translation: { enabled: sonioxTranslationEnabled, target: sonioxTranslationTarget },
+    engine: createSonioxEngine,
+  },
+  elevenlabs: {
+    label: 'ElevenLabs',
+    signupUrl: 'https://elevenlabs.io/',
+    apiKey: elevenLabsApiKey,
+    model: () => elevenLabsMode.value,
+    language: { signal: elevenLabsLanguageCode, options: AUTO_DETECT_LANGUAGES },
+    translation: { target: elevenLabsTranslationTarget },
+    engine: (params, onEvent) =>
+      params.model === ELEVENLABS_TRANSLATION_MODE
+        ? createElevenLabsTranslationEngine(params, onEvent)
+        : createElevenLabsEngine(params, onEvent),
+  },
+  deepgram: {
+    label: 'Deepgram',
+    signupUrl: 'https://deepgram.com/',
+    apiKey: deepgramApiKey,
+    model: () => deepgramModel.value || DEEPGRAM_DEFAULT_MODEL,
+    language: { signal: deepgramLanguage, options: DEEPGRAM_LANGUAGES },
+    picker: { model: deepgramModel, models: deepgramModels, fetch: fetchDeepgramModels },
+    engine: createDeepgramEngine,
+  },
+  gladia: {
+    label: 'Gladia',
+    signupUrl: 'https://gladia.io/',
+    apiKey: gladiaApiKey,
+    model: () => GLADIA_DEFAULT_MODEL,
+    language: { signal: gladiaLanguage, options: AUTO_DETECT_LANGUAGES },
+    translation: { enabled: gladiaTranslationEnabled, target: gladiaTranslationTarget },
+    engine: createGladiaEngine,
+  },
+  gemini: {
+    label: 'Google AI Studio',
+    signupUrl: 'https://aistudio.google.com/apikey',
+    apiKey: geminiApiKey,
+    model: () => geminiModel.value.trim() || GEMINI_DEFAULT_MODEL,
+    baseUrl: { id: 'geminiBaseUrl', label: '接口地址', signal: geminiBaseUrl, placeholder: GEMINI_API_BASE },
+    language: { signal: geminiLanguage, options: GEMINI_LANGUAGES },
+    picker: { model: geminiModel, models: geminiModels, fetch: key => fetchGeminiModels(key, geminiBaseUrl.value) },
+    translation: { target: geminiTranslationTarget },
+    engine: createGeminiEngine,
+  },
+  openai: {
+    label: 'OpenAI 实时翻译',
+    signupUrl: 'https://platform.openai.com/api-keys',
+    apiKey: openaiTranslationApiKey,
+    model: () => OPENAI_TRANSLATION_MODEL,
+    translation: { target: openaiTranslationTarget },
+    engine: createOpenAiTranslationEngine,
+  },
+  'openai-compat': {
+    label: '本地 / OpenAI 兼容',
+    signupUrl: WHISPER_CPP_URL,
+    apiKey: openaiSttApiKey,
+    model: () => openaiSttModel.value.trim() || OPENAI_STT_DEFAULT_MODEL,
+    baseUrl: {
+      id: 'openaiSttBaseUrl',
+      label: '服务地址',
+      signal: openaiSttBaseUrl,
+      placeholder: OPENAI_STT_DEFAULT_BASE_URL,
+    },
+    language: { signal: openaiSttLanguage, options: AUTO_DETECT_LANGUAGES },
+    translation: { enabled: openaiSttTranslationEnabled },
+    engine: createOpenAiCompatEngine,
+  },
 }
 
-/** Providers with a model-list endpoint; the others have a fixed or free-text model. */
-const MODEL_PICKERS: Partial<Record<SttProvider, ModelPicker>> = {
-  soniox: { model: sonioxModel, models: sonioxModels, fetch: fetchSonioxModels },
-  deepgram: { model: deepgramModel, models: deepgramModels, fetch: fetchDeepgramModels },
-  gemini: { model: geminiModel, models: geminiModels, fetch: key => fetchGeminiModels(key, geminiBaseUrl.value) },
+const isSttProvider = (value: string): value is SttProvider => value in PROVIDERS
+
+type TextRowProps = Omit<InputProps, 'id' | 'value' | 'onInput'> & { id: string; label: string; signal: Signal<string> }
+
+/** Labeled text input bound to a string signal. */
+function TextRow({ id, label, signal, ...props }: TextRowProps) {
+  return (
+    <div class={ROW_CLASS}>
+      <Label htmlFor={id}>{label}</Label>
+      <Input
+        id={id}
+        {...props}
+        value={signal.value}
+        onInput={e => {
+          signal.value = e.currentTarget.value
+        }}
+      />
+    </div>
+  )
 }
 
-const TRANSLATION_SETTINGS: Partial<Record<SttProvider, { enabled?: Signal<boolean>; target?: Signal<string> }>> = {
-  soniox: { enabled: sonioxTranslationEnabled, target: sonioxTranslationTarget },
-  gladia: { enabled: gladiaTranslationEnabled, target: gladiaTranslationTarget },
-  gemini: { target: geminiTranslationTarget },
-  elevenlabs: { target: elevenLabsTranslationTarget },
-  openai: { target: openaiTranslationTarget },
-  'openai-compat': { enabled: openaiSttTranslationEnabled },
+/** Final text followed by the dimmed provisional tail. */
+function TranscriptBox({ title, final, pending }: { title: string; final: string; pending: string }) {
+  return (
+    <div class='my-2'>
+      <div class='mb-1 font-bold'>{title}</div>
+      <ScrollArea className='max-h-25 min-h-10 rounded bg-bg2 p-2 break-all'>
+        <span>{final}</span>
+        <span class='text-ga6'>{pending}</span>
+      </ScrollArea>
+    </div>
+  )
 }
-
-const TARGET_LABELS: Record<string, string> = { en: 'English', zh: '中文', ja: '日本語', ko: '한국어' }
 
 export function SttTab() {
   const apiKeyVisible = useSignal(false)
   const state = useSignal<'stopped' | 'starting' | 'running' | 'stopping'>('stopped')
-  const statusText = useSignal('未启动')
-  const statusColor = useSignal('#666')
+  const statusText = useSignal(IDLE_STATUS)
   const finalText = useSignal('')
   const nonFinalText = useSignal('')
   const sourceFinalText = useSignal('')
   const sourceNonFinalText = useSignal('')
   const audioDevices = useSignal<MediaDeviceInfo[]>([])
-  const modelFetching = useSignal(false)
-  const modelFetchStatus = useSignal('')
-  const modelFetchStatusColor = useSignal('#666')
+  const modelFetch = useSignal<{ kind: keyof typeof MODEL_FETCH_COLORS; text: string } | null>(null)
 
   // One accumulator suffices: translation mode is fixed per session, so reduceChunks picks the right stream.
   const acc = useRef('')
   const sendBuffer = useRef('')
-  const flushTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flushTimeout = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const isFlushing = useRef(false)
   // Translation toggle captured at start() so long-lived handlers see the value picked at click time.
   const translationModeRef = useRef(false)
   const sessionTarget = useRef('en')
   const sessionHasSource = useRef(true)
-  const stopWatchdog = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const stopWatchdog = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const engine = useRef<SttEngine | null>(null)
+
+  const sessionLabel = () => (translationModeRef.current ? '同传' : '转录')
 
   const enumerateMics = async () => {
     if (!navigator.mediaDevices?.enumerateDevices) return
@@ -208,8 +292,7 @@ export function SttTab() {
       const devices = await navigator.mediaDevices.enumerateDevices()
       audioDevices.value = devices.filter(d => d.kind === 'audioinput')
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`🔴 枚举麦克风失败：${msg}`)
+      appendLog(`🔴 枚举麦克风失败：${errorMessage(err)}`)
     }
   }
 
@@ -230,8 +313,7 @@ export function SttTab() {
       } else if (name === 'NotFoundError') {
         appendLog('❌ 未找到麦克风设备')
       } else {
-        const msg = err instanceof Error ? err.message : String(err)
-        appendLog(`🔴 麦克风权限请求失败：${msg}`)
+        appendLog(`🔴 麦克风权限请求失败：${errorMessage(err)}`)
       }
     }
   }
@@ -243,35 +325,30 @@ export function SttTab() {
     return () => navigator.mediaDevices?.removeEventListener?.('devicechange', onChange)
   }, [])
 
-  const clearStopWatchdog = () => {
-    if (stopWatchdog.current) {
-      clearTimeout(stopWatchdog.current)
-      stopWatchdog.current = null
-    }
-  }
+  useEffect(() => () => engine.current?.cancel(), [])
 
-  const resetState = () => {
-    state.value = 'stopped'
-    sttRunning.value = false
-    statusText.value = '未启动'
-    statusColor.value = '#666'
-    sendBuffer.current = ''
-    isFlushing.current = false
+  const clearTranscripts = () => {
     acc.current = ''
     finalText.value = ''
     nonFinalText.value = ''
     sourceFinalText.value = ''
     sourceNonFinalText.value = ''
-    clearStopWatchdog()
-    if (flushTimeout.current) {
-      clearTimeout(flushTimeout.current)
-      flushTimeout.current = null
-    }
+  }
+
+  const resetState = () => {
+    state.value = 'stopped'
+    sttRunning.value = false
+    statusText.value = IDLE_STATUS
+    sendBuffer.current = ''
+    isFlushing.current = false
+    clearTranscripts()
+    clearTimeout(stopWatchdog.current)
+    clearTimeout(flushTimeout.current)
   }
 
   const sendSegment = async (segment: string) => {
     if (!segment.trim()) return
-    const label = translationModeRef.current ? '同传' : '转录'
+    const label = sessionLabel()
     try {
       const roomId = await ensureRoomId()
       const csrfToken = getCsrfToken()
@@ -285,8 +362,7 @@ export function SttTab() {
         await tryAiEvasion(segment, roomId, csrfToken, label, 'stt')
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`🔴 ${label}发送出错：${msg}`)
+      appendLog(`🔴 ${label}发送出错：${errorMessage(err)}`)
     }
   }
 
@@ -294,19 +370,14 @@ export function SttTab() {
     if (isFlushing.current) return
     isFlushing.current = true
     try {
-      if (flushTimeout.current) {
-        clearTimeout(flushTimeout.current)
-        flushTimeout.current = null
-      }
+      clearTimeout(flushTimeout.current)
       if (!sendBuffer.current.trim()) return
       const wrap = sttWrapBrackets.value
-      const maxLen = sttMaxLength.value || 40
-      // Reserve the 【】 wrapper graphemes so the wrapped segment still fits maxLen.
-      const splitLen = wrapSplitLen(maxLen, wrap)
+      // Reserve the 【】 wrapper graphemes so the wrapped segment still fits the max length.
+      const splitLen = wrapSplitLen(sttMaxLength.value || 40, wrap)
       const processedText = applyReplacements(sendBuffer.current.trim())
       sendBuffer.current = ''
-      const segments = splitTextSmart(processedText, splitLen)
-      for (const segment of segments) {
+      for (const segment of splitTextSmart(processedText, splitLen)) {
         const clean = stripTrailingPunctuation(segment)
         if (!clean) continue
         await sendSegment(wrapSegment(clean, wrap))
@@ -316,29 +387,23 @@ export function SttTab() {
     }
   }
 
-  const addToBuffer = (text: string) => {
-    if (!text) return
-    sendBuffer.current += text
-    if (flushTimeout.current) clearTimeout(flushTimeout.current)
-    if (state.value === 'running') {
-      flushTimeout.current = setTimeout(() => void flushBuffer(), STT_FLUSH_DELAY_MS)
-    }
-  }
-
   // Provider-agnostic: finals feed the sliding display, send buffer, and AI-Chat buffer; non-finals only refresh the provisional display.
   const handleTranscript = (chunks: SttChunk[]) => {
     const { newFinal, nonFinal } = reduceChunks(chunks, translationModeRef.current)
-    if (newFinal && sttAutoSend.value) addToBuffer(newFinal)
-    acc.current += newFinal
-    let display = acc.current
-    if (display.length > 500) display = `…${display.slice(-500)}`
-    finalText.value = display
+    if (newFinal && sttAutoSend.value) {
+      sendBuffer.current += newFinal
+      clearTimeout(flushTimeout.current)
+      if (state.value === 'running') flushTimeout.current = setTimeout(() => void flushBuffer(), STT_FLUSH_DELAY_MS)
+    }
+    // One char past the 500 shown keeps the `…` marker without holding the whole session.
+    acc.current = (acc.current + newFinal).slice(-501)
+    finalText.value = acc.current.length > 500 ? `…${acc.current.slice(-500)}` : acc.current
     if (!translationModeRef.current || chunks.some(chunk => chunk.kind === 'translation')) {
       nonFinalText.value = nonFinal
     }
-    const original =
-      translationModeRef.current && sessionHasSource.current ? reduceChunks(chunks, false) : { newFinal, nonFinal }
-    if (translationModeRef.current && sessionHasSource.current && chunks.some(chunk => chunk.kind === 'original')) {
+    const withSource = translationModeRef.current && sessionHasSource.current
+    const original = withSource ? reduceChunks(chunks, false) : { newFinal, nonFinal }
+    if (withSource && chunks.some(chunk => chunk.kind === 'original')) {
       sourceFinalText.value = (sourceFinalText.peek() + original.newFinal).slice(-500)
       sourceNonFinalText.value = original.nonFinal
     }
@@ -346,7 +411,8 @@ export function SttTab() {
     if (sttUtteranceStartedAt.peek() === null && (original.newFinal + original.nonFinal).trim()) {
       sttUtteranceStartedAt.value = Date.now()
     }
-    if (original.newFinal) sttTranscriptBuffer.value += original.newFinal
+    // Only AI 融入 reads this buffer, and it clears it on start, so skip it while off instead of growing it.
+    if (original.newFinal && aiChatEnabled.peek()) sttTranscriptBuffer.value += original.newFinal
   }
 
   const handleEndpoint = () => {
@@ -360,24 +426,20 @@ export function SttTab() {
 
   const handleFinished = async () => {
     // Disarm up front: a terminal event arrived, so a slow flush below must not trip the stop watchdog.
-    clearStopWatchdog()
+    clearTimeout(stopWatchdog.current)
     // Wait for an in-flight flush to settle, capped at 10s (100 × 100 ms) to avoid hanging on a stuck call.
-    let waitCount = 0
-    while (isFlushing.current && waitCount < 100) {
-      await new Promise(r => setTimeout(r, 100))
-      waitCount++
-    }
+    for (let i = 0; i < 100 && isFlushing.current; i++) await new Promise(r => setTimeout(r, 100))
     await flushBuffer()
-    appendLog(`🎤 ${translationModeRef.current ? '同传' : '转录'}已停止`)
+    appendLog(`🎤 ${sessionLabel()}已停止`)
     resetState()
   }
 
   const handleError = (err: Error) => {
     console.error('STT error:', err)
     const message = err.message || String(err)
-    const label = PROVIDER_META[sttProvider.value].label
+    const label = PROVIDERS[sttProvider.value].label
     // Errors are terminal on every engine (no 'finished' follows); unwind first since resetState clears status.
-    clearStopWatchdog()
+    clearTimeout(stopWatchdog.current)
     if (state.value !== 'stopped') resetState()
     if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
       appendLog('❌ 麦克风权限被拒绝，请在浏览器设置中允许使用麦克风')
@@ -389,7 +451,6 @@ export function SttTab() {
       appendLog(`🔴 ${label} 错误：${message}`)
       statusText.value = `错误: ${message}`
     }
-    statusColor.value = '#f44'
   }
 
   const handleConnected = () => {
@@ -403,18 +464,25 @@ export function SttTab() {
       statusText.value = '正在转录…'
       appendLog('🎤 转录已启动')
     }
-    statusColor.value = '#36a185'
   }
 
-  // Provider-aware config for the recording hook
-  const provider: SttProvider = sttProvider.value
+  const handleEngineEvent = (event: SttEngineEvent) => {
+    if (event.type === 'transcript') handleTranscript(event.chunks)
+    else if (event.type === 'endpoint') handleEndpoint()
+    else if (event.type === 'connected') handleConnected()
+    else if (event.type === 'finished') void handleFinished()
+    else handleError(event.error)
+  }
+
+  const provider = sttProvider.value
+  const meta = PROVIDERS[provider]
   const isSoniox = provider === 'soniox'
   // Batch provider: no realtime socket, no interim transcripts, key optional.
   const isOpenAiCompat = provider === 'openai-compat'
   const isGemini = provider === 'gemini'
   const isElevenTranslation = provider === 'elevenlabs' && elevenLabsMode.value === ELEVENLABS_TRANSLATION_MODE
-  const apiKeySignal = isElevenTranslation ? elevenLabsTranslationToken : API_KEY_SIGNALS[provider]
-  const modelPicker = MODEL_PICKERS[provider]
+  const apiKeySignal = isElevenTranslation ? elevenLabsTranslationToken : meta.apiKey
+  const modelPicker = meta.picker
   const activeApiKey = apiKeySignal.value.trim()
   const activeBaseUrl = openaiSttBaseUrl.value.trim()
 
@@ -422,35 +490,20 @@ export function SttTab() {
   const devices = audioDevices.value
   const savedDeviceId = sttAudioDeviceId.value
   const isWebAudio = savedDeviceId === WEB_AUDIO_DEVICE_ID
-  const deviceStillAvailable = !savedDeviceId || isWebAudio || devices.some(d => d.deviceId === savedDeviceId)
-  const savedDeviceMissing = !deviceStillAvailable
-  const effectiveDeviceId = deviceStillAvailable ? savedDeviceId : ''
+  const savedDeviceMissing = !!savedDeviceId && !isWebAudio && !devices.some(d => d.deviceId === savedDeviceId)
 
-  const model =
-    provider === 'soniox'
-      ? sonioxModel.value || SONIOX_DEFAULT_MODEL
-      : provider === 'elevenlabs'
-        ? elevenLabsMode.value
-        : provider === 'gladia'
-          ? GLADIA_DEFAULT_MODEL
-          : provider === 'gemini'
-            ? geminiModel.value.trim() || GEMINI_DEFAULT_MODEL
-            : provider === 'openai'
-              ? OPENAI_TRANSLATION_MODEL
-              : provider === 'openai-compat'
-                ? openaiSttModel.value.trim() || OPENAI_STT_DEFAULT_MODEL
-                : deepgramModel.value || DEEPGRAM_DEFAULT_MODEL
+  const model = meta.model()
   const capabilities = translationCapabilities(provider, model, openaiSttApi.value)
-  const translationSettings = TRANSLATION_SETTINGS[provider]
+  const translationSettings = meta.translation
   const requestedTarget = translationSettings?.target?.value ?? 'en'
   const targetLanguage = capabilities.targets.includes(requestedTarget) ? requestedTarget : 'en'
-  const translationEnabledForHook =
+  const translationEnabled =
     capabilities.mode === 'required' || (capabilities.mode === 'optional' && !!translationSettings?.enabled?.value)
-  const languageSettings = provider !== 'soniox' && provider !== 'openai' ? LANGUAGE_SETTINGS[provider] : undefined
+  const languageSettings = meta.language
 
   const params: SttSessionParams = {
     apiKey: isElevenTranslation ? '' : activeApiKey,
-    audioDeviceId: effectiveDeviceId,
+    audioDeviceId: savedDeviceMissing ? '' : savedDeviceId,
     model,
     languageHints: isSoniox
       ? sonioxLanguageHints.value
@@ -459,7 +512,7 @@ export function SttTab() {
         : [],
     ...(isGemini ? { baseUrl: geminiBaseUrl.value.trim() } : {}),
     ...(isOpenAiCompat ? { baseUrl: activeBaseUrl, translationApi: openaiSttApi.value } : {}),
-    ...(translationEnabledForHook
+    ...(translationEnabled
       ? {
           translation: {
             targetLanguage: isGemini && targetLanguage === 'zh' ? 'zh-Hans' : targetLanguage,
@@ -474,45 +527,29 @@ export function SttTab() {
       : {}),
   }
 
-  const recording = useSttRecording({
-    provider,
-    params,
-    onTranscript: handleTranscript,
-    onEndpoint: handleEndpoint,
-    onError: handleError,
-    onFinished: handleFinished,
-    onConnected: handleConnected,
-  })
-
   const refreshModels = async () => {
-    if (!modelPicker || modelFetching.value) return
+    if (!modelPicker || modelFetch.value?.kind === 'loading') return
     const key = apiKeySignal.value
     const baseUrl = geminiBaseUrl.value
     // A custom Gemini host's @connect prompt can hold the request while the key or address is edited; drop that outcome.
     const stale = () => isGemini && (apiKeySignal.value !== key || geminiBaseUrl.value !== baseUrl)
-    modelFetching.value = true
-    modelFetchStatus.value = '正在获取模型列表…'
-    modelFetchStatusColor.value = '#666'
+    modelFetch.value = { kind: 'loading', text: '正在获取模型列表…' }
     try {
       const models = await modelPicker.fetch(key)
       if (stale()) {
-        modelFetchStatus.value = ''
+        modelFetch.value = null
         return
       }
       modelPicker.models.value = models
-      modelFetchStatus.value = `已获取 ${models.length} 个实时模型`
-      modelFetchStatusColor.value = '#36a185'
+      modelFetch.value = { kind: 'done', text: `已获取 ${models.length} 个实时模型` }
     } catch (err) {
       if (stale()) {
-        modelFetchStatus.value = ''
+        modelFetch.value = null
         return
       }
-      const msg = err instanceof Error ? err.message : String(err)
-      modelFetchStatus.value = `获取失败：${msg}`
-      modelFetchStatusColor.value = '#f44'
-      appendLog(`❌ ${PROVIDER_META[provider].label} 模型列表获取失败：${msg}`)
-    } finally {
-      modelFetching.value = false
+      const msg = errorMessage(err)
+      modelFetch.value = { kind: 'failed', text: `获取失败：${msg}` }
+      appendLog(`❌ ${meta.label} 模型列表获取失败：${msg}`)
     }
   }
 
@@ -525,14 +562,12 @@ export function SttTab() {
           : isElevenTranslation
             ? 'Authorization Token'
             : 'API Key'
-        appendLog(`⚠️ 请先输入 ${PROVIDER_META[provider].label} ${missing}`)
+        appendLog(`⚠️ 请先输入 ${meta.label} ${missing}`)
         statusText.value = `请输入${missing}`
-        statusColor.value = '#f44'
         return
       }
-      if (provider === 'elevenlabs' && translationEnabledForHook && !elevenLabsTranslationVoiceId.value.trim()) {
+      if (provider === 'elevenlabs' && translationEnabled && !elevenLabsTranslationVoiceId.value.trim()) {
         statusText.value = '请输入 ElevenLabs Voice ID'
-        statusColor.value = '#f44'
         return
       }
       // Persist the device fallback here, deferred from render to avoid a signal write during render.
@@ -540,43 +575,37 @@ export function SttTab() {
         appendLog('⚠️ 已选麦克风不可用，已切换至系统默认')
         sttAudioDeviceId.value = ''
       }
-      finalText.value = ''
-      nonFinalText.value = ''
-      acc.current = ''
-      sourceFinalText.value = ''
-      sourceNonFinalText.value = ''
+      clearTranscripts()
       state.value = 'starting'
       statusText.value = '正在连接…'
-      statusColor.value = '#666'
-      translationModeRef.current = translationEnabledForHook
+      translationModeRef.current = translationEnabled
       sessionTarget.current = targetLanguage
       sessionHasSource.current = !isOpenAiCompat
       // An earlier session's interim-only utterance never finalized; don't let it stretch the next frame window.
       if (!sttTranscriptBuffer.peek()) sttUtteranceStartedAt.value = null
-      // Engine acquires audio/socket directly and reports failure via onError.
-      recording.start()
+      // The engine acquires audio and its socket itself, reporting failure as an `error` event.
+      engine.current?.cancel()
+      const session = meta.engine(params, handleEngineEvent)
+      engine.current = session
+      session.start()
     } else if (state.value === 'starting') {
-      recording.cancel()
+      engine.current?.cancel()
       resetState()
     } else if (state.value === 'running') {
       state.value = 'stopping'
       statusText.value = '正在停止…'
-      // The button is disabled while 'stopping' and there is no cancel affordance,
-      // so a shutdown that emits no terminal event at all (socket died mid-finish,
-      // or a server that never answers) would need a page reload. Disarmed by
-      // handleFinished/handleError the moment either one arrives.
-      clearStopWatchdog()
+      // 'stopping' has no cancel affordance, so force-end a shutdown that never reports back; finished/error disarm it.
+      clearTimeout(stopWatchdog.current)
       stopWatchdog.current = setTimeout(
         () => {
-          stopWatchdog.current = null
           if (state.value !== 'stopping') return
-          appendLog(`⚠️ ${translationModeRef.current ? '同传' : '转录'}停止超时，已强制结束会话`)
-          recording.cancel()
+          appendLog(`⚠️ ${sessionLabel()}停止超时，已强制结束会话`)
+          engine.current?.cancel()
           resetState()
         },
         isGemini && translationModeRef.current ? GEMINI_TRANSLATION_STOP_TIMEOUT_MS : STT_STOP_TIMEOUT_MS
       )
-      void recording.stop()
+      void engine.current?.stop()
     }
   }
 
@@ -588,19 +617,26 @@ export function SttTab() {
     sonioxLanguageHints.value = hints
   }
 
-  const showingTranslation = state.value === 'stopped' ? translationEnabledForHook : translationModeRef.current
+  const locked = state.value !== 'stopped'
+  const showingTranslation = locked ? translationModeRef.current : translationEnabled
 
   const modeLabel = showingTranslation ? '同传' : '转录'
 
-  const btnText =
-    state.value === 'starting'
-      ? `取消${modeLabel}`
-      : state.value === 'stopping'
-        ? '停止中…'
-        : state.value === 'running'
-          ? `停止${modeLabel}`
-          : `开始${modeLabel}`
+  const btnText = {
+    stopped: `开始${modeLabel}`,
+    starting: `取消${modeLabel}`,
+    running: `停止${modeLabel}`,
+    stopping: '停止中…',
+  }[state.value]
 
+  const modelFetching = modelFetch.value?.kind === 'loading'
+  // Any text but the idle one while stopped reports a problem.
+  const statusColor = {
+    stopped: statusText.value === IDLE_STATUS ? '#666' : '#f44',
+    starting: '#666',
+    running: '#36a185',
+    stopping: '#36a185',
+  }[state.value]
   const hints = sonioxLanguageHints.value
   // Labels are blank until mic permission is granted, so a non-empty label means "already granted".
   const hasMicLabels = devices.some(d => d.label)
@@ -616,8 +652,8 @@ export function SttTab() {
 
   return (
     <>
-      <fieldset disabled={state.value !== 'stopped'} class='m-0 min-w-0 border-0 p-0'>
-        <div class={'my-2'}>
+      <fieldset disabled={locked} class={FIELDSET_CLASS}>
+        <div class='my-2'>
           <div class={HEADING_CLASS}>语音服务</div>
           <div class={ROW_CLASS}>
             <Label htmlFor='sttProvider'>服务商</Label>
@@ -626,15 +662,15 @@ export function SttTab() {
               className='min-w-37.5 flex-1 pr-5'
               value={provider}
               // Locked while live: a provider switch would only take effect on the next start.
-              disabled={state.value !== 'stopped'}
+              disabled={locked}
               onChange={e => {
                 const next = e.currentTarget.value
                 if (isSttProvider(next)) sttProvider.value = next
               }}
             >
-              {Object.entries(PROVIDER_META).map(([value, meta]) => (
+              {Object.entries(PROVIDERS).map(([value, { label }]) => (
                 <option key={value} value={value}>
-                  {meta.label}
+                  {label}
                 </option>
               ))}
             </NativeSelect>
@@ -652,48 +688,19 @@ export function SttTab() {
 
       <Separator />
 
-      <div class={'my-2'}>
-        <div class={HEADING_CLASS}>{PROVIDER_META[provider].label} API 设置</div>
-        {isOpenAiCompat && (
-          <div class={ROW_CLASS}>
-            <Label htmlFor='openaiSttBaseUrl'>服务地址</Label>
-            <Input
-              id='openaiSttBaseUrl'
-              disabled={state.value !== 'stopped'}
-              className='min-w-37.5 flex-1'
-              placeholder={OPENAI_STT_DEFAULT_BASE_URL}
-              value={openaiSttBaseUrl.value}
-              onInput={e => {
-                openaiSttBaseUrl.value = e.currentTarget.value
-              }}
-            />
-          </div>
-        )}
-        {isGemini && (
-          <div class={ROW_CLASS}>
-            <Label htmlFor='geminiBaseUrl'>接口地址</Label>
-            <Input
-              id='geminiBaseUrl'
-              disabled={state.value !== 'stopped'}
-              className='min-w-37.5 flex-1'
-              placeholder={GEMINI_API_BASE}
-              value={geminiBaseUrl.value}
-              onInput={e => {
-                geminiBaseUrl.value = e.currentTarget.value
-              }}
-            />
-          </div>
-        )}
+      <div class='my-2'>
+        <div class={HEADING_CLASS}>{meta.label} API 设置</div>
+        {meta.baseUrl && <TextRow {...meta.baseUrl} disabled={locked} className='min-w-37.5 flex-1' />}
         <div class={ROW_CLASS}>
           <Input
             type={apiKeyVisible.value ? 'text' : 'password'}
-            disabled={state.value !== 'stopped'}
+            disabled={locked}
             placeholder={
               isOpenAiCompat
                 ? 'API Key（本地服务可留空）'
                 : isElevenTranslation
                   ? 'ElevenLabs Authorization Token'
-                  : `输入 ${PROVIDER_META[provider].label} API Key`
+                  : `输入 ${meta.label} API Key`
             }
             className='min-w-37.5 flex-1'
             value={apiKeySignal.value}
@@ -715,7 +722,7 @@ export function SttTab() {
           {isOpenAiCompat ? (
             <>
               指向任意 OpenAI 兼容的语音识别服务。本地部署可参考{' '}
-              <a href={PROVIDER_META[provider].signupUrl} target='_blank' class='text-link' rel='noopener'>
+              <a href={meta.signupUrl} target='_blank' class='text-link' rel='noopener'>
                 whisper.cpp
               </a>
               ，无需 API Key；填写云端地址（如 Groq、OpenAI）时才需要。whisper-server 需以{' '}
@@ -727,8 +734,8 @@ export function SttTab() {
           ) : (
             <>
               前往{' '}
-              <a href={PROVIDER_META[provider].signupUrl} target='_blank' class='text-link' rel='noopener'>
-                {PROVIDER_META[provider].label}
+              <a href={meta.signupUrl} target='_blank' class='text-link' rel='noopener'>
+                {meta.label}
               </a>{' '}
               {isGemini ? (
                 <>
@@ -745,8 +752,8 @@ export function SttTab() {
 
       <Separator />
 
-      <fieldset disabled={state.value !== 'stopped'} class='m-0 min-w-0 border-0 p-0'>
-        <div class={'my-2'}>
+      <fieldset disabled={locked} class={FIELDSET_CLASS}>
+        <div class='my-2'>
           <div class={HEADING_CLASS}>语音识别设置</div>
           <div class={ROW_CLASS}>
             <Label htmlFor='sttAudioDevice'>设备</Label>
@@ -779,20 +786,15 @@ export function SttTab() {
 
           {modelPicker ? (
             <>
+              {/* Free text keeps custom model IDs available alongside the listed choices. */}
               {isGemini && (
-                <div class={ROW_CLASS}>
-                  <Label htmlFor='geminiModel'>模型</Label>
-                  {/* Keep custom model IDs available alongside the built-in choices. */}
-                  <Input
-                    id='geminiModel'
-                    className='min-w-37.5 flex-1'
-                    placeholder={GEMINI_DEFAULT_MODEL}
-                    value={geminiModel.value}
-                    onInput={e => {
-                      geminiModel.value = e.currentTarget.value
-                    }}
-                  />
-                </div>
+                <TextRow
+                  id='geminiModel'
+                  label='模型'
+                  signal={geminiModel}
+                  className='min-w-37.5 flex-1'
+                  placeholder={GEMINI_DEFAULT_MODEL}
+                />
               )}
               <div class={ROW_CLASS}>
                 {!isGemini && <Label htmlFor='sttModel'>模型</Label>}
@@ -814,32 +816,27 @@ export function SttTab() {
                 <Button
                   variant='outline'
                   size='sm'
-                  disabled={modelFetching.value || !apiKeySignal.value.trim()}
+                  disabled={modelFetching || !apiKeySignal.value.trim()}
                   onClick={() => void refreshModels()}
                 >
-                  {modelFetching.value ? '加载中…' : '刷新'}
+                  {modelFetching ? '加载中…' : '刷新'}
                 </Button>
               </div>
-              {modelFetchStatus.value && (
-                <div class='mb-2' style={{ color: modelFetchStatusColor.value }}>
-                  {modelFetchStatus.value}
+              {modelFetch.value && (
+                <div class='mb-2' style={{ color: MODEL_FETCH_COLORS[modelFetch.value.kind] }}>
+                  {modelFetch.value.text}
                 </div>
               )}
             </>
           ) : isOpenAiCompat ? (
-            <div class={ROW_CLASS}>
-              <Label htmlFor='openaiSttModel'>模型</Label>
-              {/* Free text: servers disagree on whether /models exists or lists STT models at all. */}
-              <Input
-                id='openaiSttModel'
-                className='min-w-37.5 flex-1'
-                placeholder={OPENAI_STT_DEFAULT_MODEL}
-                value={openaiSttModel.value}
-                onInput={e => {
-                  openaiSttModel.value = e.currentTarget.value
-                }}
-              />
-            </div>
+            // Free text: servers disagree on whether /models exists or lists STT models at all.
+            <TextRow
+              id='openaiSttModel'
+              label='模型'
+              signal={openaiSttModel}
+              className='min-w-37.5 flex-1'
+              placeholder={OPENAI_STT_DEFAULT_MODEL}
+            />
           ) : provider === 'elevenlabs' ? (
             <div class={ROW_CLASS}>
               <Label htmlFor='elevenLabsMode'>服务模式</Label>
@@ -928,26 +925,12 @@ export function SttTab() {
           <span>字自动分段</span>
         </div>
         <div class='flex flex-wrap items-center gap-2'>
-          <Checkbox
-            id='sttAutoSend'
-            checked={sttAutoSend.value}
-            onInput={e => {
-              sttAutoSend.value = e.currentTarget.checked
-            }}
-            label='自动将输出文本发送为弹幕'
-          />
-          <Checkbox
-            id='sttWrapBrackets'
-            checked={sttWrapBrackets.value}
-            onInput={e => {
-              sttWrapBrackets.value = e.currentTarget.checked
-            }}
-            label='使用【】包裹输出文本'
-          />
+          <Checkbox id='sttAutoSend' bind={sttAutoSend} label='自动将输出文本发送为弹幕' />
+          <Checkbox id='sttWrapBrackets' bind={sttWrapBrackets} label='使用【】包裹输出文本' />
         </div>
       </div>
 
-      <fieldset disabled={state.value !== 'stopped'} class='m-0 min-w-0 border-0 p-0'>
+      <fieldset disabled={locked} class={FIELDSET_CLASS}>
         {capabilities.mode !== 'none' && (
           <>
             <Separator />
@@ -957,10 +940,7 @@ export function SttTab() {
                 <div class={ROW_CLASS}>
                   <Checkbox
                     id='sttTranslationEnabled'
-                    checked={translationSettings.enabled.value}
-                    onInput={e => {
-                      if (translationSettings.enabled) translationSettings.enabled.value = e.currentTarget.checked
-                    }}
+                    bind={translationSettings.enabled}
                     label={isOpenAiCompat ? '启用分段翻译' : '启用同传'}
                   />
                 </div>
@@ -984,16 +964,7 @@ export function SttTab() {
               </div>
               {provider === 'elevenlabs' && (
                 <>
-                  <div class={ROW_CLASS}>
-                    <Label htmlFor='elevenLabsTranslationVoiceId'>Voice ID</Label>
-                    <Input
-                      id='elevenLabsTranslationVoiceId'
-                      value={elevenLabsTranslationVoiceId.value}
-                      onInput={e => {
-                        elevenLabsTranslationVoiceId.value = e.currentTarget.value
-                      }}
-                    />
-                  </div>
+                  <TextRow id='elevenLabsTranslationVoiceId' label='Voice ID' signal={elevenLabsTranslationVoiceId} />
                   <div class='text-ga6'>需要已开通 Realtime Translation 的企业账号；服务要求提供 Voice ID。</div>
                 </>
               )}
@@ -1018,24 +989,16 @@ export function SttTab() {
           >
             {btnText}
           </Button>
-          <span style={{ color: statusColor.value }}>{statusText.value}</span>
+          <span style={{ color: statusColor }}>{statusText.value}</span>
         </div>
         {showingTranslation && !isOpenAiCompat && (
-          <div class='my-2'>
-            <div class='mb-1 font-bold'>原文转录：</div>
-            <ScrollArea className='max-h-25 min-h-10 rounded bg-bg2 p-2 break-all'>
-              <span>{sourceFinalText.value}</span>
-              <span class='text-ga6'>{sourceNonFinalText.value}</span>
-            </ScrollArea>
-          </div>
+          <TranscriptBox title='原文转录：' final={sourceFinalText.value} pending={sourceNonFinalText.value} />
         )}
-        <div class='my-2'>
-          <div class='mb-1 font-bold'>{showingTranslation ? '翻译结果：' : '转录结果：'}</div>
-          <ScrollArea className='max-h-25 min-h-10 rounded bg-bg2 p-2 break-all'>
-            <span>{finalText.value}</span>
-            <span class='text-ga6'>{nonFinalText.value}</span>
-          </ScrollArea>
-        </div>
+        <TranscriptBox
+          title={showingTranslation ? '翻译结果：' : '转录结果：'}
+          final={finalText.value}
+          pending={nonFinalText.value}
+        />
       </div>
     </>
   )

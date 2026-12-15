@@ -5,9 +5,6 @@ import { useContext, useLayoutEffect, useRef, useState } from 'preact/hooks'
 
 import { expandedStatusBarWidth, type StatusBarSlotWidth, shouldCompactStatusBar } from '../lib/status-bar-layout'
 
-const COLLAPSIBLE_SELECTOR = '[data-status-bar-collapsible]'
-const FOLD_SELECTOR = '[data-status-bar-fold]'
-
 /** Base look shared by status bar buttons; callers add the background. */
 export const STATUS_BAR_BUTTON_CLASS = cn(
   'appearance-none border-none outline-none',
@@ -39,13 +36,13 @@ export function StatusBar({ children }: { children: ComponentChildren }) {
     const measure = () => {
       raf = 0
       const slots: StatusBarSlotWidth[] = []
-      for (const slot of bar.querySelectorAll<HTMLElement>(COLLAPSIBLE_SELECTOR)) {
+      for (const slot of bar.querySelectorAll<HTMLElement>('[data-status-bar-collapsible]')) {
         const content = slot.firstElementChild
         if (!(content instanceof HTMLElement)) continue
         slots.push({
           contentWidth: content.offsetWidth,
           slotWidth: slot.offsetWidth,
-          folded: slot.closest(FOLD_SELECTOR)?.hasAttribute('inert') ?? false,
+          folded: slot.closest('[data-status-bar-fold]')?.hasAttribute('inert') ?? false,
         })
       }
       const viewportWidth = document.documentElement.clientWidth
@@ -128,12 +125,15 @@ export function StatusBarFold({
       // Non-pointer folds (e.g. keyboard) skip Popover's outside-mousedown listener, leaving it visible while inert.
       document.dispatchEvent(new MouseEvent('mousedown'))
     }
-    const from = fromWidth.current
-    const to = collapsed ? 0 : content.offsetWidth
-    if (from === to) {
+    const release = () => {
       group.style.transition = ''
       group.style.width = ''
       group.style.overflow = ''
+    }
+    const from = fromWidth.current
+    let target = collapsed ? 0 : content.offsetWidth
+    if (from === target) {
+      release()
       return
     }
     group.style.overflow = 'hidden'
@@ -141,8 +141,7 @@ export function StatusBarFold({
     group.style.width = `${from}px`
     void group.offsetWidth
     group.style.transition = 'width 200ms ease-out'
-    group.style.width = `${to}px`
-    let target = to
+    group.style.width = `${target}px`
     let timer: ReturnType<typeof setTimeout> | undefined
     let observer: ResizeObserver | undefined
     const cleanup = () => {
@@ -153,9 +152,7 @@ export function StatusBarFold({
     const settle = (e?: TransitionEvent) => {
       if (e && (e.target !== group || e.propertyName !== 'width')) return
       cleanup()
-      group.style.transition = ''
-      group.style.width = ''
-      group.style.overflow = ''
+      release()
     }
     const scheduleSettle = () => {
       clearTimeout(timer)
@@ -183,6 +180,7 @@ export function StatusBarFold({
     fromWidth.current = groupRef.current?.getBoundingClientRect().width ?? contentRef.current?.offsetWidth ?? 0
     onToggle()
   }
+  const action = `${collapsed ? '展开' : '折叠'}${label}`
 
   return (
     <>
@@ -200,8 +198,8 @@ export function StatusBarFold({
         type='button'
         id='laplace-status-bar-fold'
         onClick={toggle}
-        title={collapsed ? `展开${label}` : `折叠${label}`}
-        aria-label={collapsed ? `展开${label}` : `折叠${label}`}
+        title={action}
+        aria-label={action}
         aria-expanded={!collapsed}
         class={cn(STATUS_BAR_BUTTON_CLASS, 'w-7 justify-center px-0', 'bg-ga6')}
       >

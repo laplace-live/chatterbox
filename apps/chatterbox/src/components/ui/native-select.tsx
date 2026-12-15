@@ -2,16 +2,14 @@ import { cn } from 'cn'
 import type { SelectHTMLAttributes } from 'preact'
 
 // Drop native `size` (makes a multi-line listbox) to avoid clashing with shadcn `size` props.
-type NativeSelectBase = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size' | 'class' | 'className' | 'role'>
-
-export interface NativeSelectProps extends NativeSelectBase {
+export interface NativeSelectProps
+  extends Omit<SelectHTMLAttributes<HTMLSelectElement>, 'size' | 'class' | 'className' | 'role'> {
   className?: string
 }
 
-export function NativeSelect({ disabled, className, children, ...props }: NativeSelectProps) {
+export function NativeSelect({ className, children, ...props }: NativeSelectProps) {
   return (
     <select
-      disabled={disabled}
       class={cn(
         'box-border',
         // Right-side padding leaves room for the native dropdown arrow.

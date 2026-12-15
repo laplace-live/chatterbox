@@ -9,7 +9,13 @@ import type { RelayTextOptions, RelayTextResult } from './relay-send'
 import { loadWithMocks } from '../testing/load-with-mocks'
 import { keyOf } from '../testing/stored-live-event'
 import { superChatMessage } from '../testing/super-chat-message'
-import { createLiveEventStore, type LiveEventStore, mergeCaptured, type StoredSuperChat } from './live-event-db'
+import {
+  createLiveEventStore,
+  type LiveEventStore,
+  mergeCaptured,
+  type StoredLiveEvent,
+  type StoredSuperChat,
+} from './live-event-db'
 import * as utils from './utils'
 
 const ROOM = 1001
@@ -159,6 +165,17 @@ function holdLoads(inner: LiveEventStore) {
   return { store, release: () => gate.resolve() }
 }
 
+/** `inner`, but storing a capture `fails` picks throws, as on a full disk. */
+function failingPuts(inner: LiveEventStore, fails: (event: StoredLiveEvent) => boolean): LiveEventStore {
+  return {
+    ...inner,
+    putCaptured: async event => {
+      if (fails(event)) throw new Error('quota exceeded')
+      return inner.putCaptured(event)
+    },
+  }
+}
+
 interface TabOptions {
   store?: LiveEventStore | null
   roomId?: number | null
@@ -218,17 +235,24 @@ async function loadLiveEvents({
   }
 }
 
-const openTabs: (() => void)[] = []
+const cleanups: (() => void)[] = []
 
 afterEach(() => {
-  for (const stop of openTabs.splice(0)) stop()
+  for (const cleanup of cleanups.splice(0)) cleanup()
 })
+
+/** Silence the `console.error` a storage failure logs, until the test ends. */
+function muteConsoleError() {
+  const consoleError = spyOn(console, 'error').mockImplementation(() => {})
+  cleanups.push(() => consoleError.mockRestore())
+  return consoleError
+}
 
 /** A live-room tab with the module started, by default once its room has loaded. */
 async function openTab(options: TabOptions = {}) {
   const tab = await loadLiveEvents(options)
   tab.events.startLiveEvents()
-  openTabs.push(tab.events.stopLiveEvents)
+  cleanups.push(tab.events.stopLiveEvents)
   if (options.waitLoaded ?? true) await waitFor(() => tab.events.liveEventsLoaded.value)
   return tab
 }
@@ -600,198 +624,136 @@ describe('across tabs', () => {
   })
 
   test('a re-read that fails keeps the list', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      let failReads = false
-      const flaky: LiveEventStore = {
-        ...inner,
-        listRoom: async room => {
-          if (failReads) throw new Error('read failed')
-          return inner.listRoom(room)
-        },
-      }
-      const a = await openTab({ store: flaky })
-      const b = await openTab({ store: inner })
-      a.deliver(scMessage(1))
-      b.deliver(scMessage(1))
-      await waitFor(() => a.ids().length === 1 && b.ids().length === 1)
-      failReads = true
-      b.events.markLiveEvents([idOf(1)], { read: true })
-      await waitFor(() => a.events.liveEventStorageError.value)
-      expect(a.ids()).toEqual([1])
-      expect(consoleError).toHaveBeenCalledTimes(1)
-    } finally {
-      consoleError.mockRestore()
+    const consoleError = muteConsoleError()
+    const inner = newStore()
+    let failReads = false
+    const flaky: LiveEventStore = {
+      ...inner,
+      listRoom: async room => {
+        if (failReads) throw new Error('read failed')
+        return inner.listRoom(room)
+      },
     }
+    const a = await openTab({ store: flaky })
+    const b = await openTab({ store: inner })
+    a.deliver(scMessage(1))
+    b.deliver(scMessage(1))
+    await waitFor(() => a.ids().length === 1 && b.ids().length === 1)
+    failReads = true
+    b.events.markLiveEvents([idOf(1)], { read: true })
+    await waitFor(() => a.events.liveEventStorageError.value)
+    expect(a.ids()).toEqual([1])
+    expect(consoleError).toHaveBeenCalledTimes(1)
   })
 
   test('a re-read keeps a 醒目留言 that failed to save, until a purge covers it', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      const store: LiveEventStore = {
-        ...inner,
-        putCaptured: async event => {
-          if (keyOf(event) === 1) throw new Error('quota exceeded')
-          return inner.putCaptured(event)
-        },
-      }
-      const a = await openTab({ store })
-      const b = await openTab({ store: inner })
-      a.deliver(scMessage(1))
-      a.deliver(scMessage(2))
-      b.deliver(scMessage(2))
-      await waitFor(() => a.ids().length === 2 && b.ids().length === 1 && a.events.liveEventStorageError.value)
-      // The other tab's mark makes this one re-read storage, which never got #1.
-      b.events.markLiveEvents([idOf(2)], { read: true })
-      await waitFor(() => a.events.liveEvents.value.find(sc => keyOf(sc) === 2)?.read)
-      expect(a.ids()).toEqual([2, 1])
-      // Counts include it, even for a scope where it is the only match (#1 is older than #2).
-      expect(await a.events.countLiveEvents({ roomId: ROOM, before: SENT_AT + 1500 })).toBe(1)
-      expect(await a.events.countLiveEvents({ roomId: ROOM })).toBe(2)
-      expect(await a.events.purgeLiveEvents({ roomId: ROOM })).toBe(2)
-      expect(a.ids()).toEqual([])
-    } finally {
-      consoleError.mockRestore()
-    }
+    muteConsoleError()
+    const inner = newStore()
+    const a = await openTab({ store: failingPuts(inner, event => keyOf(event) === 1) })
+    const b = await openTab({ store: inner })
+    a.deliver(scMessage(1))
+    a.deliver(scMessage(2))
+    b.deliver(scMessage(2))
+    await waitFor(() => a.ids().length === 2 && b.ids().length === 1 && a.events.liveEventStorageError.value)
+    // The other tab's mark makes this one re-read storage, which never got #1.
+    b.events.markLiveEvents([idOf(2)], { read: true })
+    await waitFor(() => a.events.liveEvents.value.find(sc => keyOf(sc) === 2)?.read)
+    expect(a.ids()).toEqual([2, 1])
+    // Counts include it, even for a scope where it is the only match (#1 is older than #2).
+    expect(await a.events.countLiveEvents({ roomId: ROOM, before: SENT_AT + 1500 })).toBe(1)
+    expect(await a.events.countLiveEvents({ roomId: ROOM })).toBe(2)
+    expect(await a.events.purgeLiveEvents({ roomId: ROOM })).toBe(2)
+    expect(a.ids()).toEqual([])
   })
 
   test('a mark that failed to save survives re-reads until a later write saves it', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      let failMarks = true
-      const store: LiveEventStore = {
-        ...inner,
-        mark: async (ids, marks) => {
-          if (failMarks) throw new Error('quota exceeded')
-          return inner.mark(ids, marks)
-        },
-      }
-      const a = await openTab({ store })
-      const b = await openTab({ store: inner })
-      for (const tab of [a, b]) {
-        tab.deliver(scMessage(1))
-        tab.deliver(scMessage(2))
-      }
-      await waitFor(() => a.ids().length === 2 && b.ids().length === 2)
-      const readOf = (scId: number) => a.events.liveEvents.value.find(sc => keyOf(sc) === scId)?.read
-      a.events.markLiveEvents([idOf(1)], { read: true })
-      await waitFor(() => a.events.liveEventStorageError.value)
-      // The other tab's mark makes this one re-read storage, which never got the read mark on #1.
-      b.events.markLiveEvents([idOf(2)], { read: true })
-      await waitFor(() => readOf(2))
-      expect(readOf(1)).toBe(true)
-
-      // Once a write saves the field, storage decides it again.
-      failMarks = false
-      a.events.markLiveEvents([idOf(1)], { read: true })
-      await waitFor(async () => (await inner.listRoom(ROOM)).find(sc => keyOf(sc) === 1)?.read)
-      b.events.markLiveEvents([idOf(1)], { read: false })
-      await waitFor(() => readOf(1) === false)
-    } finally {
-      consoleError.mockRestore()
+    muteConsoleError()
+    const inner = newStore()
+    let failMarks = true
+    const store: LiveEventStore = {
+      ...inner,
+      mark: async (ids, marks) => {
+        if (failMarks) throw new Error('quota exceeded')
+        return inner.mark(ids, marks)
+      },
     }
+    const a = await openTab({ store })
+    const b = await openTab({ store: inner })
+    for (const tab of [a, b]) {
+      tab.deliver(scMessage(1))
+      tab.deliver(scMessage(2))
+    }
+    await waitFor(() => a.ids().length === 2 && b.ids().length === 2)
+    const readOf = (scId: number) => a.events.liveEvents.value.find(sc => keyOf(sc) === scId)?.read
+    a.events.markLiveEvents([idOf(1)], { read: true })
+    await waitFor(() => a.events.liveEventStorageError.value)
+    // The other tab's mark makes this one re-read storage, which never got the read mark on #1.
+    b.events.markLiveEvents([idOf(2)], { read: true })
+    await waitFor(() => readOf(2))
+    expect(readOf(1)).toBe(true)
+
+    // Once a write saves the field, storage decides it again.
+    failMarks = false
+    a.events.markLiveEvents([idOf(1)], { read: true })
+    await waitFor(async () => (await inner.listRoom(ROOM)).find(sc => keyOf(sc) === 1)?.read)
+    b.events.markLiveEvents([idOf(1)], { read: false })
+    await waitFor(() => readOf(1) === false)
   })
 
   test('a 醒目留言 that reaches storage on a later delivery keeps the marks it got meanwhile', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      let failing = true
-      const store: LiveEventStore = {
-        ...inner,
-        putCaptured: async event => {
-          if (failing) throw new Error('quota exceeded')
-          return inner.putCaptured(event)
-        },
-      }
-      const tab = await openTab({ store })
-      tab.deliver(scMessage(1))
-      await waitFor(() => tab.ids().length === 1 && tab.events.liveEventStorageError.value)
-      // Storage has no row to mark yet, so only the in-memory copy carries it.
-      tab.events.markLiveEvents([idOf(1)], { read: true, sentAt: 5 })
-      failing = false
-      tab.deliver(scMessage(1))
-      await waitFor(async () => (await inner.listRoom(ROOM))[0]?.sentAt === 5)
-      expect((await inner.listRoom(ROOM))[0].read).toBe(true)
-    } finally {
-      consoleError.mockRestore()
-    }
+    muteConsoleError()
+    const inner = newStore()
+    let failing = true
+    const tab = await openTab({ store: failingPuts(inner, () => failing) })
+    tab.deliver(scMessage(1))
+    await waitFor(() => tab.ids().length === 1 && tab.events.liveEventStorageError.value)
+    // Storage has no row to mark yet, so only the in-memory copy carries it.
+    tab.events.markLiveEvents([idOf(1)], { read: true, sentAt: 5 })
+    failing = false
+    tab.deliver(scMessage(1))
+    await waitFor(async () => (await inner.listRoom(ROOM))[0]?.sentAt === 5)
+    expect((await inner.listRoom(ROOM))[0].read).toBe(true)
   })
 
   test('counts a 醒目留言 once after another tab saves the copy this tab could not', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      const store: LiveEventStore = {
-        ...inner,
-        putCaptured: async () => {
-          throw new Error('quota exceeded')
-        },
-      }
-      const a = await openTab({ store })
-      const b = await openTab({ store: inner })
-      a.deliver(scMessage(1))
-      await waitFor(() => a.ids().length === 1 && a.events.liveEventStorageError.value)
-      b.deliver(scMessage(1))
-      await waitFor(async () => (await inner.listRoom(ROOM)).length === 1)
-      expect(await a.events.countLiveEvents({ roomId: ROOM })).toBe(1)
-      expect(await a.events.purgeLiveEvents({ roomId: ROOM })).toBe(1)
-    } finally {
-      consoleError.mockRestore()
-    }
+    muteConsoleError()
+    const inner = newStore()
+    const a = await openTab({ store: failingPuts(inner, () => true) })
+    const b = await openTab({ store: inner })
+    a.deliver(scMessage(1))
+    await waitFor(() => a.ids().length === 1 && a.events.liveEventStorageError.value)
+    b.deliver(scMessage(1))
+    await waitFor(async () => (await inner.listRoom(ROOM)).length === 1)
+    expect(await a.events.countLiveEvents({ roomId: ROOM })).toBe(1)
+    expect(await a.events.purgeLiveEvents({ roomId: ROOM })).toBe(1)
   })
 
   test('a purge in another tab drops a 醒目留言 this tab failed to save', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      const store: LiveEventStore = {
-        ...inner,
-        putCaptured: async event => {
-          if (keyOf(event) === 1) throw new Error('quota exceeded')
-          return inner.putCaptured(event)
-        },
-      }
-      const a = await openTab({ store })
-      const b = await openTab({ store: inner })
-      a.deliver(scMessage(1))
-      await waitFor(() => a.ids().length === 1 && a.events.liveEventStorageError.value)
-      await b.events.purgeLiveEvents({ roomId: ROOM })
-      await waitFor(() => a.ids().length === 0)
-    } finally {
-      consoleError.mockRestore()
-    }
+    muteConsoleError()
+    const inner = newStore()
+    const a = await openTab({ store: failingPuts(inner, event => keyOf(event) === 1) })
+    const b = await openTab({ store: inner })
+    a.deliver(scMessage(1))
+    await waitFor(() => a.ids().length === 1 && a.events.liveEventStorageError.value)
+    await b.events.purgeLiveEvents({ roomId: ROOM })
+    await waitFor(() => a.ids().length === 0)
   })
 
   test('once storage has a 醒目留言 this tab failed to save, the stored copy wins', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      const inner = newStore()
-      let failing = true
-      const store: LiveEventStore = {
-        ...inner,
-        putCaptured: async event => {
-          if (failing) throw new Error('quota exceeded')
-          return inner.putCaptured(event)
-        },
-      }
-      const a = await openTab({ store })
-      const b = await openTab({ store: inner })
-      a.deliver(scMessage(1))
-      b.deliver(scMessage(1))
-      await waitFor(() => a.ids().length === 1 && b.ids().length === 1 && a.events.liveEventStorageError.value)
-      failing = false
-      b.events.markLiveEvents([idOf(1)], { read: true })
-      await waitFor(() => a.events.liveEvents.value[0]?.read)
-      // No longer pinned from memory: a later purge elsewhere removes it here as well.
-      await b.events.purgeLiveEvents({ roomId: ROOM, before: Date.now() + 60_000 })
-      await waitFor(() => a.ids().length === 0)
-    } finally {
-      consoleError.mockRestore()
-    }
+    muteConsoleError()
+    const inner = newStore()
+    let failing = true
+    const a = await openTab({ store: failingPuts(inner, () => failing) })
+    const b = await openTab({ store: inner })
+    a.deliver(scMessage(1))
+    b.deliver(scMessage(1))
+    await waitFor(() => a.ids().length === 1 && b.ids().length === 1 && a.events.liveEventStorageError.value)
+    failing = false
+    b.events.markLiveEvents([idOf(1)], { read: true })
+    await waitFor(() => a.events.liveEvents.value[0]?.read)
+    // No longer pinned from memory: a later purge elsewhere removes it here as well.
+    await b.events.purgeLiveEvents({ roomId: ROOM, before: Date.now() + 60_000 })
+    await waitFor(() => a.ids().length === 0)
   })
 
   test('a purge empties every tab it covers', async () => {

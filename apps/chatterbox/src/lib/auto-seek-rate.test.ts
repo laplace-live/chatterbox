@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
+  BUFFER_LOW_WINDOW_MS,
   bufferedAhead,
-  createBufferLowTracker,
+  createSlidingMin,
   decidePlaybackRate,
   findHoleSkip,
   IDLE_FAST_RATE,
@@ -122,7 +123,7 @@ describe('decidePlaybackRate', () => {
   // each burst, so every gap drained ~1 s below target into the 0.6x/0.3x/0.1x tiers.
   describe('closed loop over bursty HLS delivery', () => {
     function simulateHls(useLow: boolean): { trough: number; slowSeconds: number } {
-      const tracker = createBufferLowTracker()
+      const tracker = createSlidingMin(BUFFER_LOW_WINDOW_MS)
       let buffered = 4
       let rate = 1
       let trough = Number.POSITIVE_INFINITY
@@ -313,9 +314,9 @@ describe('findHoleSkip', () => {
   })
 })
 
-describe('createBufferLowTracker', () => {
+describe('createSlidingMin', () => {
   test('returns the lowest reading inside the window, forgetting older ones', () => {
-    const tracker = createBufferLowTracker()
+    const tracker = createSlidingMin(BUFFER_LOW_WINDOW_MS)
     expect(tracker.push(0, 2)).toBe(2)
     expect(tracker.push(1000, 1)).toBe(1)
     expect(tracker.push(2000, 3)).toBe(1)
@@ -323,7 +324,7 @@ describe('createBufferLowTracker', () => {
   })
 
   test('reset drops history', () => {
-    const tracker = createBufferLowTracker()
+    const tracker = createSlidingMin(BUFFER_LOW_WINDOW_MS)
     tracker.push(0, 0.2)
     tracker.reset()
     expect(tracker.push(100, 2)).toBe(2)

@@ -15,8 +15,11 @@ interface FakeResponse {
   body: string
 }
 
+const BLOCK_REMOVED_LOG = '[LAPLACE Chatterbox] Blacklist livestream block removed'
+
 /** fetch-hijack installed on a fake `Response.prototype`, reporting into fresh unlock signals. */
 async function loadHijack() {
+  const logs: string[] = []
   const status = {
     liveForbidUnlocked: signal(false),
     spaceBlockUnlocked: signal<SpaceBlocker | null>(null),
@@ -38,12 +41,15 @@ async function loadHijack() {
       './fans-medal-room': { applyGetInfoByUserMedal: () => {} },
       './unlock-status': status,
     },
-    { location: { hostname: 'space.bilibili.com' }, console: { log: () => {}, error: () => {} } }
+    {
+      location: { hostname: 'space.bilibili.com' },
+      console: { log: (...args: unknown[]) => logs.push(args.join(' ')), error: () => {} },
+    }
   )
   const reply = (url: string, body: unknown) => proto.json.call({ url, body: JSON.stringify(body) })
   const replyText = async (url: string, body: unknown): Promise<unknown> =>
     JSON.parse(await proto.text.call({ url, body: JSON.stringify(body) }))
-  return { status, reply, replyText }
+  return { status, reply, replyText, logs }
 }
 
 const forbidLive = (isForbid: boolean) => ({
@@ -65,6 +71,15 @@ describe('getInfoByUser', () => {
 
     await reply(GET_INFO_BY_USER, forbidLive(false))
     expect(status.liveForbidUnlocked.value).toBe(false)
+  })
+
+  test('logs a removal only when there was a 拉黑 to remove', async () => {
+    const { reply, logs } = await loadHijack()
+    await reply(GET_INFO_BY_USER, forbidLive(false))
+    expect(logs).not.toContain(BLOCK_REMOVED_LOG)
+
+    await reply(GET_INFO_BY_USER, forbidLive(true))
+    expect(logs).toContain(BLOCK_REMOVED_LOG)
   })
 
   test('the text() path flags it too', async () => {
@@ -104,5 +119,14 @@ describe('acc/info', () => {
 
     await reply(ACC_INFO, { code: 0, data: { mid: 3, silence: 0, control: 0 } })
     expect(status.spaceAccountRestored.value).toBeNull()
+  })
+
+  test('the revived 注销 profile carries the fields the space SPA reads unguarded', async () => {
+    const { reply } = await loadHijack()
+    const revived = await reply(ACC_INFO, { code: -404, message: '啥都木有' })
+
+    // As for a normal account with no notice and a hidden birthday.
+    expect(readPath(revived, 'data', 'sys_notice')).toEqual({})
+    expect(readPath(revived, 'data', 'birthday')).toBe('')
   })
 })

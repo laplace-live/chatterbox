@@ -1,8 +1,4 @@
-/**
- * Energy-VAD segmenter: turns a continuous PCM16 frame stream into speech
- * segments cut on silence, so a batch STT upload boundary never lands mid-word.
- * Pure (no DOM, no network) — frames in, segments out.
- */
+/** Pure energy-VAD segmenter: cuts PCM16 frames into speech segments on silence, so an upload never splits a word. */
 
 /** RMS is measured per sub-block; capture frames (256 ms) are too coarse to place a cut. */
 const SUB_BLOCK_MS = 64
@@ -19,17 +15,10 @@ const GATE_RATIO = 3
 /** Gate floor, so a near-silent input can't gate open. */
 const ABSOLUTE_MIN_RMS = 0.004
 /**
- * Noise floor snaps down to any new minimum and creeps up ~0.4%/sub-block (e-fold
- * ≈ 16 s). Tracked in every state: an EMA gated on "not speaking" would latch
- * forever the first time sustained background audio tripped the gate.
+ * Noise floor snaps down to any new minimum and creeps up ~0.4%/sub-block (e-fold ≈ 16 s) in every state: a floor
+ * frozen while "speaking" would latch forever once sustained background audio tripped the gate.
  */
 const FLOOR_RISE_PER_BLOCK = 0.004
-
-export interface VadSegmenterOptions {
-  sampleRate: number
-  /** Called with one closed segment of mono s16le PCM. */
-  onSegment: (samples: Int16Array) => void
-}
 
 export interface VadSegmenter {
   /** Feed one capture frame. */
@@ -58,8 +47,9 @@ function concat(blocks: Int16Array[], total: number): Int16Array {
   return out
 }
 
-export function createVadSegmenter(opts: VadSegmenterOptions): VadSegmenter {
-  const perMs = opts.sampleRate / 1000
+/** Cut mono s16le PCM at `sampleRate` into speech segments, each handed to `onSegment`. */
+export function createVadSegmenter(sampleRate: number, onSegment: (samples: Int16Array) => void): VadSegmenter {
+  const perMs = sampleRate / 1000
   const subBlockSamples = Math.max(1, Math.round(SUB_BLOCK_MS * perMs))
   const preRollBlocks = Math.ceil(PRE_ROLL_MS / SUB_BLOCK_MS)
   const silenceCloseSamples = SILENCE_CLOSE_MS * perMs
@@ -83,7 +73,7 @@ export function createVadSegmenter(opts: VadSegmenterOptions): VadSegmenter {
 
   const emit = (minSamples: number): void => {
     if (speechSamples >= minSamples && segmentSamples > 0) {
-      opts.onSegment(concat(segment, segmentSamples))
+      onSegment(concat(segment, segmentSamples))
     }
     segment = []
     segmentSamples = 0

@@ -90,11 +90,5 @@ function parseRequest(raw: unknown): RelayRequest | null {
 
 /** Read a bridge's pending requests; null when missing or malformed. */
 export function readRelayRequests(raw: unknown): RelayRequest[] | null {
-  if (!Array.isArray(raw)) return null
-  const requests: RelayRequest[] = []
-  for (const value of raw) {
-    const request = parseRequest(value)
-    if (request) requests.push(request)
-  }
-  return requests
+  return Array.isArray(raw) ? raw.map(parseRequest).filter(request => request !== null) : null
 }

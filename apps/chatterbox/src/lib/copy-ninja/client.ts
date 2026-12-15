@@ -13,6 +13,7 @@ import { appendLog } from '../log'
 import { isTabHidden } from '../page-visibility'
 import { onDanmakuSent } from '../send-queue'
 import { cachedRoomId } from '../store'
+import { errorMessage } from '../utils'
 import { VERSION } from '../version'
 import { cancelPendingCopies, handleFollow, handleMirrorAction, resetMirror } from './mirror'
 import {
@@ -96,11 +97,10 @@ function handleMessage(msg: ServerMessage): void {
   }
 }
 
-/** Why a close is fatal (no retry until settings change), or null to keep retrying. */
-function fatalCloseReason(code: number): string | null {
-  if (code === CloseCode.UNAUTHORIZED) return '令牌错误，请检查令牌设置'
-  if (code === CloseCode.PROTOCOL_MISMATCH) return '脚本与 kakashi-server 版本不兼容，请更新两者到最新版'
-  return null
+/** Close codes that are fatal (no retry until settings change), with the reason shown; any other code retries. */
+const FATAL_CLOSE_REASONS: Partial<Record<number, string>> = {
+  [CloseCode.UNAUTHORIZED]: '令牌错误，请检查令牌设置',
+  [CloseCode.PROTOCOL_MISMATCH]: '脚本与 kakashi-server 版本不兼容，请更新两者到最新版',
 }
 
 function connect(id: number, uid: string, uname: string): void {
@@ -110,7 +110,7 @@ function connect(id: number, uid: string, uname: string): void {
     ws = new WebSocket(copyNinjaServerUrl.value)
   } catch (err) {
     copyNinjaStatus.value = 'error'
-    copyNinjaStatusDetail.value = `服务器地址无效：${err instanceof Error ? err.message : String(err)}`
+    copyNinjaStatusDetail.value = `服务器地址无效：${errorMessage(err)}`
     return
   }
   socket = ws
@@ -144,7 +144,7 @@ function connect(id: number, uid: string, uname: string): void {
     copyNinjaRoster.value = []
     copyNinjaMasterRoomId.value = null
     cancelPendingCopies()
-    const fatal = fatalCloseReason(e.code)
+    const fatal = FATAL_CLOSE_REASONS[e.code]
     if (fatal) {
       copyNinjaStatus.value = 'error'
       copyNinjaStatusDetail.value = fatal
@@ -176,27 +176,24 @@ export function startCopyNinja(): void {
   const onVisibility = () => {
     pageVisible.value = !isTabHidden()
   }
+  // Untracked while stopped, so the tab may have been hidden or shown since.
+  onVisibility()
   document.addEventListener('visibilitychange', onVisibility)
-  disposers.push(() => document.removeEventListener('visibilitychange', onVisibility))
-
-  disposers.push(effect(() => send({ type: 'presence', ...presence() })))
-
-  // A pause synced from another tab of this account must stop this tab's queue and rewrites too.
-  disposers.push(
+  disposers = [
+    () => document.removeEventListener('visibilitychange', onVisibility),
+    effect(() => send({ type: 'presence', ...presence() })),
+    // A pause synced from another tab of this account must stop this tab's queue and rewrites too.
     effect(() => {
       if (copyNinjaPaused.value) cancelPendingCopies()
-    })
-  )
-
-  disposers.push(
+    }),
     onDanmakuSent(sent => {
       if (!isActionSource(sent.source) || copyNinjaEffectiveRole.value !== 'master') return
       send({
         type: 'action',
         action: { kind: 'danmaku', roomId: sent.roomId, text: sent.message, source: sent.source },
       })
-    })
-  )
+    }),
+  ]
 
   void fetchSelfUname().then(name => connect(id, uid, name ?? uid))
 }

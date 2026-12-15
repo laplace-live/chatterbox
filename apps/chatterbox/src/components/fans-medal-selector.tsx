@@ -1,6 +1,7 @@
 import { useSignal } from '@preact/signals'
 import { IconAward, IconBroadcast, IconExternalLink, IconRefresh, IconUser, IconX } from '@tabler/icons-preact'
 import { cn } from 'cn'
+import type { ComponentChildren } from 'preact'
 
 import type { FansMedal } from '../types'
 
@@ -29,8 +30,6 @@ import { ScrollArea } from './ui/scroll-area'
 const MEDAL_CENTER_URL = 'https://link.bilibili.com/p/center/index#/user-center/wearing-center/my-medal'
 const HEADER_ICON_CLASS =
   'm-0 flex size-6 cursor-pointer items-center justify-center rounded border border-solid border-ga3 bg-transparent p-0 text-ga6 transition hover:bg-ga2 disabled:cursor-not-allowed disabled:opacity-50'
-const ROW_LINK_CLASS =
-  'flex size-5 shrink-0 items-center justify-center rounded text-ga5 no-underline transition hover:bg-ga2 hover:text-brand'
 
 /**
  * Fans medal button with a classic Bilibili-style switcher popover. The badge comes from B站's own
@@ -57,11 +56,8 @@ export function FansMedalSelector() {
 
   const handleOpenChange = (next: boolean) => {
     open.value = next
-    if (next) {
-      refreshFansMedalSwitcher()
-    } else {
-      query.value = ''
-    }
+    if (next) refreshFansMedalSwitcher()
+    else query.value = ''
   }
 
   const handleListScroll = (e: { currentTarget: HTMLElement }) => {
@@ -196,7 +192,7 @@ export function FansMedalSelector() {
           ) : (
             <div class='flex flex-col gap-1'>
               {filtered.map(medal => {
-                const isRoomMedal = streamerUid !== null && medal.targetId === streamerUid
+                const isRoomMedal = medal.targetId === streamerUid
                 const isWorn = isSameFansMedal(weared, medal)
                 const isDisplayedHere = isSameFansMedal(displayed, medal)
                 const isBusy = actingId === medal.medalId
@@ -238,28 +234,14 @@ export function FansMedalSelector() {
                       </div>
                     </button>
                     {medal.targetId > 0 && (
-                      <a
-                        href={`https://space.bilibili.com/${medal.targetId}`}
-                        target='_blank'
-                        rel='noopener'
-                        title={`${streamer} 的空间`}
-                        aria-label={`${streamer} 的空间`}
-                        class={ROW_LINK_CLASS}
-                      >
+                      <RowLink href={`https://space.bilibili.com/${medal.targetId}`} label={`${streamer} 的空间`}>
                         <IconUser size={13} aria-hidden='true' />
-                      </a>
+                      </RowLink>
                     )}
                     {medal.roomId > 0 && (
-                      <a
-                        href={`https://live.bilibili.com/${medal.roomId}`}
-                        target='_blank'
-                        rel='noopener'
-                        title={`${streamer} 的直播间`}
-                        aria-label={`${streamer} 的直播间`}
-                        class={ROW_LINK_CLASS}
-                      >
+                      <RowLink href={`https://live.bilibili.com/${medal.roomId}`} label={`${streamer} 的直播间`}>
                         <IconBroadcast size={13} aria-hidden='true' />
-                      </a>
+                      </RowLink>
                     )}
                   </div>
                 )
@@ -270,5 +252,21 @@ export function FansMedalSelector() {
         </ScrollArea>
       </PopoverContent>
     </Popover>
+  )
+}
+
+/** Icon link out of a medal row, opening in a new tab. */
+function RowLink({ href, label, children }: { href: string; label: string; children: ComponentChildren }) {
+  return (
+    <a
+      href={href}
+      target='_blank'
+      rel='noopener'
+      title={label}
+      aria-label={label}
+      class='flex size-5 shrink-0 items-center justify-center rounded text-ga5 no-underline transition hover:bg-ga2 hover:text-brand'
+    >
+      {children}
+    </a>
   )
 }

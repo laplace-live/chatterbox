@@ -1,18 +1,16 @@
 import { describe, expect, it, mock } from 'bun:test'
 import * as signals from '@preact/signals'
 
+import { loadWithMocks } from '../testing/load-with-mocks'
 import * as utils from './utils'
 import * as wrap from './wrap'
 
-const source = await Bun.file(new URL('./normal-send.ts', import.meta.url)).text()
-let moduleId = 0
-
-/** Fresh normal-send module whose LLM reports `llmGap`; store, LLM and log are stubbed through globalThis. */
+/** Fresh normal-send module whose LLM reports `llmGap`; store, LLM and log are stubbed. */
 async function loadNormalSend(llmGap: string | null) {
   const polishWithLlm = mock(async (_feature: string, text: string) => `${text}～`)
   const logs: string[] = []
   const fasongText = signals.signal('主播好')
-  const dependencies: Record<string, unknown> = {
+  const mod = await loadWithMocks<typeof import('./normal-send')>(new URL('./normal-send.ts', import.meta.url), {
     '@preact/signals': signals,
     './ai-evasion': {},
     './api': {},
@@ -25,24 +23,8 @@ async function loadNormalSend(llmGap: string | null) {
     './store': { fasongText, normalSendYolo: signals.signal(false) },
     './utils': utils,
     './wrap': wrap,
-  }
-  const key = `__normalSendTest${++moduleId}`
-  Reflect.set(globalThis, key, { dependencies })
-  // Transpile first so type-only specifiers are gone before the imports are swapped.
-  const js = new Bun.Transpiler({ loader: 'ts' })
-    .transformSync(source)
-    .replace(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?/g, (_match, names, path) => {
-      if (!(path in dependencies)) throw new Error(`Unmocked import: ${path}`)
-      return `const {${names}} = globalThis[${JSON.stringify(key)}].dependencies[${JSON.stringify(path)}];`
-    })
-  try {
-    const mod: typeof import('./normal-send') = await import(
-      `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
-    )
-    return { mod, polishWithLlm, logs, fasongText }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  })
+  return { mod, polishWithLlm, logs, fasongText }
 }
 
 function enter(mods: { altKey?: boolean; shiftKey?: boolean; isComposing?: boolean } = {}) {

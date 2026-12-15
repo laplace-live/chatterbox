@@ -3,6 +3,7 @@ import { DEFAULT_SERVER_URL } from '@laplace.live/kakashi-protocol'
 import { computed, signal } from '@preact/signals'
 
 import { gmSignal } from '../gm-signal'
+import { isRecord } from '../utils'
 
 /** Display names for master send sources (copy toggles, logs). */
 export const SOURCE_LABELS: Record<ActionSource, string> = {
@@ -23,9 +24,9 @@ export const copyNinjaEnabled = gmSignal('copyNinjaEnabled', false, SYNC)
 export const copyNinjaServerUrl = gmSignal('copyNinjaServerUrl', DEFAULT_SERVER_URL, SYNC)
 export const copyNinjaToken = gmSignal('copyNinjaToken', '', SYNC)
 // Keyed by uid so importing one profile's settings into another account can't clone a master; unset = mirror.
-export const copyNinjaRoles = gmSignal<Record<string, Role>>('copyNinjaRoles', {}, SYNC)
+const copyNinjaRoles = gmSignal<Partial<Record<string, Role>>>('copyNinjaRoles', {}, SYNC)
 // Mirror-side: which master sources this account copies (unset = copy).
-export const copyNinjaSources = gmSignal<Partial<Record<ActionSource, boolean>>>('copyNinjaSources', {}, SYNC)
+const copyNinjaSources = gmSignal<Partial<Record<ActionSource, boolean>>>('copyNinjaSources', {}, SYNC)
 // Mirror-side decay: % of master actions to ignore, plus a random delay so copies don't land together.
 export const copyNinjaDropPercent = gmSignal('copyNinjaDropPercent', 0, SYNC)
 export const copyNinjaDelayMinSec = gmSignal('copyNinjaDelayMinSec', 1, SYNC)
@@ -52,17 +53,22 @@ export const copyNinjaKnownUids = signal<ReadonlySet<string>>(new Set())
 /** Master-side: latest copy result per mirror uid. */
 export const copyNinjaResults = signal<Record<string, Pick<ResultMessage, 'status' | 'detail'>>>({})
 
-/** Role this account claims; mirrors by default. */
+/** `map` if it is a plain object, else empty: hand-edited or imported settings can hold anything, `null` included. */
+function storedMap<T extends object>(map: T): Partial<T> {
+  return isRecord(map) && !Array.isArray(map) ? map : {}
+}
+
+/** Role this account claims; mirror unless `master` is stored, so a hand-edited role can't fail the hello. */
 export const copyNinjaClaimedRole = computed<Role>(() => {
   const uid = copyNinjaSelfUid.value
-  return (uid && copyNinjaRoles.value[uid]) || 'mirror'
+  return uid && storedMap(copyNinjaRoles.value)[uid] === 'master' ? 'master' : 'mirror'
 })
 
 /** Claim `role` for this account; mirror is stored as no entry. */
 export function setClaimedRole(role: Role): void {
   const uid = copyNinjaSelfUid.value
   if (!uid) return
-  const { [uid]: _, ...rest } = copyNinjaRoles.value
+  const { [uid]: _, ...rest } = storedMap(copyNinjaRoles.value)
   copyNinjaRoles.value = role === 'master' ? { ...rest, [uid]: role } : rest
 }
 
@@ -86,5 +92,10 @@ export function rememberMembers(members: readonly Member[]): void {
 
 /** Whether this mirror copies `source`. */
 export function isCopySourceEnabled(source: ActionSource): boolean {
-  return copyNinjaSources.value[source] ?? true
+  return storedMap(copyNinjaSources.value)[source] ?? true
+}
+
+/** Set whether this mirror copies `source`. */
+export function setCopySourceEnabled(source: ActionSource, enabled: boolean): void {
+  copyNinjaSources.value = { ...storedMap(copyNinjaSources.value), [source]: enabled }
 }

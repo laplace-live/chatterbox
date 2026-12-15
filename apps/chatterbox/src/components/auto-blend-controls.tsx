@@ -1,8 +1,9 @@
+import type { Signal } from '@preact/signals'
 import { cn } from 'cn'
 
 import { autoBlendStatus, CANDIDATE_LIMIT, decisionPending } from '../lib/auto-blend'
 import { autoBlendDecisionEnabled, describeDecisionGap, settingsDecisionOpen } from '../lib/decision-settings'
-import { describeLlmGap, isLlmApiConfigured } from '../lib/llm-tasks'
+import { isLlmReady } from '../lib/llm-tasks'
 import {
   activeTab,
   autoBlendAvoidRepeat,
@@ -18,31 +19,29 @@ import {
   autoBlendUseReplacements,
   autoBlendWindowSec,
   autoBlendYolo,
-  cachedRoomId,
   llmActivePromptAutoBlend,
   llmPromptsAutoBlend,
   persistAutoBlendState,
 } from '../lib/store'
 import { DecisionPresetSelect } from './decision-preset-select'
-import { PromptPicker } from './prompt-picker'
+import { persistRoomStateCheckbox, yoloControls } from './send-panel-controls'
 import { AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Input } from './ui/input'
 import { Label } from './ui/label'
 
+/** Number field bound to `setting`, clamping input into `[min, max]`. */
 function NumberInput({
-  value,
+  setting,
   min,
   max,
   disabled,
-  onChange,
 }: {
-  value: number
+  setting: Signal<number>
   min: number
   max?: number
   disabled?: boolean
-  onChange: (n: number) => void
 }) {
   return (
     <Input
@@ -50,14 +49,14 @@ function NumberInput({
       autocomplete='off'
       min={String(min)}
       max={max !== undefined ? String(max) : undefined}
-      className={'w-14'}
-      value={value}
+      className='w-14'
+      value={setting.value}
       disabled={disabled}
       onInput={e => {
         let v = parseInt(e.currentTarget.value, 10)
         if (Number.isNaN(v) || v < min) v = min
         if (max !== undefined && v > max) v = max
-        onChange(v)
+        setting.value = v
       }}
     />
   )
@@ -121,10 +120,7 @@ export function AutoBlendControls() {
     autoBlendEnabled.value = !autoBlendEnabled.value
   }
 
-  // Picker shows whenever API is configured and any draft exists, even if the active one is empty, so the user can recover by switching drafts.
-  const llmGap = describeLlmGap('autoBlend')
-  const llmReady = llmGap === null
-  const showPromptPicker = isLlmApiConfigured() && llmPromptsAutoBlend.value.length > 0
+  const llmReady = isLlmReady('autoBlend')
   const decisionGap = autoBlendDecisionEnabled.value ? describeDecisionGap() : null
 
   return (
@@ -144,28 +140,12 @@ export function AutoBlendControls() {
           <Button variant={autoBlendEnabled.value ? 'destructive' : 'default'} size='sm' onClick={toggleEnabled}>
             {autoBlendEnabled.value ? '停止融入' : '开始融入'}
           </Button>
-          <Button
-            variant={autoBlendYolo.value ? 'default' : 'outline'}
-            size='sm'
-            disabled={!llmReady}
-            onClick={() => {
-              autoBlendYolo.value = !autoBlendYolo.value
-            }}
-          >
-            YOLO
-          </Button>
-          {showPromptPicker && (
-            // Inline hot-swap of the active 自动融入 prompt; authoring/reordering still lives in Settings.
-            <PromptPicker
-              className='min-w-10 truncate'
-              title='切换 YOLO 使用的自动融入提示词'
-              prompts={llmPromptsAutoBlend.value}
-              activeIndex={llmActivePromptAutoBlend.value}
-              onActiveIndexChange={v => {
-                llmActivePromptAutoBlend.value = v
-              }}
-              previewGraphemes={16}
-            />
+          {yoloControls(
+            autoBlendYolo,
+            llmReady,
+            llmPromptsAutoBlend,
+            llmActivePromptAutoBlend,
+            '切换 YOLO 使用的自动融入提示词'
           )}
         </div>
 
@@ -176,86 +156,39 @@ export function AutoBlendControls() {
             !autoBlendEnabled.value && 'text-ga4'
           )}
         >
-          <Label className={'inline-flex items-center gap-1'}>
+          <Label className='inline-flex items-center gap-1'>
             触发：
-            <NumberInput
-              value={autoBlendUniqueUsers.value}
-              min={1}
-              onChange={v => {
-                autoBlendUniqueUsers.value = v
-              }}
-            />
+            <NumberInput setting={autoBlendUniqueUsers} min={1} />
           </Label>
-          <Label className={'inline-flex items-center gap-1'}>
+          <Label className='inline-flex items-center gap-1'>
             人在
-            <NumberInput
-              value={autoBlendWindowSec.value}
-              min={3}
-              onChange={v => {
-                autoBlendWindowSec.value = v
-              }}
-            />
+            <NumberInput setting={autoBlendWindowSec} min={3} />
           </Label>
-          <Label className={'inline-flex items-center gap-1'}>
+          <Label className='inline-flex items-center gap-1'>
             秒内重复
-            <NumberInput
-              value={autoBlendMinOccurrences.value}
-              min={autoBlendUniqueUsers.value}
-              onChange={v => {
-                autoBlendMinOccurrences.value = v
-              }}
-            />
-            次
+            <NumberInput setting={autoBlendMinOccurrences} min={autoBlendUniqueUsers.value} />次
           </Label>
 
-          <Label className={'inline-flex items-center gap-1'}>
+          <Label className='inline-flex items-center gap-1'>
             自动融入冷却
-            <NumberInput
-              value={autoBlendCooldownSec.value}
-              min={4}
-              disabled={autoBlendCooldownAuto.value}
-              onChange={v => {
-                autoBlendCooldownSec.value = v
-              }}
-            />
-            秒
+            <NumberInput setting={autoBlendCooldownSec} min={4} disabled={autoBlendCooldownAuto.value} />秒
           </Label>
         </div>
 
         <div class='my-2 flex flex-wrap gap-2'>
-          <Checkbox
-            id='autoBlendUseReplacements'
-            checked={autoBlendUseReplacements.value}
-            onInput={e => {
-              autoBlendUseReplacements.value = e.currentTarget.checked
-            }}
-            label='应用替换规则'
-          />
-          <Checkbox
-            id='autoBlendCooldownAuto'
-            checked={autoBlendCooldownAuto.value}
-            onInput={e => {
-              autoBlendCooldownAuto.value = e.currentTarget.checked
-            }}
-            label='自动冷却（按弹幕速率）'
-          />
+          <Checkbox id='autoBlendUseReplacements' bind={autoBlendUseReplacements} label='应用替换规则' />
+          <Checkbox id='autoBlendCooldownAuto' bind={autoBlendCooldownAuto} label='自动冷却（按弹幕速率）' />
           <Checkbox
             id='autoBlendAvoidRepeat'
-            checked={autoBlendAvoidRepeat.value}
-            onInput={e => {
-              autoBlendAvoidRepeat.value = e.currentTarget.checked
-            }}
+            bind={autoBlendAvoidRepeat}
             label={
               <span class='inline-flex items-center gap-1'>
                 不重复最近
                 <NumberInput
-                  value={autoBlendAvoidRepeatCount.value}
+                  setting={autoBlendAvoidRepeatCount}
                   min={1}
                   max={50}
                   disabled={!autoBlendAvoidRepeat.value}
-                  onChange={v => {
-                    autoBlendAvoidRepeatCount.value = v
-                  }}
                 />
                 次自动发送
               </span>
@@ -263,50 +196,24 @@ export function AutoBlendControls() {
           />
           <Checkbox
             id='autoBlendRandomDrop'
-            checked={autoBlendRandomDrop.value}
-            onInput={e => {
-              autoBlendRandomDrop.value = e.currentTarget.checked
-            }}
+            bind={autoBlendRandomDrop}
             label={
               <span class='inline-flex items-center gap-1'>
                 <NumberInput
-                  value={autoBlendRandomDropPercent.value}
+                  setting={autoBlendRandomDropPercent}
                   min={1}
                   max={100}
                   disabled={!autoBlendRandomDrop.value}
-                  onChange={v => {
-                    autoBlendRandomDropPercent.value = v
-                  }}
                 />
                 % 的概率丢弃命中弹幕
               </span>
             }
           />
-          <Checkbox
-            id='persistAutoBlendState'
-            disabled={cachedRoomId.value === null}
-            checked={cachedRoomId.value !== null && !!persistAutoBlendState.value[String(cachedRoomId.value)]}
-            onInput={e => {
-              const roomId = cachedRoomId.value
-              if (roomId === null) return
-              persistAutoBlendState.value = {
-                ...persistAutoBlendState.value,
-                [String(roomId)]: e.currentTarget.checked,
-              }
-            }}
-            label='保持当前直播间自动融入开关状态'
-          />
+          {persistRoomStateCheckbox('persistAutoBlendState', persistAutoBlendState, '保持当前直播间自动融入开关状态')}
         </div>
 
         <div class='my-2 flex flex-col gap-2'>
-          <Checkbox
-            id='autoBlendDecisionEnabled'
-            label='决策模型判断是否发送'
-            checked={autoBlendDecisionEnabled.value}
-            onInput={e => {
-              autoBlendDecisionEnabled.value = e.currentTarget.checked
-            }}
-          />
+          <Checkbox id='autoBlendDecisionEnabled' label='决策模型判断是否发送' bind={autoBlendDecisionEnabled} />
           {autoBlendDecisionEnabled.value && (
             <>
               <div class='flex flex-wrap items-center gap-2'>

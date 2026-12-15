@@ -12,7 +12,7 @@
   --color-bg1: var(--bg1, #fff);
   --color-bg2: var(--bg2, #f5f5f5);
 
-  /* App-specific accents currently hard-coded in inline styles. */
+  /* App-specific accents. */
   --color-brand: #36a185;
   --color-danger: #d44;
   --color-link: #288bb8;

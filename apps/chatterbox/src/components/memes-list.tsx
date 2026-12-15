@@ -2,13 +2,14 @@ import type { LaplaceInternal } from '@laplace.live/internal'
 import { useSignal } from '@preact/signals'
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks'
 
-import { ensureRoomId, getCsrfToken } from '../lib/api'
+import { ensureRoomId } from '../lib/api'
 import { BASE_URL } from '../lib/const'
 import { appendLog } from '../lib/log'
+import { runManualSend } from '../lib/normal-send'
 import { applyReplacements } from '../lib/replacement'
 import { enqueueDanmaku, SendPriority } from '../lib/send-queue'
 import { cachedStreamerUid, danmakuMaxUnits, memesEnabled, memesPanelOpen, msgSendInterval } from '../lib/store'
-import { buildMemeContributeUrl, processDanmakuMessages } from '../lib/utils'
+import { buildMemeContributeUrl, errorMessage, processDanmakuMessages } from '../lib/utils'
 import { AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
@@ -19,8 +20,12 @@ import { Separator } from './ui/separator'
 
 type MemeSortBy = NonNullable<LaplaceInternal.HTTPS.Workers.MemeListQuery['sortBy']>
 
-const MEME_SORT_OPTIONS: Set<string> = new Set<MemeSortBy>(['lastCopiedAt', 'copyCount', 'createdAt'])
-const isMemeSortBy = (v: string): v is MemeSortBy => MEME_SORT_OPTIONS.has(v)
+const MEME_SORT_LABELS: Record<MemeSortBy, string> = {
+  lastCopiedAt: '最近使用',
+  copyCount: '最多复制',
+  createdAt: '最新添加',
+}
+const isMemeSortBy = (v: string): v is MemeSortBy => Object.hasOwn(MEME_SORT_LABELS, v)
 
 const TAG_COLORS: Record<string, string> = {
   red: '#ef4444',
@@ -70,48 +75,34 @@ async function reportMemeCopy(memeId: number): Promise<number | null> {
 
 function MemeItem({
   meme,
-  onUpdateCount,
+  onCopied,
   onTagClick,
 }: {
   meme: LaplaceInternal.HTTPS.Workers.MemeWithUser
-  onUpdateCount: (id: number, count: number) => void
+  onCopied: (id: number) => Promise<void>
   onTagClick: (tagName: string) => void
 }) {
   const copyLabel = useSignal('复制')
 
-  const handleSend = async () => {
-    try {
-      const roomId = await ensureRoomId()
-      const csrfToken = getCsrfToken()
-      if (!csrfToken) {
-        appendLog('❌ 未找到登录信息，请先登录 Bilibili')
-        return
-      }
+  const handleSend = () =>
+    runManualSend(async (roomId, csrfToken) => {
       const processed = applyReplacements(meme.content)
       const wasReplaced = meme.content !== processed
       const segments = processDanmakuMessages(processed, danmakuMaxUnits.value)
       const total = segments.length
 
-      for (let i = 0; i < total; i++) {
-        const segment = segments[i]
+      for (const [i, segment] of segments.entries()) {
         const result = await enqueueDanmaku(segment, roomId, csrfToken, SendPriority.MANUAL, 'meme')
         const label = total > 1 ? `烂梗 [${i + 1}/${total}]` : '烂梗'
         const display = wasReplaced && total === 1 ? `${meme.content} → ${segment}` : segment
 
         appendLog(result, label, display)
 
-        if (i < total - 1) {
-          await new Promise(r => setTimeout(r, msgSendInterval.value * 1000))
-        }
+        if (i < total - 1) await new Promise(r => setTimeout(r, msgSendInterval.value * 1000))
       }
 
-      const newCount = await reportMemeCopy(meme.id)
-      if (newCount !== null) onUpdateCount(meme.id, newCount)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      appendLog(`🔴 发送出错：${msg}`)
-    }
-  }
+      await onCopied(meme.id)
+    })
 
   const handleCopy = async () => {
     try {
@@ -124,8 +115,7 @@ function MemeItem({
     setTimeout(() => {
       copyLabel.value = '复制'
     }, 1500)
-    const newCount = await reportMemeCopy(meme.id)
-    if (newCount !== null) onUpdateCount(meme.id, newCount)
+    await onCopied(meme.id)
   }
 
   return (
@@ -135,7 +125,7 @@ function MemeItem({
         {meme.tags.length > 0 && (
           <div class='mb-[.2em] flex flex-wrap gap-[.2em]'>
             {meme.tags.map(tag => {
-              const bgColor = (tag.color && TAG_COLORS[tag.color]) ?? '#888'
+              const bgColor = tag.color && Object.hasOwn(TAG_COLORS, tag.color) ? TAG_COLORS[tag.color] : '#888'
               return (
                 <Button
                   type='button'
@@ -168,13 +158,13 @@ function MemeItem({
         <Button size='sm' variant='outline' title='复制到剪贴板' onClick={() => void handleCopy()}>
           {copyLabel.value}
         </Button>
-        {meme.copyCount > 0 && <span class={'text-[10px] text-ga6'}>{meme.copyCount}次</span>}
+        {meme.copyCount > 0 && <span class='text-[10px] text-ga6'>{meme.copyCount}次</span>}
       </div>
     </div>
   )
 }
 
-const MEME_RELOAD_INTERVAL = 1000 * 60 * 5 // 5 minutes
+const MEME_RELOAD_INTERVAL = 5 * 60_000
 
 export function MemesList() {
   const memes = useSignal<LaplaceInternal.HTTPS.Workers.MemeWithUser[]>([])
@@ -190,8 +180,7 @@ export function MemesList() {
     const el = containerRef.current
     if (!el) return
     const map = new Map<number, DOMRect>()
-    for (let i = 0; i < el.children.length; i++) {
-      const child = el.children[i]
+    for (const child of el.children) {
       if (!(child instanceof HTMLElement)) continue
       const id = Number(child.dataset.memeId)
       if (!Number.isNaN(id)) map.set(id, child.getBoundingClientRect())
@@ -219,8 +208,7 @@ export function MemesList() {
       status.value = `${data.length} 条`
       memes.value = data
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      status.value = `加载失败: ${msg}`
+      status.value = `加载失败: ${errorMessage(err)}`
       isError.value = true
     } finally {
       if (!silent) loading.value = false
@@ -233,8 +221,7 @@ export function MemesList() {
     if (!el || old.size === 0) return
     prevRectsRef.current = new Map()
 
-    for (let i = 0; i < el.children.length; i++) {
-      const node = el.children[i]
+    for (const node of el.children) {
       if (!(node instanceof HTMLElement)) continue
       const id = Number(node.dataset.memeId)
       const prev = old.get(id)
@@ -253,8 +240,10 @@ export function MemesList() {
     }
   }, [memes.value])
 
-  // Optimistically re-sort after copy/send instead of waiting for the next poll.
-  const updateCount = (id: number, count: number) => {
+  // Report a copy or send, then re-sort optimistically instead of waiting for the next poll.
+  const recordCopy = async (id: number) => {
+    const count = await reportMemeCopy(id)
+    if (count === null) return
     capturePositions()
     const now = new Date().toISOString()
     const updated = memes.value.map(m => (m.id === id ? { ...m, copyCount: count, lastCopiedAt: now } : m))
@@ -279,6 +268,8 @@ export function MemesList() {
     return () => clearInterval(timer)
   }, [sortBy.value, memesEnabled.value])
 
+  const q = filterText.value.trim().toLowerCase()
+
   return (
     <>
       <AccordionItem
@@ -292,15 +283,7 @@ export function MemesList() {
       {memesPanelOpen.value && (
         <>
           <div class='my-2 flex flex-wrap items-center gap-x-2'>
-            <Checkbox
-              id='memesEnabled'
-              checked={memesEnabled.value}
-              onInput={e => {
-                memesEnabled.value = e.currentTarget.checked
-              }}
-              title='开启后才会向云端发起请求'
-              label='开启烂梗库'
-            />
+            <Checkbox id='memesEnabled' bind={memesEnabled} title='开启后才会向云端发起请求' label='开启烂梗库' />
             <NativeSelect
               value={sortBy.value}
               disabled={!memesEnabled.value}
@@ -309,9 +292,11 @@ export function MemesList() {
                 if (isMemeSortBy(v)) sortBy.value = v
               }}
             >
-              <option value='lastCopiedAt'>最近使用</option>
-              <option value='copyCount'>最多复制</option>
-              <option value='createdAt'>最新添加</option>
+              {Object.entries(MEME_SORT_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
             </NativeSelect>
             <Button
               variant='outline'
@@ -348,14 +333,11 @@ export function MemesList() {
             className='-mx-2.5 max-h-60 px-2.5'
           >
             {memes.value
-              .filter(m => {
-                const q = filterText.value.trim().toLowerCase()
-                if (!q) return true
-                if (m.content.toLowerCase().includes(q)) return true
-                return m.tags.some(t => t.name.toLowerCase().includes(q))
-              })
+              .filter(
+                m => !q || m.content.toLowerCase().includes(q) || m.tags.some(t => t.name.toLowerCase().includes(q))
+              )
               .map(meme => (
-                <MemeItem key={meme.id} meme={meme} onUpdateCount={updateCount} onTagClick={handleTagClick} />
+                <MemeItem key={meme.id} meme={meme} onCopied={recordCopy} onTagClick={handleTagClick} />
               ))}
           </ScrollArea>
         </>

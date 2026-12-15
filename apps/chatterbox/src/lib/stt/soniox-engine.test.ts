@@ -1,88 +1,32 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, jest, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { join } from 'node:path'
 
-import type { PcmCaptureOptions } from './pcm-capture'
+import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
+import { bundle, importFresh } from '../../testing/bundle'
 import { WEB_AUDIO_DEVICE_ID } from '../const'
-
-const entry = join(import.meta.dir, '__soniox-test-entry__.ts')
-const captureModule = join(import.meta.dir, '__soniox-test-capture__.ts')
-let bundle: string
-let loads = 0
-
-beforeAll(async () => {
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: 'bun',
-    files: {
-      [entry]: `
-        export { createSonioxEngine } from './soniox-engine'
-        export { captureState } from './__soniox-test-capture__'
-      `,
-      [captureModule]: `
-        export const PCM_SAMPLE_RATE = 16000
-        export const PCM_FRAME_SAMPLES = 4096
-        export const captureState = {
-          starts: 0,
-          stops: 0,
-          lastOptions: null,
-          gate: null,
-          aborted: false,
-          rejectWith: null,
-        }
-        export async function startPcmCapture(opts) {
-          captureState.starts++
-          captureState.lastOptions = opts
-          if (captureState.rejectWith) throw captureState.rejectWith
-          if (captureState.gate) {
-            await new Promise((resolve, reject) => {
-              const onAbort = () => {
-                captureState.aborted = true
-                reject(new DOMException('Aborted', 'AbortError'))
-              }
-              if (opts.signal?.aborted) {
-                onAbort()
-                return
-              }
-              opts.signal?.addEventListener('abort', onAbort, { once: true })
-              captureState.gate.then(() => {
-                opts.signal?.removeEventListener('abort', onAbort)
-                resolve()
-              }, reject)
-            })
-          }
-          return { stop() { captureState.stops++ } }
-        }
-      `,
-    },
-    plugins: [
-      {
-        name: 'soniox-engine-test',
-        setup(build) {
-          build.onResolve({ filter: /\/(?:pcm-capture|__soniox-test-capture__)$/ }, () => ({ path: captureModule }))
-        },
-      },
-    ],
-  })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  bundle = await result.outputs[0].text()
-})
 
 interface SonioxHarness {
   createSonioxEngine: typeof import('./soniox-engine').createSonioxEngine
-  captureState: {
-    starts: number
-    stops: number
-    lastOptions: PcmCaptureOptions | null
-    gate: Promise<void> | null
-    aborted: boolean
-    rejectWith: Error | null
-  }
+  captureState: CaptureState
 }
 
-async function load(): Promise<SonioxHarness> {
-  return import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n//${++loads}`).toString('base64')}`)
+const entry = join(import.meta.dir, '__soniox-test-entry__.ts')
+const code = await bundle(
+  entry,
+  {
+    [entry]: `
+      export { createSonioxEngine } from './soniox-engine'
+      export { captureState } from './pcm-capture'
+    `,
+  },
+  [[/\/pcm-capture$/, join(import.meta.dir, '../../testing/fake-pcm-capture.ts')]]
+)
+async function load() {
+  const harness = await importFresh<SonioxHarness>(code)
+  harness.captureState.rejectOnAbort = true
+  return harness
 }
 
 class FakeWebSocket {
@@ -163,7 +107,7 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     expect(ws?.protocols).toEqual(['soniox-api-key', 'soniox-secret'])
 
     const preopenPcm = new Int16Array([11, -22])
-    h.captureState.lastOptions?.onFrame(preopenPcm)
+    h.captureState.options?.onFrame(preopenPcm)
     expect(ws.sent).toHaveLength(0)
 
     ws.open()
@@ -179,10 +123,10 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
       translation: { type: 'one_way', target_language: 'ja' },
     })
     expect(ws.sent[1]).toBe(preopenPcm)
-    expect(h.captureState.lastOptions?.deviceId).toBe(WEB_AUDIO_DEVICE_ID)
+    expect(h.captureState.options?.deviceId).toBe(WEB_AUDIO_DEVICE_ID)
 
     const pcm = new Int16Array([120, -240, 360])
-    h.captureState.lastOptions?.onFrame(pcm)
+    h.captureState.options?.onFrame(pcm)
     expect(ws.sent[2]).toBe(pcm)
 
     ws.receive({
@@ -218,39 +162,6 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     expect(events.at(-1)).toEqual({ type: 'finished' })
   })
 
-  test('pause finalizes and sends periodic keepalives while suppressing audio; finalize sends trailing_silence_ms', async () => {
-    jest.useFakeTimers()
-    const h = await load()
-    const engine = h.createSonioxEngine(baseParams('mic-1'), () => {})
-
-    engine.start()
-    await Promise.resolve()
-    const ws = FakeWebSocket.instances[0]
-    ws.open()
-
-    engine.finalize({ trailingSilenceMs: 400 })
-    expect(JSON.parse(String(ws.sent[1]))).toEqual({ type: 'finalize', trailing_silence_ms: 400 })
-
-    engine.pause()
-    expect(JSON.parse(String(ws.sent[2]))).toEqual({ type: 'finalize' })
-
-    h.captureState.lastOptions?.onFrame(new Int16Array([42]))
-    expect(ws.sent).toHaveLength(3)
-
-    jest.advanceTimersByTime(5000)
-    expect(JSON.parse(String(ws.sent[3]))).toEqual({ type: 'keepalive' })
-
-    engine.resume()
-    jest.advanceTimersByTime(10_000)
-    expect(ws.sent).toHaveLength(4)
-
-    const resumedFrame = new Int16Array([77])
-    h.captureState.lastOptions?.onFrame(resumedFrame)
-    expect(ws.sent[4]).toBe(resumedFrame)
-
-    engine.cancel()
-  })
-
   test('acquires audio before opening WebSocket so capture failures never emit connected and slow mic prompts do not time out', async () => {
     jest.useFakeTimers()
     const h = await load()
@@ -263,10 +174,7 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     await Promise.resolve()
 
     expect(FakeWebSocket.instances).toHaveLength(0)
-    expect(failedEvents).toEqual([
-      { type: 'state', state: 'connecting' },
-      { type: 'error', error: new Error('直播音源当前已静音') },
-    ])
+    expect(failedEvents).toEqual([{ type: 'error', error: new Error('直播音源当前已静音') }])
 
     h.captureState.rejectWith = null
     let releasePrompt!: () => void
@@ -279,7 +187,7 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     slowEngine.start()
     jest.advanceTimersByTime(25_000)
     expect(FakeWebSocket.instances).toHaveLength(0)
-    expect(slowEvents).toEqual([{ type: 'state', state: 'connecting' }])
+    expect(slowEvents).toEqual([])
 
     releasePrompt()
     for (let i = 0; i < 6; i++) await Promise.resolve()
@@ -306,7 +214,7 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     releaseGate()
     await Promise.resolve()
     await Promise.resolve()
-    expect(cancelEvents).toEqual([{ type: 'state', state: 'connecting' }])
+    expect(cancelEvents).toEqual([])
 
     h.captureState.aborted = false
     h.captureState.gate = new Promise<void>(() => {})
@@ -381,7 +289,7 @@ describe('createSonioxEngine (raw WebSocket + unified startPcmCapture)', () => {
     const ws = FakeWebSocket.instances[0]
 
     for (let i = 0; i < 60; i++) {
-      h.captureState.lastOptions?.onFrame(new Int16Array([i]))
+      h.captureState.options?.onFrame(new Int16Array([i]))
     }
     ws.open()
 

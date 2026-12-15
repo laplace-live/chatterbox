@@ -28,7 +28,7 @@ import { onLiveMessage } from './live-messages'
 import { appendLog } from './log'
 import { relayText } from './relay-send'
 import { cachedRoomId, giftTabAutoMarkRead } from './store'
-import { isRecord } from './utils'
+import { errorMessage, isRecord } from './utils'
 
 const LOG_LABEL = '醒目留言'
 // Same-origin tabs tell each other to re-read a room after a viewer's mark or purge.
@@ -119,7 +119,7 @@ const MARK_FIELDS = ['read', 'sentAt', 'deleted'] as const
 
 function reportStorageError(err: unknown): void {
   if (liveEventStorageError.peek() === null) console.error('[LAPLACE Chatterbox] live event storage failed:', err)
-  liveEventStorageError.value = err instanceof Error ? err.message : String(err)
+  liveEventStorageError.value = errorMessage(err)
 }
 
 function forgetUnsavedIn(scope: LiveEventScope): void {
@@ -160,24 +160,17 @@ function applyToMemory(op: () => void): void {
 function upsertMemory(event: StoredLiveEvent): void {
   const list = liveEvents.peek()
   const index = list.findIndex(item => item.id === event.id)
-  if (index === -1) {
-    liveEvents.value = [event, ...list].sort(newestFirst)
-    return
-  }
-  const next = list.slice()
-  next[index] = mergeCaptured(list[index], event)
-  liveEvents.value = next
+  liveEvents.value =
+    index === -1
+      ? [event, ...list].sort(newestFirst)
+      : list.map((item, i) => (i === index ? mergeCaptured(item, event) : item))
 }
 
 function markMemory(ids: readonly string[], marks: Partial<LiveEventMarks>): void {
   const wanted = new Set(ids)
-  let changed = false
-  const next = liveEvents.peek().map(event => {
-    if (!wanted.has(event.id)) return event
-    changed = true
-    return { ...event, ...marks }
-  })
-  if (changed) liveEvents.value = next
+  const list = liveEvents.peek()
+  if (!list.some(event => wanted.has(event.id))) return
+  liveEvents.value = list.map(event => (wanted.has(event.id) ? { ...event, ...marks } : event))
 }
 
 async function load(room: number): Promise<void> {
@@ -192,10 +185,8 @@ async function load(room: number): Promise<void> {
   }
   if (seq !== loadSeq) return
   const previous = liveEvents.peek()
-  let next: StoredLiveEvent[]
-  if (rows === null) {
-    next = previous.slice()
-  } else {
+  let next = previous.slice()
+  if (rows !== null) {
     // Storage wins wherever it has a record; memory only fills in captures and marks whose write failed.
     for (const event of rows) unsavedIds.delete(event.id)
     next = [...rows, ...previous.filter(event => unsavedIds.has(event.id))].map(event => {
@@ -330,7 +321,7 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
     if (result.status === 'sent' && giftTabAutoMarkRead.peek() && !alreadyRead) markLiveEvents([sc.id], { read: true })
     if (result.total === 0 && result.error) appendLog(`⚠️ ${LOG_LABEL}未发送：${result.error}`)
   } catch (err) {
-    appendLog(`🔴 ${LOG_LABEL}发送出错：${err instanceof Error ? err.message : String(err)}`)
+    appendLog(`🔴 ${LOG_LABEL}发送出错：${errorMessage(err)}`)
   } finally {
     setSending(sc.id, false)
   }
@@ -339,23 +330,23 @@ export async function relaySuperChat(sc: StoredSuperChat): Promise<void> {
 /** How many stored events `scope` covers. */
 export async function countLiveEvents(scope: LiveEventScope): Promise<number> {
   if (!store) return liveEvents.peek().filter(event => inScope(event, scope)).length
-  const unsaved = await unsavedIn(store, scope)
-  return (await store.count(scope)) + unsaved.length
+  const unsaved = await countUnsaved(store, scope)
+  return (await store.count(scope)) + unsaved
 }
 
-/** In-memory events in `scope` that storage still lacks, which storage's own counts miss. */
-async function unsavedIn(from: LiveEventStore, scope: LiveEventScope): Promise<StoredLiveEvent[]> {
-  if (unsavedIds.size === 0 || roomId === null) return []
+/** How many in-memory events in `scope` storage still lacks, which storage's own counts miss. */
+async function countUnsaved(from: LiveEventStore, scope: LiveEventScope): Promise<number> {
+  if (unsavedIds.size === 0 || roomId === null) return 0
   // Another tab may have saved some since this one failed to, and storage counts those already.
   for (const event of await from.listRoom(roomId)) unsavedIds.delete(event.id)
-  return liveEvents.peek().filter(event => unsavedIds.has(event.id) && inScope(event, scope))
+  return liveEvents.peek().filter(event => unsavedIds.has(event.id) && inScope(event, scope)).length
 }
 
 /** Delete stored events in `scope` from every tab; resolves with how many went. */
 export async function purgeLiveEvents(scope: LiveEventScope): Promise<number> {
   let removed: number
   if (store) {
-    const unsaved = (await unsavedIn(store, scope)).length
+    const unsaved = await countUnsaved(store, scope)
     removed = (await store.purge(scope)) + unsaved
     forgetUnsavedIn(scope)
     if (roomId !== null) await load(roomId)
@@ -367,6 +358,15 @@ export async function purgeLiveEvents(scope: LiveEventScope): Promise<number> {
   }
   appendLog(`🧹 已删除 ${removed} 条礼物记录`)
   return removed
+}
+
+/** Empty the list and forget changes waiting on a load or kept from a failed write. */
+function clearMemory(): void {
+  pendingOps = []
+  unsavedIds.clear()
+  unsavedMarks.clear()
+  liveEvents.value = []
+  liveEventsLoaded.value = false
 }
 
 /** Record this room's paid events as B站 parses them and keep {@link liveEvents} on the current room. */
@@ -393,11 +393,7 @@ export function startLiveEvents(): void {
     effect(() => {
       const room = cachedRoomId.value
       if (room === null || room === roomId) return
-      liveEvents.value = []
-      liveEventsLoaded.value = false
-      pendingOps = []
-      unsavedIds.clear()
-      unsavedMarks.clear()
+      clearMemory()
       void load(room)
     })
   )
@@ -414,9 +410,5 @@ export function stopLiveEvents(): void {
   loadSeq++
   roomId = null
   loaded = false
-  pendingOps = []
-  unsavedIds.clear()
-  unsavedMarks.clear()
-  liveEvents.value = []
-  liveEventsLoaded.value = false
+  clearMemory()
 }

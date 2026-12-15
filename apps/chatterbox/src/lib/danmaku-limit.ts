@@ -13,18 +13,12 @@ function parsePositiveRoomId(raw: unknown): number | null {
   return Number.isInteger(num) && num > 0 ? num : null
 }
 
-function extractUrlRoomId(url: string | undefined): number | null {
-  if (!url) return null
-  const match = url.match(/[?&]room_id=(\d+)(?:&|#|$)/)
-  return match ? parsePositiveRoomId(match[1]) : null
-}
-
 /** Room ids a `getInfoByUser` reply belongs to: the caller's, the URL's `room_id`, and the payload's own. */
 export function collectRoomIds(payload: unknown, context?: { roomId?: number | null; url?: string }): number[] {
   const ids = new Set<number>()
   for (const candidate of [
     context?.roomId,
-    extractUrlRoomId(context?.url),
+    context?.url?.match(/[?&]room_id=(\d+)(?:&|#|$)/)?.[1],
     readPath(payload, 'data', 'property', 'danmu', 'room_id'),
     readPath(payload, 'data', 'room_info', 'room_id'),
   ]) {
@@ -66,35 +60,26 @@ export const roomDanmakuChars = computed(() =>
 /** Effective room cap in full-width Chinese characters ("字", e.g. `40`) for UI display. */
 export const danmakuMaxChars = computed(() => unitsToDanmakuChars(danmakuMaxUnits.value))
 
-/** Extracts `data.property.danmu.length` (half-width units) from a `getInfoByUser` JSON body, or `null` when absent/unusable. */
-export function extractDanmakuMaxUnits(payload: unknown): number | null {
-  if (readPath(payload, 'code') !== 0) return null
-  const raw = Number(readPath(payload, 'data', 'property', 'danmu', 'length'))
-  return Number.isInteger(raw) && raw > 0 ? raw : null
-}
-
 /** Records a room-keyed `getInfoByUser` danmaku unit cap (`-101` clears the matching room's logged-in cap without clobbering other rooms). */
 export function applyGetInfoByUserDanmakuLength(
   payload: unknown,
   context?: { roomId?: number | null; url?: string }
 ): void {
   const roomIds = collectRoomIds(payload, context)
-  if (readPath(payload, 'code') === -101) {
+  const code = readPath(payload, 'code')
+  if (code === -101) {
     if (roomIds.length > 0) {
       const next = new Map(unitsByRoom.value)
-      let changed = false
-      for (const id of roomIds) {
-        if (next.delete(id)) changed = true
-      }
-      if (changed) unitsByRoom.value = next
+      for (const id of roomIds) next.delete(id)
+      if (next.size < unitsByRoom.value.size) unitsByRoom.value = next
     } else {
       if (unitsByRoom.value.size > 0) unitsByRoom.value = new Map()
       unkeyedUnits.value = null
     }
     return
   }
-  const units = extractDanmakuMaxUnits(payload)
-  if (units === null) return
+  const units = Number(readPath(payload, 'data', 'property', 'danmu', 'length'))
+  if (code !== 0 || !Number.isInteger(units) || units <= 0) return
   if (roomIds.length > 0) {
     const next = new Map(unitsByRoom.value)
     for (const id of roomIds) next.set(id, units)

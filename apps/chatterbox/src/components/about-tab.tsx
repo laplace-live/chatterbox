@@ -1,4 +1,6 @@
-import { DOCUMENT_URL, GITHUB_URL } from '../lib/const'
+import type { ComponentChildren } from 'preact'
+
+import { GITHUB_URL, PROJECT_URL } from '../lib/const'
 import { DECISION_DEFAULT_HOSTS } from '../lib/decision-model'
 import { VERSION } from '../lib/version'
 import { Separator } from './ui/separator'
@@ -139,31 +141,30 @@ const EXTERNAL_SERVICES: ExternalService[] = [
   },
 ]
 
+function ExternalLink({ href, children }: { href: string; children: ComponentChildren }) {
+  return (
+    <a href={href} target='_blank' rel='noopener' class='text-link no-underline'>
+      {children}
+    </a>
+  )
+}
+
 export function AboutTab() {
   return (
     <>
-      <div class={'my-2 pb-4'}>
-        <div class={'mb-2 font-bold'}>LAPLACE Chatterbox 直播助手</div>
+      <div class='my-2 pb-4'>
+        <div class='mb-2 font-bold'>LAPLACE Chatterbox 直播助手</div>
         <div class='flex flex-col text-ga6'>
           <span>版本: {VERSION}</span>
           <span>
-            作者:{' '}
-            <a href='https://laplace.live' target='_blank' rel='noopener' class={'text-link no-underline'}>
-              LAPLACE Live!
-            </a>
+            作者: <ExternalLink href='https://laplace.live'>LAPLACE Live!</ExternalLink>
           </span>
           <span>许可证: AGPL-3.0</span>
           <span>
-            源代码:{' '}
-            <a href={GITHUB_URL} target='_blank' rel='noopener' class={'text-link no-underline'}>
-              GitHub
-            </a>
+            源代码: <ExternalLink href={GITHUB_URL}>GitHub</ExternalLink>
           </span>
           <span>
-            使用文档:{' '}
-            <a href={DOCUMENT_URL} target='_blank' rel='noopener' class={'text-link no-underline'}>
-              Subspace Institute 亚空间研究所
-            </a>
+            使用文档: <ExternalLink href={PROJECT_URL}>Subspace Institute 亚空间研究所</ExternalLink>
           </span>
         </div>
       </div>
@@ -171,20 +172,14 @@ export function AboutTab() {
       <Separator />
 
       <div class='my-2 pb-4'>
-        <div class={'mb-2 font-bold'}>隐私说明</div>
+        <div class='mb-2 font-bold'>隐私说明</div>
         <div class='mb-3 text-ga6'>本脚本在运行时可能会与以下外部服务通信。不同功能触发的请求不同，请按需启用。</div>
 
         <div class='flex flex-col gap-3'>
           {EXTERNAL_SERVICES.map(service => (
             <div key={service.name} class='rounded bg-ga1s p-2'>
               <div class='mb-1 font-bold'>
-                {service.url ? (
-                  <a href={service.url} target='_blank' rel='noopener' class={'text-link no-underline'}>
-                    {service.name}
-                  </a>
-                ) : (
-                  service.name
-                )}
+                {service.url ? <ExternalLink href={service.url}>{service.name}</ExternalLink> : service.name}
               </div>
               <div class='mb-1 font-mono text-sm text-ga6'>{service.host}</div>
               <div class='mb-1'>

@@ -7,7 +7,7 @@ import type { SceneCutEvent, SceneNote, VisionAvailability, VisionFrame } from '
 
 import { loadWithFakeGm } from '../../testing/fake-gm'
 import { loadWithMocks } from '../../testing/load-with-mocks'
-import { isRecord, parseEmbeddedJson } from '../utils'
+import { errorMessage, isRecord, parseEmbeddedJson } from '../utils'
 import { selectFrames } from './select-frames'
 
 const SYSTEM_PROMPT = [
@@ -113,7 +113,7 @@ async function createHarness(kept: VisionFrame[] = []) {
       '../llm': { chatCompletion, classifyMediaRejection },
       '../log': { appendLog: log },
       '../store': { visionCaptionModel: model, visionCaptionProvider: provider },
-      '../utils': { isRecord, parseEmbeddedJson },
+      '../utils': { errorMessage, isRecord, parseEmbeddedJson },
       './frame-sampler': {
         visionAvailability: availability,
         getKeptFrames: () => kept,
@@ -140,6 +140,15 @@ async function createHarness(kept: VisionFrame[] = []) {
 }
 
 type Harness = Awaited<ReturnType<typeof createHarness>>
+
+/** A started captioner with one call in flight, triggered by a scene cut. */
+async function captioning(): Promise<Harness> {
+  const h = await createHarness()
+  h.startCaptioner()
+  h.cut()
+  await flush()
+  return h
+}
 
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup()
@@ -245,10 +254,7 @@ describe('triggers', () => {
   })
 
   test('a joined call of a picture from before `notBefore` is followed by one more caption', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     await h.clock.advance(2_000)
     const pending = h.requestFreshScene(h.clock.now() - 500)
     await flush()
@@ -261,10 +267,7 @@ describe('triggers', () => {
   })
 
   test('captions a scene cut at most once per 10 s', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.calls[0].reply('{"scene": "画面一"}')
     await h.clock.advance(9_999)
     h.cut()
@@ -308,10 +311,7 @@ describe('failures', () => {
     ['model', (h: Harness) => (h.model.value = 'vision-pro')],
     ['provider', (h: Harness) => (h.provider.value = { ...PROVIDER, id: 'other' })],
   ])('a media rejection stops captioning until the %s changes', async (_label, change) => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.calls[0].fail(new Error('HTTP 400 Bad Request: {"error":{"message":"This model does not support image input"}}'))
     await flush()
     expect(h.captionerStatus.value).toBe('unsupported')
@@ -329,10 +329,7 @@ describe('failures', () => {
   })
 
   test('an oversized request (HTTP 413) is a failed call, not an unsupported model', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.calls[0].fail(new Error('HTTP 413 Payload Too Large: image exceeds the size limit'))
     await flush()
     expect(h.captionerStatus.value).toBe('error')
@@ -343,10 +340,7 @@ describe('failures', () => {
   })
 
   test('switching back to a rejected model tries it again', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.calls[0].fail(new Error('HTTP 400 Bad Request: image input is not supported'))
     await flush()
     h.model.value = 'vision-pro'
@@ -359,10 +353,7 @@ describe('failures', () => {
   })
 
   test('a failure after the model changed mid-call leaves the new model idle', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.model.value = 'vision-pro'
     expect(h.captionerStatus.value).toBe('captioning')
     h.calls[0].fail(new Error('HTTP 401 Unauthorized'))
@@ -371,10 +362,7 @@ describe('failures', () => {
   })
 
   test('other errors log at most once per 60 s and retry on the next trigger', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     h.calls[0].fail(new Error('HTTP 502 Bad Gateway'))
     await flush()
     expect(h.captionerStatus.value).toBe('error')
@@ -406,10 +394,7 @@ describe('failures', () => {
   })
 
   test('gives up on a call after 30 s', async () => {
-    const h = await createHarness()
-    h.startCaptioner()
-    h.cut()
-    await flush()
+    const h = await captioning()
     await h.clock.advance(30_000)
     expect(h.calls[0].options.signal?.aborted).toBe(true)
     expect(h.captionerStatus.value).toBe('error')

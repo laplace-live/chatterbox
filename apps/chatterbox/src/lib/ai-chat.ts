@@ -1,9 +1,5 @@
-/**
- * AI Chat engine — "viewer-persona" generation loop backing the AI 融入 section.
- * Every outgoing message is recorded in a 30s Set so the danmaku subscription
- * can drop the echo of our own send when Bilibili broadcasts it back (robust to
- * the logged-in account changing mid-session — no stable uid needed).
- */
+// AI 融入 engine: a viewer-persona generation loop. Our sends are marked for 30 s so their danmaku echo is dropped
+// by text, which survives the logged-in account changing mid-session.
 
 import { batch, effect, signal } from '@preact/signals'
 
@@ -13,7 +9,7 @@ import type { LabeledFrame, SceneCutEvent, VisionFrame } from './vision/types'
 import { ensureRoomId, getCsrfToken } from './api'
 import { CST_TIMEZONE } from './const'
 import { isCopyNinjaMember } from './copy-ninja/settings'
-import { type DanmakuEvent, subscribeDanmaku } from './danmaku-stream'
+import { subscribeDanmaku } from './danmaku-stream'
 import {
   type ChatCompletionResponseFormat,
   chatCompletion,
@@ -21,9 +17,8 @@ import {
   type LlmContentPart,
   modelRejectsImages,
 } from './llm'
-import { isLlmReady } from './llm-tasks'
+import { getActiveLlmPrompt, isLlmReady } from './llm-tasks'
 import { appendLog } from './log'
-import { getActiveLlmPrompt } from './prompts'
 import { enqueueDanmaku, SendPriority } from './send-queue'
 import {
   activeLlmProvider,
@@ -43,7 +38,7 @@ import {
   visionMode,
   visionVisualTrigger,
 } from './store'
-import { isRecord, parseEmbeddedJson } from './utils'
+import { errorMessage, isRecord, parseEmbeddedJson } from './utils'
 import { describeAvailability } from './vision/availability'
 import { requestFreshScene } from './vision/captioner'
 import { getRecentClip } from './vision/clip-recorder'
@@ -59,14 +54,7 @@ import { lumaDiff, SAME_SCENE_DIFF, SCENE_CUT_DIFF } from './vision/luma'
 import { recordScene, sceneEpoch } from './vision/scene-memory'
 import { selectFrames } from './vision/select-frames'
 
-export interface ViewerChatEntry {
-  uname: string | null
-  uid: string | null
-  text: string
-  receivedAt: number
-}
-
-export interface AiChatDecision {
+interface AiChatDecision {
   send: boolean
   message: string
   reason: string
@@ -82,11 +70,10 @@ export interface AiChatFrameThumb {
   label: string
 }
 
-export interface AiChatCandidate {
+interface AiChatCandidate {
   id: number
   transcript: string
   decision: AiChatDecision
-  createdAt: number
   frames: AiChatFrameThumb[]
   /** The picture changed a lot before the decision landed. */
   stale: boolean
@@ -98,10 +85,9 @@ export interface AiChatHistoryEntry {
   transcript: string
   /** Outgoing chat message, or empty when LLM skipped / user skipped. */
   message: string
-  /** Reason — either the LLM's `reason` field or a synthetic user-side note. */
+  /** Either the LLM's `reason` field or a synthetic user-side note. */
   reason: string
   sent: boolean
-  decidedAt: number
   frames: AiChatFrameThumb[]
   /** Picture note for this round; '' when none. */
   scene: string
@@ -133,21 +119,26 @@ export const TEXT_ONLY_MODEL_NOTE = '当前模型不支持图片输入'
 /** prompt_tokens of the latest AI 融入 call, or null. */
 export const aiChatLastPromptTokens = signal<number | null>(null)
 
-/** Most-recent N viewer messages (ring; trimmed to `aiChatViewerWindow`). */
-const viewerBuffer: ViewerChatEntry[] = []
+/** Most-recent N viewer messages, trimmed to `aiChatViewerWindow`. */
+const viewerBuffer: { uname: string | null; text: string }[] = []
 
-/** Rolling (transcript, emitted-or-skipped) pairs fed into the context summary; `unsent` marks a reply that never posted, `scene` is the round's picture note, `candidateId` the review-mode candidate the entry stands for. */
-const conversationHistory: {
+/** One round of the context summary: what the streamer said and our reply (or a [候选/未采用/跳过] marker). */
+interface ConversationEntry {
   transcript: string
   chat: string
-  unsent?: boolean
+  /** The round's picture note. */
   scene: string
+  /** The reply never posted. */
+  unsent?: boolean
+  /** The review-mode candidate this entry stands for. */
   candidateId?: number
-}[] = []
+}
+
+const conversationHistory: ConversationEntry[] = []
 
 let viewerReceivedSinceLastGen = 0
 
-/** Independent per-send marks, stamped at dispatch, to filter our own echoes. */
+/** Per-send marks stamped at dispatch to filter our own echoes; restarts keep them, as a dispatched send can still echo. */
 const recentOutgoingSends = new Set<{ text: string; at: number }>()
 
 const OUTGOING_TTL_MS = 30_000
@@ -161,15 +152,12 @@ let nextEntryId = 1
 
 type TriggerReason = 'transcript' | 'viewer' | 'manual' | 'visual'
 
-let unsubscribeDanmaku: (() => void) | null = null
-let unsubscribeSceneCut: (() => void) | null = null
-let stopBufferEffect: (() => void) | null = null
+/** Unsubscribes and effect disposers of the running engine. */
+const teardown: (() => void)[] = []
 let scheduledTimer: ReturnType<typeof setTimeout> | null = null
-let scheduledReason: TriggerReason | null = null
 let lastVisualTriggerAt: number | null = null
 /** Sample time of the latest scene cut, for checking text-only picture notes before sending. */
 let lastSceneCutAt: number | null = null
-let stopProviderEffect: (() => void) | null = null
 let inflight = false
 let startCount = 0
 /** Bumped on teardown; a send from an older session is dropped, even from the send queue. */
@@ -222,6 +210,19 @@ const TRANSCRIPT_RULES =
   '所以不要在弹幕里引用或复述识别出的字词，也不要围绕其中的具体说法（人名、歌名、术语、数字等）发挥，具体说法以观众弹幕和画面为准；' +
   '上下文中的 [主播] 和角色设定里提到的「主播刚说的内容」同样如此。看不出主播大概在说什么时，跳过本次发送。\n' +
   '上下文中包含最近的发送记录与最新观众弹幕，请综合理解后再决定是否发送。\n\n'
+/** Streamer line and round rules for rounds without speech. */
+const VISUAL_ROUND = {
+  label: '主播刚刚说',
+  text: '（主播没有说话；本轮由直播画面变化触发）',
+  rules:
+    '主播目前没有说话，本轮由直播画面的明显变化触发。上下文中包含最近的发送记录与最新观众弹幕；画面变化不值得回应时不要发送。\n\n',
+}
+const VIEWER_ROUND = {
+  label: '主播刚刚说',
+  text: '（暂无主播语音；请仅基于上下文中的观众弹幕做出反应）',
+  rules:
+    '当前未启用主播语音识别，没有主播语音文字。上下文中包含最近的发送记录与最新观众弹幕，请仅基于观众弹幕综合判断后再决定是否发送。\n\n',
+}
 const IMAGE_UNSUPPORTED_NOTE = '当前模型不支持图片输入，已改为纯文本'
 const STALE_SKIP_REASON = '画面已变化，放弃可能过时的弹幕'
 
@@ -276,39 +277,32 @@ function pruneRecentOutgoing(): void {
 
 /** Marks `text` as our own send; undo removes only this send's mark. */
 function markOutgoing(text: string): () => void {
-  const trimmed = text.trim()
-  if (!trimmed) return () => {}
   pruneRecentOutgoing()
-  const mark = { text: trimmed, at: Date.now() }
+  const mark = { text: text.trim(), at: Date.now() }
   recentOutgoingSends.add(mark)
-  if (recentOutgoingSends.size > OUTGOING_CAP) {
-    const oldest = recentOutgoingSends.values().next().value
-    if (oldest !== undefined) recentOutgoingSends.delete(oldest)
-  }
+  const [oldest] = recentOutgoingSends
+  if (recentOutgoingSends.size > OUTGOING_CAP) recentOutgoingSends.delete(oldest)
   return () => {
     recentOutgoingSends.delete(mark)
   }
 }
 
+/** `text` must be trimmed. */
 function isLikelySelfEcho(text: string): boolean {
   pruneRecentOutgoing()
-  const trimmed = text.trim()
-  for (const mark of recentOutgoingSends) {
-    if (mark.text === trimmed) return true
-  }
-  return false
+  return [...recentOutgoingSends].some(mark => mark.text === text)
+}
+
+/** `aiChatViewerWindow` floored at 1 like its input; a hand-edited import can store 0 or below. */
+function viewerWindow(): number {
+  return Math.max(1, aiChatViewerWindow.value)
 }
 
 /**
- * Compose the rolling context for the LLM user message: history (newest at the
- * bottom), then viewer chat trimmed to its newest lines within half the budget
- * so it can't crowd out history. Budget is chars, not tokens (`aiChatContextMaxChars`).
+ * Rolling context for the LLM user message: history (newest at the bottom), then viewer chat trimmed to its newest
+ * lines within half the budget so it can't crowd out history. Budget is chars, not tokens.
  */
-function buildContextSummary(
-  history: typeof conversationHistory,
-  maxChars: number,
-  viewerChats: ViewerChatEntry[]
-): string {
+function buildContextSummary(maxChars: number, viewerChats: typeof viewerBuffer): string {
   const combined: string[] = []
   let totalLength = 0
   const viewerBudget = Math.max(1, Math.floor(maxChars / 2))
@@ -324,8 +318,8 @@ function buildContextSummary(
     combined.push(viewerLines.join('\n'))
     totalLength += viewerLength
   }
-  for (let i = history.length - 1; i >= 0; i--) {
-    const { transcript, chat, unsent, scene } = history[i]
+  for (let i = conversationHistory.length - 1; i >= 0; i--) {
+    const { transcript, chat, unsent, scene } = conversationHistory[i]
     const reply = `${unsent ? '[你未能发送]' : '[你已发送]'}: ${chat}`
     // Viewer-only rounds have no transcript; an empty [主播] line just confuses the model.
     const round = transcript.trim() ? `[主播]: ${transcript}\n${reply}` : reply
@@ -335,13 +329,6 @@ function buildContextSummary(
     totalLength += block.length
   }
   return combined.join('\n\n')
-}
-
-function isReadyForGen(buffer: string): boolean {
-  if (sttEndpointReached.value) return true
-  if (SENTENCE_END_REGEX.test(buffer.trim())) return true
-  if (buffer.length > READY_BUFFER_LEN) return true
-  return false
 }
 
 /** Also reads the model's `uses_scene` and, for 'full', its `scene`. */
@@ -360,16 +347,16 @@ function parseDecision(content: string, maxLen: number, fields: SceneFields): Ai
   let message = typeof obj.message === 'string' ? obj.message.trim() : ''
   if (message.length > maxLen) message = message.slice(0, maxLen)
   const reason = typeof obj.reason === 'string' ? obj.reason : ''
-  if (fields === 'none') return { send, message, reason, scene: '', usesScene: false }
   // Cut by code point so an emoji is never split.
   const scene =
     fields === 'full' && typeof obj.scene === 'string'
       ? Array.from(obj.scene.trim()).slice(0, SCENE_MAX_CHARS).join('')
       : ''
-  return { send, message, reason, scene, usesScene: obj.uses_scene === true }
+  return { send, message, reason, scene, usesScene: fields !== 'none' && obj.uses_scene === true }
 }
 
-// Vendor support for structured output varies (DeepSeek's native API 400s on `json_schema`, accepting only `json_object`). Remember the best working mode per provider config for the session; downgrade json_schema → json_object → none on rejection.
+// Structured-output support varies (DeepSeek's native API 400s on `json_schema`), so the best working mode per
+// provider is remembered for the session, downgrading json_schema → json_object → none on rejection.
 type ResponseFormatMode = 'json_schema' | 'json_object' | 'none'
 const responseFormatModes = new Map<string, ResponseFormatMode>()
 
@@ -451,10 +438,15 @@ function readAiChatConfig(): AiChatConfig | null {
   return { systemPrompt, provider }
 }
 
+/** Whether `provider`'s model, trimmed as requests send it, is cached as not taking images. */
+function providerRejectsImages(provider: LlmProviderProfile): boolean {
+  return modelRejectsImages(provider.models, provider.model.trim())
+}
+
 /** Whether the active model's cached entry rules out images; direct mode then attaches none. */
 export function aiChatModelRejectsImages(): boolean {
   const provider = activeLlmProvider.value
-  return !!provider && modelRejectsImages(provider.models, provider.model.trim())
+  return !!provider && providerRejectsImages(provider)
 }
 
 function mediaKey(provider: LlmProviderProfile): string {
@@ -509,7 +501,7 @@ async function gatherDirectVision(
     aiChatVisionNote.value = IMAGE_UNSUPPORTED_NOTE
     return NO_VISION
   }
-  if (modelRejectsImages(provider.models, provider.model)) {
+  if (providerRejectsImages(provider)) {
     aiChatVisionNote.value = TEXT_ONLY_MODEL_NOTE
     return NO_VISION
   }
@@ -570,8 +562,7 @@ async function gatherVision(
         : gatherDirectVision(provider, reason, utteranceStartedAt, cut)
     return await Promise.race([gathered, timedOut])
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`⚠️ [AI 融入] 读取直播画面失败：${msg}`)
+    appendLog(`⚠️ [AI 融入] 读取直播画面失败：${errorMessage(err)}`)
     return NO_VISION
   } finally {
     clearTimeout(timer)
@@ -606,28 +597,20 @@ async function callAiChatLlm(
 ): Promise<AiChatCallResult | null> {
   const { systemPrompt, provider } = config
   const maxLen = Math.max(1, aiChatMaxMessageLength.value)
-  // Snapshot guards against the buffer mutating mid-call.
-  const viewerSnapshot = viewerBuffer.slice(-aiChatViewerWindow.value)
-  const contextSummary = buildContextSummary(conversationHistory, aiChatContextMaxChars.value, viewerSnapshot)
-  const sourceText =
-    transcript ||
-    (reason === 'visual'
-      ? '（主播没有说话；本轮由直播画面变化触发）'
-      : '（暂无主播语音；请仅基于上下文中的观众弹幕做出反应）')
-  const sourceFraming = transcript
-    ? TRANSCRIPT_RULES
+  const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-viewerWindow()))
+  const source = transcript
+    ? { label: '主播刚刚说（语音识别，仅供参考）', text: transcript, rules: TRANSCRIPT_RULES }
     : reason === 'visual'
-      ? '主播目前没有说话，本轮由直播画面的明显变化触发。上下文中包含最近的发送记录与最新观众弹幕；画面变化不值得回应时不要发送。\n\n'
-      : '当前未启用主播语音识别，没有主播语音文字。上下文中包含最近的发送记录与最新观众弹幕，请仅基于观众弹幕综合判断后再决定是否发送。\n\n'
+      ? VISUAL_ROUND
+      : VIEWER_ROUND
   const systemHead =
     `${systemPrompt}\n\n` +
     `当前时间：${new Date().toLocaleString('zh-CN', { timeZone: CST_TIMEZONE })}\n\n` +
     SELF_RULES +
-    sourceFraming
-  const sourceLabel = transcript ? '主播刚刚说（语音识别，仅供参考）' : '主播刚刚说'
+    source.rules
   const userBody = contextSummary
-    ? `上下文（最近的发送 / 观众弹幕）：\n"""\n${contextSummary}\n"""\n\n${sourceLabel}：\n"""\n${sourceText}\n"""\n`
-    : `${sourceLabel}："${sourceText}"`
+    ? `上下文（最近的发送 / 观众弹幕）：\n"""\n${contextSummary}\n"""\n\n${source.label}：\n"""\n${source.text}\n"""\n`
+    : `${source.label}："${source.text}"`
   const modeKey = `${provider.id}:${provider.apiBase}`
   let rfMode = responseFormatModes.get(modeKey) ?? 'json_schema'
   let media = vision.clipParts ?? vision.frameParts
@@ -711,8 +694,7 @@ async function callAiChatLlm(
       appendLog(`⏱️ [AI 融入] LLM 调用超时（${Math.round(LLM_CALL_TIMEOUT_MS / 1000)} 秒），已跳过本次生成`)
       return null
     }
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`❌ [AI 融入] LLM 调用失败：${msg}`)
+    appendLog(`❌ [AI 融入] LLM 调用失败：${errorMessage(err)}`)
     return null
   } finally {
     clearTimeout(timeoutId)
@@ -752,72 +734,35 @@ async function sendAiChatDanmaku(
     appendLog(result, 'AI 融入', message)
     return result.success
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`❌ [AI 融入] 发送失败：${msg}`)
+    appendLog(`❌ [AI 融入] 发送失败：${errorMessage(err)}`)
     return false
   }
 }
 
-function appendHistory(entry: AiChatHistoryEntry): void {
-  const next = [...aiChatHistory.value, entry]
-  while (next.length > FINISHED_HISTORY_CAP) next.shift()
-  aiChatHistory.value = next
+function appendHistory(entry: Omit<AiChatHistoryEntry, 'id'>): void {
+  aiChatHistory.value = [...aiChatHistory.value, { id: nextEntryId++, ...entry }].slice(-FINISHED_HISTORY_CAP)
 }
 
-function recordConvHistory(transcript: string, chat: string, unsent = false, scene = '', candidateId?: number): void {
+const isViewerSkip = (entry: ConversationEntry) => !entry.transcript.trim() && entry.chat.startsWith('[跳过:')
+
+function recordConvHistory(entry: ConversationEntry): void {
   // Collapse consecutive viewer-only skips: without STT they'd flood the context
   // with identical [跳过] blocks and bias the LLM into a keep-skipping spiral.
-  const last = conversationHistory[conversationHistory.length - 1]
-  const isViewerSkip = (t: string, c: string) => !t.trim() && c.startsWith('[跳过:')
-  if (last && isViewerSkip(transcript, chat) && isViewerSkip(last.transcript, last.chat)) {
-    last.chat = chat
-    last.scene = scene
+  const last = conversationHistory.at(-1)
+  if (last && isViewerSkip(entry) && isViewerSkip(last)) {
+    last.chat = entry.chat
+    last.scene = entry.scene
     return
   }
-  conversationHistory.push({ transcript, chat, unsent, scene, candidateId })
+  conversationHistory.push(entry)
   while (conversationHistory.length > HISTORY_ENTRIES_CAP) conversationHistory.shift()
-}
-
-/** The history entry of a review-mode candidate, while it's still in the window. */
-function candidateHistoryEntry(candidateId: number) {
-  return conversationHistory.find(entry => entry.candidateId === candidateId)
 }
 
 /** Record a skipped round so we don't loop on the same content. */
 function recordSkip(transcript: string, reason: string, frames: AiChatFrameThumb[], scene: string): void {
-  recordConvHistory(transcript, `[跳过:${reason || '无'}]`, false, scene)
+  recordConvHistory({ transcript, chat: `[跳过:${reason || '无'}]`, scene })
   appendLog(`⏭️ [AI 融入] 本轮跳过：${reason || '（无理由）'}`)
-  appendHistory({
-    id: nextEntryId++,
-    transcript,
-    message: '',
-    reason: reason || '（无理由）',
-    sent: false,
-    decidedAt: Date.now(),
-    frames,
-    scene,
-  })
-}
-
-/** Returns the new candidate's id. */
-function addPendingCandidate(
-  transcript: string,
-  decision: AiChatDecision,
-  frames: AiChatFrameThumb[],
-  stale: boolean
-): number {
-  const cand: AiChatCandidate = {
-    id: nextEntryId++,
-    transcript,
-    decision,
-    createdAt: Date.now(),
-    frames,
-    stale,
-  }
-  const next = [...pendingCandidates.value, cand]
-  while (next.length > PENDING_CAP) next.shift()
-  pendingCandidates.value = next
-  return cand.id
+  appendHistory({ transcript, message: '', reason: reason || '（无理由）', sent: false, frames, scene })
 }
 
 /** A picture-dependent reply whose picture cut away while it was being generated. */
@@ -850,6 +795,7 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
 
   // Transcript-driven runs need content; the others may proceed empty (observer-only context).
   if (reason === 'transcript' && !transcript.trim()) {
+    aiChatStatus.value = scheduledTimer ? 'waiting' : 'idle'
     return
   }
 
@@ -865,56 +811,51 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
     const vision = visionEnabled.value && sceneEpoch() === epoch ? gathered : NO_VISION
     // A picture-change round that can't see the picture has nothing to react to.
     if (reason === 'visual' && vision.frames.length === 0 && !vision.textScene) return
+    // A null result was already logged.
     const result = await callAiChatLlm(config, transcript.trim(), reason, vision)
-    if (!result) {
-      // callAiChatLlm already logged the failure
-      return
-    }
-    if (!isCurrent()) return
+    if (!result || !isCurrent()) return
     // A reply landing after sampling stopped must not leave notes of a picture nobody has watched since.
     if (sceneEpoch() === epoch) rememberUpload(result.frames, result.decision.scene)
     aiChatLastGenAt.value = Date.now()
     const decision = { ...result.decision, scene: result.decision.scene || vision.textScene }
     const frames = result.frames.map(({ thumbUrl, label }) => ({ thumbUrl, label }))
-
-    if (decision.send && decision.message.trim()) {
-      const stale = isStale(decision, result.frames, vision.textSceneAt)
-      if (aiChatAutoSend.value) {
-        if (stale) {
-          recordSkip(transcript, STALE_SKIP_REASON, frames, decision.scene)
-          return
-        }
-        // Sends can wait in the queue behind STT and manual ones; the picture may cut away meanwhile.
-        let staleAtDispatch = false
-        const ok = await sendAiChatDanmaku(decision.message, isCurrent, () => {
-          staleAtDispatch = isStale(decision, result.frames, vision.textSceneAt)
-          return !staleAtDispatch
-        })
-        if (!isCurrent()) return
-        if (staleAtDispatch) {
-          recordSkip(transcript, STALE_SKIP_REASON, frames, decision.scene)
-          return
-        }
-        recordConvHistory(transcript, decision.message, !ok, decision.scene)
-        appendHistory({
-          id: nextEntryId++,
-          transcript,
-          message: decision.message,
-          reason: decision.reason,
-          sent: ok,
-          decidedAt: Date.now(),
-          frames,
-          scene: decision.scene,
-        })
-      } else {
-        // Review mode — record with a `[候选]` marker so the LLM won't re-propose
-        // before the user acts.
-        const candidateId = addPendingCandidate(transcript, decision, frames, stale)
-        recordConvHistory(transcript, `[候选:${decision.message}]`, false, decision.scene, candidateId)
-      }
-    } else {
+    if (!decision.send || !decision.message.trim()) {
       recordSkip(transcript, decision.reason, frames, decision.scene)
+      return
     }
+    const isStaleNow = () => isStale(decision, result.frames, vision.textSceneAt)
+    if (!aiChatAutoSend.value) {
+      // Review mode: the `[候选]` marker keeps the LLM from re-proposing before the user acts.
+      const candidateId = nextEntryId++
+      pendingCandidates.value = [
+        ...pendingCandidates.value,
+        { id: candidateId, transcript, decision, frames, stale: isStaleNow() },
+      ].slice(-PENDING_CAP)
+      recordConvHistory({ transcript, chat: `[候选:${decision.message}]`, scene: decision.scene, candidateId })
+      return
+    }
+    // Sends can wait in the queue behind STT and manual ones; the picture may cut away meanwhile.
+    let stale = isStaleNow()
+    const ok =
+      !stale &&
+      (await sendAiChatDanmaku(decision.message, isCurrent, () => {
+        stale = isStaleNow()
+        return !stale
+      }))
+    if (!isCurrent()) return
+    if (stale) {
+      recordSkip(transcript, STALE_SKIP_REASON, frames, decision.scene)
+      return
+    }
+    recordConvHistory({ transcript, chat: decision.message, scene: decision.scene, unsent: !ok })
+    appendHistory({
+      transcript,
+      message: decision.message,
+      reason: decision.reason,
+      sent: ok,
+      frames,
+      scene: decision.scene,
+    })
   } finally {
     // A run from a torn-down session leaves the mutex and status pill to the session that replaced it.
     if (isCurrent()) {
@@ -925,26 +866,19 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
 }
 
 function clearScheduled(): void {
-  if (scheduledTimer) {
-    clearTimeout(scheduledTimer)
-    scheduledTimer = null
-    scheduledReason = null
-  }
+  if (scheduledTimer) clearTimeout(scheduledTimer)
+  scheduledTimer = null
 }
 
 /** Returns whether a round was scheduled. */
 function scheduleGeneration(delay: number, reason: TriggerReason, cut: CutTimes | null = null): boolean {
-  // Gate here so a later LLM configure flips it via the parent effect's tracking,
-  // without an engine restart.
+  // Gated here so configuring the LLM later takes effect through the caller's effect tracking, without a restart.
   if (!isLlmReady('aiChat')) return false
   clearScheduled()
-  scheduledReason = reason
   aiChatStatus.value = 'waiting'
   scheduledTimer = setTimeout(() => {
     scheduledTimer = null
-    const r = scheduledReason ?? reason
-    scheduledReason = null
-    void runGeneration(r, cut)
+    void runGeneration(reason, cut)
   }, delay)
   return true
 }
@@ -955,14 +889,14 @@ function handleSceneCut(event: SceneCutEvent): void {
   if (!visionEnabled.value || !visionVisualTrigger.value) return
   if (inflight || scheduledTimer || sttTranscriptBuffer.value.trim()) return
   const now = Date.now()
+  const within = (at: number | null, ms: number) => at !== null && now - at < ms
   // STT stamps speech on its first interim, before any final reaches the buffer.
-  const speechStartedAt = sttUtteranceStartedAt.value
-  if (speechStartedAt !== null && now - speechStartedAt < VISUAL_SPEECH_GRACE_MS) return
-  const lastGenAt = aiChatLastGenAt.value
-  if (lastGenAt !== null && now - lastGenAt < VISUAL_MIN_INTERVAL_MS) return
-  if (lastVisualTriggerAt !== null && now - lastVisualTriggerAt < VISUAL_MIN_INTERVAL_MS) return
-  if (!scheduleGeneration(DEBOUNCE_READY_MS, 'visual', { at: event.at, beforeAt: event.before?.at ?? null })) return
-  lastVisualTriggerAt = now
+  if (within(sttUtteranceStartedAt.value, VISUAL_SPEECH_GRACE_MS)) return
+  if (within(aiChatLastGenAt.value, VISUAL_MIN_INTERVAL_MS)) return
+  if (within(lastVisualTriggerAt, VISUAL_MIN_INTERVAL_MS)) return
+  if (scheduleGeneration(DEBOUNCE_READY_MS, 'visual', { at: event.at, beforeAt: event.before?.at ?? null })) {
+    lastVisualTriggerAt = now
+  }
 }
 
 export function triggerNow(): void {
@@ -973,8 +907,7 @@ export function triggerNow(): void {
 export function acceptCandidate(id: number, editedMessage?: string): void {
   const cand = pendingCandidates.value.find(c => c.id === id)
   if (!cand) return
-  const raw = editedMessage ?? cand.decision.message
-  const message = raw.trim()
+  const message = (editedMessage ?? cand.decision.message).trim()
   if (!message) {
     appendLog('⚠️ [AI 融入] 发送内容为空')
     return
@@ -985,21 +918,13 @@ export function acceptCandidate(id: number, editedMessage?: string): void {
     const ok = await sendAiChatDanmaku(message, isCurrent)
     if (!isCurrent()) return
     // Later rounds stay consistent with what the room saw: the possibly edited text, not the proposal.
-    const entry = candidateHistoryEntry(id)
+    const entry = conversationHistory.find(e => e.candidateId === id)
     if (entry) {
       entry.chat = message
       entry.unsent = !ok
     }
-    appendHistory({
-      id: nextEntryId++,
-      transcript: cand.transcript,
-      message,
-      reason: cand.decision.reason,
-      sent: ok,
-      decidedAt: Date.now(),
-      frames: cand.frames,
-      scene: cand.decision.scene,
-    })
+    const { transcript, frames, decision } = cand
+    appendHistory({ transcript, message, reason: decision.reason, sent: ok, frames, scene: decision.scene })
   })()
 }
 
@@ -1007,48 +932,30 @@ export function skipCandidate(id: number): void {
   const cand = pendingCandidates.value.find(c => c.id === id)
   if (!cand) return
   pendingCandidates.value = pendingCandidates.value.filter(c => c.id !== id)
-  const entry = candidateHistoryEntry(id)
-  if (entry) entry.chat = `[未采用:${cand.decision.message}]`
-  appendHistory({
-    id: nextEntryId++,
-    transcript: cand.transcript,
-    message: '',
-    reason: cand.decision.reason ? `（用户跳过）${cand.decision.reason}` : '（用户跳过）',
-    sent: false,
-    decidedAt: Date.now(),
-    frames: cand.frames,
-    scene: cand.decision.scene,
-  })
-}
-
-export function clearPendingCandidates(): void {
-  pendingCandidates.value = []
+  const { transcript, frames, decision } = cand
+  const entry = conversationHistory.find(e => e.candidateId === id)
+  if (entry) entry.chat = `[未采用:${decision.message}]`
+  const reason = decision.reason ? `（用户跳过）${decision.reason}` : '（用户跳过）'
+  appendHistory({ transcript, message: '', reason, sent: false, frames, scene: decision.scene })
 }
 
 export function clearAiChatHistory(): void {
   aiChatHistory.value = []
 }
 
-/**
- * Start the engine (idempotent + reference-counted). First caller wires the
- * danmaku subscription and the debounce effect; pair 1:1 with `stopAiChatEngine`.
- */
+/** Reference-counted start; the first call wires the subscriptions and effects. Pair 1:1 with `stopAiChatEngine`. */
 export function startAiChatEngine(): void {
   startCount++
   if (startCount > 1) return
 
-  // Deliberately keep `aiChatHistory` across off/on toggles; clear pending
-  // candidates since their transcripts may no longer be relevant.
+  // Deliberately keep `aiChatHistory` across off/on toggles; pending candidates' transcripts may no longer be relevant.
   viewerBuffer.length = 0
   conversationHistory.length = 0
   viewerReceivedSinceLastGen = 0
   pendingCandidates.value = []
   aiChatViewerCount.value = 0
-  // A dispatched send can still echo after a restart.
-  pruneRecentOutgoing()
   // Reset so a restart recovers an engine left wedged by a stalled in-flight call.
   inflight = false
-  clearScheduled()
   // Clear stale STT state so we don't fire on content accumulated while off.
   sttTranscriptBuffer.value = ''
   sttEndpointReached.value = false
@@ -1057,57 +964,43 @@ export function startAiChatEngine(): void {
   // The history that saw the last upload is gone, so a new session starts with a fresh picture.
   lastUpload = null
 
-  // A vision note belongs to the model that produced it; the next round re-checks the new one.
-  stopProviderEffect = effect(() => {
-    void activeLlmProvider.value
-    aiChatVisionNote.value = ''
-  })
-  unsubscribeSceneCut = onSceneCut(handleSceneCut)
-  unsubscribeDanmaku = subscribeDanmaku({
-    onMessage: (ev: DanmakuEvent) => {
-      const text = ev.text.trim()
-      if (!text) return
-      // Drop our own echoes, Copy Ninja group copies, and emotes (display names, not textual context).
-      if (isLikelySelfEcho(text)) return
-      if (ev.uid && isCopyNinjaMember(ev.uid)) return
-      if (ev.isEmote) return
-      const entry: ViewerChatEntry = {
-        uname: ev.uname,
-        uid: ev.uid,
-        text,
-        receivedAt: Date.now(),
-      }
-      viewerBuffer.push(entry)
-      const window = aiChatViewerWindow.value
-      while (viewerBuffer.length > window) viewerBuffer.shift()
-      aiChatViewerCount.value = aiChatViewerCount.value + 1
-      viewerReceivedSinceLastGen++
-
-      // Viewer-only trigger; only when nothing else is queued, else it double-fires.
-      const interval = Math.max(1, aiChatViewerInterval.value)
-      if (viewerReceivedSinceLastGen >= interval && !scheduledTimer && !inflight) {
-        scheduleGeneration(DEBOUNCE_AFTER_GEN_VIEWER_MS, 'viewer')
-      }
-    },
-  })
-
-  stopBufferEffect = effect(() => {
-    // Track both signals so an endpoint marker can pull a scheduled gen forward.
-    const buffer = sttTranscriptBuffer.value
-    const ep = sttEndpointReached.value
-    if (!buffer.trim() && !ep) return
-    if (inflight) return
-    const ready = ep || isReadyForGen(buffer)
-    scheduleGeneration(ready ? DEBOUNCE_READY_MS : DEBOUNCE_FALLBACK_MS, 'transcript')
-  })
-
+  teardown.push(
+    // A vision note belongs to the model that produced it; the next round re-checks the new one.
+    effect(() => {
+      void activeLlmProvider.value
+      aiChatVisionNote.value = ''
+    }),
+    onSceneCut(handleSceneCut),
+    subscribeDanmaku({
+      onMessage: ev => {
+        const text = ev.text.trim()
+        // Drop our own echoes, Copy Ninja group copies, and emotes (display names, not textual context).
+        if (!text || isLikelySelfEcho(text) || (ev.uid && isCopyNinjaMember(ev.uid)) || ev.isEmote) return
+        viewerBuffer.push({ uname: ev.uname, text })
+        const window = viewerWindow()
+        while (viewerBuffer.length > window) viewerBuffer.shift()
+        aiChatViewerCount.value++
+        viewerReceivedSinceLastGen++
+        // Viewer-only trigger; only when nothing else is queued, else it double-fires.
+        const interval = Math.max(1, aiChatViewerInterval.value)
+        if (viewerReceivedSinceLastGen >= interval && !scheduledTimer && !inflight) {
+          scheduleGeneration(DEBOUNCE_AFTER_GEN_VIEWER_MS, 'viewer')
+        }
+      },
+    }),
+    effect(() => {
+      // Track both signals so an endpoint marker can pull a scheduled gen forward.
+      const buffer = sttTranscriptBuffer.value
+      const endpoint = sttEndpointReached.value
+      if ((!buffer.trim() && !endpoint) || inflight) return
+      const ready = endpoint || SENTENCE_END_REGEX.test(buffer.trim()) || buffer.length > READY_BUFFER_LEN
+      scheduleGeneration(ready ? DEBOUNCE_READY_MS : DEBOUNCE_FALLBACK_MS, 'transcript')
+    })
+  )
   aiChatStatus.value = 'idle'
 }
 
-/**
- * Decrement the ref count; at zero, tear down subscriptions, effect, and timer.
- * Idempotent past zero so a stray call can't drive the count negative.
- */
+/** Decrement the ref count; at zero, tear down subscriptions, effects and timer. A stray call past zero is a no-op. */
 export function stopAiChatEngine(): void {
   if (startCount === 0) return
   startCount--
@@ -1115,20 +1008,7 @@ export function stopAiChatEngine(): void {
   session++
   // Like start: a stopped engine must not leave candidates that can still be sent.
   pendingCandidates.value = []
-  if (unsubscribeDanmaku) {
-    unsubscribeDanmaku()
-    unsubscribeDanmaku = null
-  }
-  if (unsubscribeSceneCut) {
-    unsubscribeSceneCut()
-    unsubscribeSceneCut = null
-  }
-  if (stopBufferEffect) {
-    stopBufferEffect()
-    stopBufferEffect = null
-  }
-  stopProviderEffect?.()
-  stopProviderEffect = null
+  for (const dispose of teardown.splice(0)) dispose()
   clearScheduled()
   aiChatStatus.value = 'disabled'
 }

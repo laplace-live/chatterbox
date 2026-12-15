@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { Md5 } from './md5'
+import { md5 } from './md5'
 
 /** Source-of-truth MD5 via Bun's native hasher; verifies our impl on multi-byte UTF-8, not just ASCII. */
 function referenceMd5(str: string): string {
@@ -24,8 +24,35 @@ const inputs: { label: string; value: string }[] = [
   { label: 'url', value: 'https://live.bilibili.com/12345' },
 ]
 
-describe('Md5.hashStr', () => {
+// Padding edges: 55 and 119 bytes fill one and two blocks; 63 and 64 put the 0x80 byte at a block's end and start.
+const paddingEdges = [55, 56, 63, 64, 119, 120].flatMap(bytes => [
+  { label: `${bytes} ascii bytes`, bytes, value: 'a'.repeat(bytes) },
+  { label: `${bytes} bytes of 中文 + ascii`, bytes, value: '中'.repeat(Math.floor(bytes / 3)) + 'a'.repeat(bytes % 3) },
+  {
+    label: `${bytes} bytes of emoji + ascii`,
+    bytes,
+    value: '😀'.repeat(Math.floor(bytes / 4)) + 'a'.repeat(bytes % 4),
+  },
+])
+
+const nonBmp = [
+  { label: 'emoji', value: '😀' },
+  { label: 'emoji ZWJ sequence', value: '👨‍👩‍👧‍👦' },
+  { label: 'emoji with skin tone + 中文', value: '👍🏻 好耶' },
+  { label: 'CJK extension B', value: '𠮷野家' },
+]
+
+describe('md5', () => {
   test.each(inputs)('matches reference MD5 for $label', ({ value }) => {
-    expect(Md5.hashStr(value)).toBe(referenceMd5(value))
+    expect(md5(value)).toBe(referenceMd5(value))
+  })
+
+  test.each(paddingEdges)('matches reference MD5 for $label', ({ bytes, value }) => {
+    expect(new TextEncoder().encode(value)).toHaveLength(bytes)
+    expect(md5(value)).toBe(referenceMd5(value))
+  })
+
+  test.each(nonBmp)('matches reference MD5 for non-BMP text: $label', ({ value }) => {
+    expect(md5(value)).toBe(referenceMd5(value))
   })
 })

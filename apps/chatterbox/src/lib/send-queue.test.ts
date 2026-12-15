@@ -3,30 +3,17 @@ import { describe, expect, mock, test } from 'bun:test'
 import type { SendDanmakuResult } from './api'
 import type { SentDanmaku } from './send-queue'
 
-const source = await Bun.file(new URL('./send-queue.ts', import.meta.url)).text()
-let moduleId = 0
+import { loadWithMocks } from '../testing/load-with-mocks'
 
-/** Fresh queue module per test, with `sendDanmaku` stubbed through globalThis. */
+/** Fresh queue module per test, with `sendDanmaku` stubbed. */
 async function loadQueue() {
   const sendDanmaku = mock(
     async (message: string): Promise<SendDanmakuResult> => ({ success: true, message, isEmoticon: false })
   )
-  const key = `__sendQueueTest${++moduleId}`
-  Reflect.set(globalThis, key, { sendDanmaku })
-  // Transpile first so type-only specifiers are gone before the import is swapped.
-  const js = new Bun.Transpiler({ loader: 'ts' }).transformSync(source)
-  const injected = js.replace(
-    /import\s*\{([^}]+)\}\s*from\s*["']\.\/api["'];?/,
-    (_match, names) => `const {${names}} = globalThis[${JSON.stringify(key)}];`
-  )
-  try {
-    const queue: typeof import('./send-queue') = await import(
-      `data:text/javascript;base64,${Buffer.from(injected).toString('base64')}`
-    )
-    return { queue, sendDanmaku }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  const queue = await loadWithMocks<typeof import('./send-queue')>(new URL('./send-queue.ts', import.meta.url), {
+    './api': { sendDanmaku },
+  })
+  return { queue, sendDanmaku }
 }
 
 describe('enqueueDanmaku guard', () => {

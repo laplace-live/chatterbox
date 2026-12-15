@@ -18,10 +18,7 @@ export interface ComboboxOption {
   searchText?: string
 }
 
-/**
- * shadcn-style Combobox: filterable, keyboard-navigable popover list; generic over the option type.
- * @remarks Popover is positioned against the trigger, so opening near an `overflow-hidden` panel's bottom edge can clip it.
- */
+/** shadcn-style Combobox: filterable, keyboard-navigable popover list; generic over the option type. */
 export interface ComboboxProps<O extends ComboboxOption = ComboboxOption> {
   value: string
   options: O[]
@@ -38,7 +35,7 @@ export interface ComboboxProps<O extends ComboboxOption = ComboboxOption> {
   /** When `value` isn't in `options`, render a sentinel row using this label to surface a stale selection. */
   missingLabel?: (value: string) => string
   /** Custom rendering for each option row; defaults to a single-line `label ?? value`, bold when selected. */
-  renderItem?: (option: O, state: { selected: boolean; active: boolean }) => ComponentChildren
+  renderItem?: (option: O) => ComponentChildren
 
   disabled?: boolean
   className?: string
@@ -71,13 +68,9 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  // `searchText` wins entirely; else lowercased value + label.
-  const haystack = (o: O): string => {
-    if (o.searchText !== undefined) return o.searchText.toLowerCase()
-    const v = o.value.toLowerCase()
-    if (o.label && o.label !== o.value) return `${v} ${o.label.toLowerCase()}`
-    return v
-  }
+  // `searchText` wins entirely; else the value, plus the label when it differs.
+  const haystack = (o: O) =>
+    (o.searchText ?? (o.label && o.label !== o.value ? `${o.value} ${o.label}` : o.value)).toLowerCase()
 
   // Empty query passes the full list so the popover doubles as a plain dropdown.
   const q = query.value.trim().toLowerCase()
@@ -85,8 +78,6 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
 
   const selectedOption = options.find(o => o.value === value)
   const showMissing = !!value && !selectedOption && !!missingLabel
-
-  // Prefer the matched option's `label` over the raw id.
   const triggerLabel = selectedOption?.label ?? value
 
   // Reset cursor on filter change so the highlight can't point at a now-unmatched row.
@@ -96,11 +87,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
 
   // Clamp highlight when the option set shrinks.
   useEffect(() => {
-    if (filtered.length === 0) {
-      highlight.value = 0
-    } else if (highlight.value >= filtered.length) {
-      highlight.value = filtered.length - 1
-    }
+    if (highlight.value >= filtered.length) highlight.value = Math.max(filtered.length - 1, 0)
   }, [filtered.length])
 
   // On open: focus input, anchor highlight on the selected option. On close: clear filter.
@@ -114,8 +101,6 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
       highlight.value = 0
     }
   }, [open.value])
-
-  // Outside-click and Escape are handled by <Popover>, not our own document listeners.
 
   // Keep the highlighted option visible; `block: 'nearest'` avoids jerking a row already in view.
   useEffect(() => {
@@ -171,7 +156,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
       onOpenChange={v => {
         open.value = v
       }}
-      // `block` overrides the Popover wrapper's default `inline-block` to keep flex-1 sizing.
+      // `block` overrides the Popover wrapper's default `inline-flex` to keep flex-1 sizing.
       className={cn('block min-w-0', className)}
     >
       <PopoverTrigger>
@@ -207,7 +192,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
       </PopoverTrigger>
 
       {/* matchTriggerWidth stretches the dropdown to the trigger (content is position:fixed). */}
-      <PopoverContent side='bottom' align='start' matchTriggerWidth>
+      <PopoverContent matchTriggerWidth>
         <div class='p-1'>
           <input
             ref={inputRef}
@@ -232,11 +217,8 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
         <Separator />
 
         <ScrollArea ref={listRef} role='listbox' className='max-h-50'>
-          {options.length === 0 && !showMissing ? (
-            // Pre-fetch (no options yet): unloadedText if supplied, else emptyText.
-            <div class='px-2 py-1 text-ga5'>{unloadedText ?? emptyText}</div>
-          ) : filtered.length === 0 && !showMissing ? (
-            <div class='px-2 py-1 text-ga5'>{emptyText}</div>
+          {filtered.length === 0 && !showMissing ? (
+            <div class='px-2 py-1 text-ga5'>{options.length === 0 ? (unloadedText ?? emptyText) : emptyText}</div>
           ) : (
             filtered.map((opt, i) => {
               const selected = opt.value === value
@@ -267,7 +249,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
                   {/* min-w-0 lets inner content wrap inside the flex row instead of forcing the button wider. */}
                   <div class='min-w-0 flex-1'>
                     {renderItem ? (
-                      renderItem(opt, { selected, active })
+                      renderItem(opt)
                     ) : (
                       <span class={cn('block truncate', selected && 'font-bold')}>{opt.label ?? opt.value}</span>
                     )}

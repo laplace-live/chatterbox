@@ -1,14 +1,8 @@
-/**
- * Per-uid local user notes, keyed by `String(uid)` for stable JSON round-trips.
- * The whole `Record<uid, UserNote>` lives under one GM key so a single signal
- * drives every consumer. Notes are not size-capped. A notes-only export exists
- * alongside the whole-settings export so a curated set can be shared without
- * leaking other config.
- */
+/** Per-uid local user notes under one GM key; the notes-only export shares them without leaking other settings. */
 
 import { fileTimestamp } from './display-time'
 import { gmSignal } from './gm-signal'
-import { isRecord } from './utils'
+import { downloadJson, errorMessage, isRecord } from './utils'
 
 export interface UserNote {
   /** Free-form note text. May contain newlines. No length limit. */
@@ -21,50 +15,40 @@ export interface UserNote {
 export const userNotes = gmSignal<Record<string, UserNote>>('userNotes', {})
 
 /** Read the note for `uid`. Returns null when the uid has no note. */
-export function getUserNote(uid: number | string | null | undefined): UserNote | null {
-  if (uid === null || uid === undefined) return null
+export function getUserNote(uid: number | null): UserNote | null {
+  if (uid === null) return null
+  const notes = userNotes.value
   const key = String(uid)
-  const note = userNotes.value[key]
   // `hasOwn` so a uid like `toString`/`__proto__` can't return a prototype method.
-  if (!Object.hasOwn(userNotes.value, key)) return null
-  return note ?? null
+  return Object.hasOwn(notes, key) ? (notes[key] ?? null) : null
 }
 
-/**
- * Upsert the note for `uid`. Empty / whitespace-only `note` deletes the
- * entry instead of storing a blank, so the indicator stays accurate.
- */
-export function setUserNote(uid: number | string, note: string): void {
-  const key = String(uid)
-  const trimmed = note.trim()
-  if (trimmed.length === 0) {
+/** Upsert the note for `uid`; a blank `note` deletes the entry instead, so the indicator stays accurate. */
+export function setUserNote(uid: number, note: string): void {
+  if (!note.trim()) {
     deleteUserNote(uid)
     return
   }
   // New object identity so `useEffect`/`computed` consumers fire; mutating in place wouldn't.
-  userNotes.value = {
-    ...userNotes.value,
-    [key]: { note, updatedAt: Date.now() },
-  }
+  userNotes.value = { ...userNotes.value, [String(uid)]: { note, updatedAt: Date.now() } }
 }
 
 /** Remove the note for `uid`. No-op when the uid has no note. */
-export function deleteUserNote(uid: number | string): void {
+export function deleteUserNote(uid: number): void {
   const key = String(uid)
   if (!Object.hasOwn(userNotes.value, key)) return
   const { [key]: _removed, ...rest } = userNotes.value
   userNotes.value = rest
 }
 
-// === Import / export ====================================================
-
 /** Notes-only export file format. Bumped only on breaking shape changes. */
 const FILE_VERSION = 1
 const FILE_PREFIX = 'laplace-chatterbox-user-notes'
+/** `String(uid)` keys only; names like `__proto__` or `toString` collide with `Object.prototype`. */
+const UID_KEY = /^\d+$/
 
+/** A parsed notes file: its export time (`''` when absent) and the notes to apply. */
 export interface UserNotesFile {
-  /** Schema version of THIS file format (not the userscript version). */
-  version: number
   exportedAt: string
   notes: Record<string, UserNote>
 }
@@ -75,21 +59,11 @@ export interface UserNotesFile {
  */
 export function exportUserNotes(): number {
   const notes = userNotes.value
-  const payload: UserNotesFile = {
+  downloadJson(`${FILE_PREFIX}-${fileTimestamp()}.json`, {
     version: FILE_VERSION,
     exportedAt: new Date().toISOString(),
     notes,
-  }
-  const json = JSON.stringify(payload, null, 2)
-  const blob = new Blob([json], { type: 'application/json' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `${FILE_PREFIX}-${fileTimestamp()}.json`
-  document.body.appendChild(a)
-  a.click()
-  a.remove()
-  URL.revokeObjectURL(url)
+  })
   return Object.keys(notes).length
 }
 
@@ -102,7 +76,7 @@ export function parseUserNotesFile(text: string): UserNotesFile {
   try {
     parsed = JSON.parse(text)
   } catch (err) {
-    throw new Error(`JSON 解析失败：${err instanceof Error ? err.message : String(err)}`)
+    throw new Error(`JSON 解析失败：${errorMessage(err)}`)
   }
   if (!isRecord(parsed)) {
     throw new Error('备注文件格式无效')
@@ -113,19 +87,13 @@ export function parseUserNotesFile(text: string): UserNotesFile {
   }
   const notes: Record<string, UserNote> = {}
   for (const [key, v] of Object.entries(rawNotes)) {
-    if (!isRecord(v)) continue
-    const note = typeof v.note === 'string' ? v.note : null
-    const updatedAt = typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) ? v.updatedAt : Date.now()
-    if (note === null) continue
+    if (!UID_KEY.test(key)) continue
     // Skip blank entries: they'd show an indicator but reveal an empty editor.
-    if (note.trim().length === 0) continue
-    notes[key] = { note, updatedAt }
+    if (!isRecord(v) || typeof v.note !== 'string' || !v.note.trim()) continue
+    const updatedAt = typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) ? v.updatedAt : Date.now()
+    notes[key] = { note: v.note, updatedAt }
   }
-  return {
-    version: typeof parsed.version === 'number' ? parsed.version : 0,
-    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
-    notes,
-  }
+  return { exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '', notes }
 }
 
 export type UserNotesImportMode = 'merge' | 'replace'
@@ -157,10 +125,9 @@ export function applyUserNotesFile(file: UserNotesFile, mode: UserNotesImportMod
     return result
   }
 
-  // merge
   const next = { ...userNotes.value }
   for (const [uid, incoming] of Object.entries(file.notes)) {
-    const existing = next[uid]
+    const existing = Object.hasOwn(next, uid) ? next[uid] : undefined
     if (!existing) {
       next[uid] = incoming
       result.added++

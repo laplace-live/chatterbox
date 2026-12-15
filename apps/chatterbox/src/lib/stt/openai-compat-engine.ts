@@ -1,18 +1,15 @@
 /**
- * OpenAI-compatible batch STT engine (self-hosted Whisper, Groq, OpenAI…).
- *
- * There is no streaming here: a VAD segmenter cuts the capture on silence and
- * each segment is uploaded as a WAV, one request in flight so transcripts can't
- * land out of order. Every chunk is therefore final — the tab shows nothing
- * between segments.
+ * OpenAI-compatible batch STT (self-hosted Whisper, Groq, OpenAI…): a VAD segmenter cuts capture on silence and each
+ * segment uploads as a WAV, one request in flight so transcripts stay in order. Every chunk is final.
  */
 
 import type { SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
 import { STT_STOP_TIMEOUT_MS } from '../const'
-import { isWhisperHallucination } from './normalize'
+import { createCaptureHandle } from './capture-handle'
+import { isWhisperHallucination, toError } from './normalize'
 import { transcribeSegment } from './openai-compat-transcribe'
-import { PCM_SAMPLE_RATE, type PcmCapture, startPcmCapture } from './pcm-capture'
+import { PCM_SAMPLE_RATE } from './pcm-capture'
 import { createVadSegmenter } from './vad-segmenter'
 
 /** Backlog bound: a server that can't keep up drops old audio rather than growing lag forever. */
@@ -23,45 +20,32 @@ const MAX_CONSECUTIVE_FAILURES = 3
 const DRAIN_TIMEOUT_MS = STT_STOP_TIMEOUT_MS - 2_000
 const DRAIN_POLL_MS = 100
 
-const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)))
-
-const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
-
 export function createOpenAiCompatEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
   // The tab gates start on a non-empty base URL; missing here is a plumbing bug — fail loudly, never default silently.
   const baseUrl = params.baseUrl ?? ''
-  let capture: PcmCapture | null = null
   let settled = false
-  let stopping = false
-  let paused = false
   let processing = false
-  let inflightAbort: (() => void) | null = null
   let consecutiveFailures = 0
   const queue: Int16Array[] = []
-  const captureAbort = new AbortController()
+  // Ends the session's in-flight upload; the server may still finish, but the result is dropped.
+  const requestAbort = new AbortController()
 
-  const stopCapture = (): void => {
-    captureAbort.abort()
-    capture?.stop()
-    capture = null
+  /** Release everything once; false when the session had already ended. */
+  const settle = (): boolean => {
+    if (settled) return false
+    settled = true
+    queue.length = 0
+    capture.stop()
+    requestAbort.abort()
+    return true
   }
 
   const finish = (): void => {
-    if (settled) return
-    settled = true
-    stopCapture()
-    inflightAbort?.()
-    onEvent({ type: 'state', state: 'stopped' })
-    onEvent({ type: 'finished' })
+    if (settle()) onEvent({ type: 'finished' })
   }
 
   const fail = (err: unknown): void => {
-    if (settled) return
-    settled = true
-    stopCapture()
-    queue.length = 0
-    inflightAbort?.()
-    onEvent({ type: 'error', error: toError(err) })
+    if (settle()) onEvent({ type: 'error', error: toError(err) })
   }
 
   const pump = async (): Promise<void> => {
@@ -71,18 +55,19 @@ export function createOpenAiCompatEngine(params: SttSessionParams, onEvent: SttE
 
     processing = true
     try {
-      const request = transcribeSegment({
-        baseUrl,
-        apiKey: params.apiKey,
-        model: params.model,
-        language: params.languageHints[0] ?? '',
-        samples: segment,
-        sampleRate: PCM_SAMPLE_RATE,
-        translation: params.translation,
-        translationApi: params.translationApi,
-      })
-      inflightAbort = request.abort
-      const result = await request.promise
+      const result = await transcribeSegment(
+        {
+          baseUrl,
+          apiKey: params.apiKey,
+          model: params.model,
+          language: params.languageHints[0] ?? '',
+          samples: segment,
+          sampleRate: PCM_SAMPLE_RATE,
+          translation: params.translation,
+          translationApi: params.translationApi,
+        },
+        requestAbort.signal
+      )
       if (settled) return
 
       if (result.ok) {
@@ -117,22 +102,25 @@ export function createOpenAiCompatEngine(params: SttSessionParams, onEvent: SttE
       fail(err)
       return
     } finally {
-      inflightAbort = null
       processing = false
     }
     void pump()
   }
 
-  const segmenter = createVadSegmenter({
-    sampleRate: PCM_SAMPLE_RATE,
-    onSegment: segment => {
-      if (settled) return
-      queue.push(segment)
-      while (queue.length > MAX_PENDING_SEGMENTS) {
-        queue.shift()
-        console.warn('[chatterbox] 语音识别积压，已丢弃最早的语音片段')
-      }
-      void pump()
+  const segmenter = createVadSegmenter(PCM_SAMPLE_RATE, segment => {
+    if (settled) return
+    queue.push(segment)
+    while (queue.length > MAX_PENDING_SEGMENTS) {
+      queue.shift()
+      console.warn('[chatterbox] 语音识别积压，已丢弃最早的语音片段')
+    }
+    void pump()
+  })
+
+  const capture = createCaptureHandle({
+    deviceId: params.audioDeviceId,
+    onFrame: frame => {
+      if (!settled) segmenter.push(frame)
     },
   })
 
@@ -145,65 +133,28 @@ export function createOpenAiCompatEngine(params: SttSessionParams, onEvent: SttE
       fail(new Error('未配置服务地址'))
       return
     }
-    onEvent({ type: 'state', state: 'connecting' })
-    startPcmCapture({
-      deviceId: params.audioDeviceId,
-      signal: captureAbort.signal,
-      onFrame: frame => {
-        if (paused || settled) return
-        segmenter.push(frame)
-      },
-    })
-      .then(cap => {
-        // Mic permission can resolve after stop() was pressed; don't flip back to 'recording'.
-        if (settled || stopping) {
-          cap.stop()
-          return
-        }
-        capture = cap
-        onEvent({ type: 'connected' })
-        onEvent({ type: 'state', state: 'recording' })
-      })
-      .catch(err => {
-        if (!stopping && !settled) fail(err)
-      })
+    capture.start(fail, () => onEvent({ type: 'connected' }))
   }
 
   const stop = async (): Promise<void> => {
     if (settled) return
-    stopping = true
-    onEvent({ type: 'state', state: 'stopping' })
-    stopCapture()
+    capture.stop()
     // Flush the open segment, then let the queue drain so the last sentence isn't lost.
     segmenter.flush()
     void pump()
     // Wall-clock deadline: background tabs clamp timers to ≥1 s, which would stretch a poll-counted budget past the watchdog.
     const deadline = Date.now() + DRAIN_TIMEOUT_MS
     while (!settled && (processing || queue.length > 0) && Date.now() < deadline) {
-      await delay(DRAIN_POLL_MS)
+      await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS))
     }
     finish()
   }
 
-  const cancel = (): void => {
-    settled = true
-    queue.length = 0
-    stopCapture()
-    inflightAbort?.()
+  return {
+    start,
+    stop,
+    cancel: () => {
+      settle()
+    },
   }
-
-  const pause = (): void => {
-    paused = true
-  }
-
-  const resume = (): void => {
-    paused = false
-  }
-
-  const finalize = (): void => {
-    segmenter.flush()
-    void pump()
-  }
-
-  return { start, stop, cancel, pause, resume, finalize }
 }

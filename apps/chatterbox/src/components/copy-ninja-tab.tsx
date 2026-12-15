@@ -1,5 +1,6 @@
 import type { CopyStatus, MemberRole } from '@laplace.live/kakashi-protocol'
 import { ACTION_SOURCES, DEFAULT_SERVER_URL } from '@laplace.live/kakashi-protocol'
+import type { Signal } from '@preact/signals'
 import { cn } from 'cn'
 
 import { resumeMirror } from '../lib/copy-ninja/mirror'
@@ -19,13 +20,13 @@ import {
   copyNinjaSelfUid,
   copyNinjaServerUrl,
   copyNinjaServerVersion,
-  copyNinjaSources,
   copyNinjaStatus,
   copyNinjaStatusDetail,
   copyNinjaToken,
   isCopySourceEnabled,
   SOURCE_LABELS,
   setClaimedRole,
+  setCopySourceEnabled,
 } from '../lib/copy-ninja/settings'
 import { describeLlmGap, isLlmApiConfigured } from '../lib/llm-tasks'
 import { aiChatEnabled, autoBlendEnabled, llmActivePromptKanchi, llmPromptsKanchi, sendMsg } from '../lib/store'
@@ -51,18 +52,19 @@ const ROLE_TEXT: Record<MemberRole, string> = { master: '主控', standby: '待�
 
 const RESULT_TEXT: Record<CopyStatus, string> = { sent: '已跟随', failed: '失败', dropped: '衰减忽略', skipped: '跳过' }
 
+/** Number input bound to `setting`, clamped to [min, max]; blank or invalid input is ignored. */
 function NumberField({
-  value,
+  setting,
   min,
   max,
   step = 1,
-  onChange,
+  round = false,
 }: {
-  value: number
+  setting: Signal<number>
   min: number
   max: number
   step?: number
-  onChange: (n: number) => void
+  round?: boolean
 }) {
   return (
     <Input
@@ -72,10 +74,12 @@ function NumberField({
       max={String(max)}
       step={String(step)}
       className='w-14'
-      value={value}
+      value={setting.value}
       onInput={e => {
         const n = Number(e.currentTarget.value)
-        if (e.currentTarget.value !== '' && Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n)))
+        if (e.currentTarget.value === '' || !Number.isFinite(n)) return
+        const clamped = Math.min(max, Math.max(min, n))
+        setting.value = round ? Math.round(clamped) : clamped
       }}
     />
   )
@@ -101,7 +105,7 @@ function MirrorSettings() {
             id={`copyNinjaSource-${source}`}
             checked={isCopySourceEnabled(source)}
             onInput={e => {
-              copyNinjaSources.value = { ...copyNinjaSources.value, [source]: e.currentTarget.checked }
+              setCopySourceEnabled(source, e.currentTarget.checked)
             }}
             label={SOURCE_LABELS[source]}
           />
@@ -109,48 +113,18 @@ function MirrorSettings() {
       </div>
       <div class={ROW_CLASS}>
         <span>衰减：随机忽略</span>
-        <NumberField
-          value={copyNinjaDropPercent.value}
-          min={0}
-          max={100}
-          onChange={n => {
-            copyNinjaDropPercent.value = Math.round(n)
-          }}
-        />
+        <NumberField setting={copyNinjaDropPercent} min={0} max={100} round />
         <span>% 的动作</span>
       </div>
       <div class={ROW_CLASS}>
         <span>随机延迟</span>
-        <NumberField
-          value={copyNinjaDelayMinSec.value}
-          min={0}
-          max={60}
-          step={0.5}
-          onChange={n => {
-            copyNinjaDelayMinSec.value = n
-          }}
-        />
+        <NumberField setting={copyNinjaDelayMinSec} min={0} max={60} step={0.5} />
         <span>–</span>
-        <NumberField
-          value={copyNinjaDelayMaxSec.value}
-          min={0}
-          max={60}
-          step={0.5}
-          onChange={n => {
-            copyNinjaDelayMaxSec.value = n
-          }}
-        />
+        <NumberField setting={copyNinjaDelayMaxSec} min={0} max={60} step={0.5} />
         <span>秒</span>
       </div>
       <div class={ROW_CLASS}>
-        <Checkbox
-          id='copyNinjaKanchi'
-          checked={copyNinjaKanchi.value}
-          onInput={e => {
-            copyNinjaKanchi.value = e.currentTarget.checked
-          }}
-          label='感知忍術（经 LLM 改写后再跟随）'
-        />
+        <Checkbox id='copyNinjaKanchi' bind={copyNinjaKanchi} label='感知忍術（经 LLM 改写后再跟随）' />
         {showPromptPicker && (
           <PromptPicker
             className='min-w-10 truncate'
@@ -165,14 +139,7 @@ function MirrorSettings() {
         )}
       </div>
       {kanchiGap && <div class='mb-2 text-[red]'>{kanchiGap}</div>}
-      <Checkbox
-        id='copyNinjaFollowRoom'
-        checked={copyNinjaFollowRoom.value}
-        onInput={e => {
-          copyNinjaFollowRoom.value = e.currentTarget.checked
-        }}
-        label='跟随主控进入直播间'
-      />
+      <Checkbox id='copyNinjaFollowRoom' bind={copyNinjaFollowRoom} label='跟随主控进入直播间' />
       {copyNinjaPaused.value && (
         <div class={cn(ROW_CLASS, 'mt-2')}>
           <span class='text-[red]'>连续发送失败，已暂停跟随</span>
@@ -243,14 +210,7 @@ export function CopyNinjaTab() {
   return (
     <div class='pb-2'>
       <div class={SECTION_CLASS}>
-        <Checkbox
-          id='copyNinjaEnabled'
-          checked={enabled}
-          onInput={e => {
-            copyNinjaEnabled.value = e.currentTarget.checked
-          }}
-          label='启用拷贝忍者'
-        />
+        <Checkbox id='copyNinjaEnabled' bind={copyNinjaEnabled} label='启用拷贝忍者' />
         <div class={HINT_CLASS}>
           多账号联动：每个浏览器（或浏览器用户）登录一个 B 站账号并连接同一个
           kakashi-server，主控账号发出的弹幕由分身账号跟随发送。

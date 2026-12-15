@@ -1,43 +1,24 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 
+import { bundle, importFresh } from '../../testing/bundle'
 import { WEB_AUDIO_DEVICE_ID } from '../const'
 import { PLAYER_VIDEO_SELECTOR } from '../player-dom'
 
 const entry = join(import.meta.dir, '__pcm-capture-test-entry__.ts')
 const logModule = join(import.meta.dir, '__pcm-capture-test-log__.ts')
-let bundle: string
-let loads = 0
-
-beforeAll(async () => {
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: 'bun',
-    files: {
-      [entry]: `export * from './pcm-capture'; export { logs } from './__pcm-capture-test-log__'`,
-      [logModule]: `
-        export const logs = []
-        export function appendLog(msg) { logs.push(msg) }
-      `,
-    },
-    plugins: [
-      {
-        name: 'pcm-capture-test',
-        setup(build) {
-          build.onResolve({ filter: /\/(?:log|__pcm-capture-test-log__)$/ }, () => ({ path: logModule }))
-        },
-      },
-    ],
-  })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  bundle = await result.outputs[0].text()
-})
-
-async function loadPcmCapture() {
-  return import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n//${++loads}`).toString('base64')}`) as Promise<
-    typeof import('./pcm-capture') & { logs: string[] }
-  >
-}
+const code = await bundle(
+  entry,
+  {
+    [entry]: `export * from './pcm-capture'; export { logs } from './__pcm-capture-test-log__'`,
+    [logModule]: `
+      export const logs = []
+      export function appendLog(msg) { logs.push(msg) }
+    `,
+  },
+  [[/\/(?:log|__pcm-capture-test-log__)$/, logModule]]
+)
+const loadPcmCapture = () => importFresh<typeof import('./pcm-capture') & { logs: string[] }>(code)
 
 interface FakeGraphNode {
   connectedTo: unknown

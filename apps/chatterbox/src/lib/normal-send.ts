@@ -2,13 +2,7 @@ import { computed, signal } from '@preact/signals'
 
 import { tryAiEvasion } from './ai-evasion'
 import { ensureRoomId, getCsrfToken } from './api'
-import {
-  formatLockedEmoticonReject,
-  formatUnavailableEmoticonReject,
-  isEmoticonUnique,
-  isLockedEmoticon,
-  isUnavailableEmoticon,
-} from './emoticon'
+import { formatEmoteReject, isEmoteId, isEmoticonUnique } from './emoticon'
 import { describeLlmGap, polishWithLlm } from './llm-tasks'
 import { appendLog } from './log'
 import { applyReplacements } from './replacement'
@@ -22,7 +16,7 @@ import {
   normalSendWrapBrackets,
   normalSendYolo,
 } from './store'
-import { countDanmakuMessages, getGraphemes, processDanmakuMessages } from './utils'
+import { countDanmakuMessages, errorMessage, getGraphemes, processDanmakuMessages } from './utils'
 import { wrapSegment, wrapSplitUnits } from './wrap'
 
 /** Shared lock across 常规发送 and the floating input box while an LLM polish is in flight. */
@@ -32,11 +26,11 @@ export const normalSendPolishing = signal(false)
 function previewNormalSendCount(raw: string): number {
   const trimmed = raw.trim()
   if (!trimmed) return 0
-  if (isEmoticonUnique(trimmed) || isUnavailableEmoticon(trimmed)) return 1
+  if (isEmoteId(trimmed)) return 1
   const replaced = applyReplacements(trimmed)
   const trimmedPreview = replaced.trim()
   if (!trimmedPreview) return 0
-  if (isEmoticonUnique(trimmedPreview) || isUnavailableEmoticon(trimmedPreview)) return 1
+  if (isEmoteId(trimmedPreview)) return 1
   const preview = previewRoadRageText(trimmed, replaced, invisibleChar.value, normalSendRoadRage.value)
   return countDanmakuMessages(preview, wrapSplitUnits(danmakuMaxUnits.value, normalSendWrapBrackets.value))
 }
@@ -66,11 +60,28 @@ export async function polishNormalSendInput(): Promise<boolean> {
     appendLog(`✨ AI 润色：${original} → ${polished}`)
     return true
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`❌ AI 润色失败：${msg}`)
+    appendLog(`❌ AI 润色失败：${errorMessage(err)}`)
     return false
   } finally {
     normalSendPolishing.value = false
+  }
+}
+
+/** Run a manual send with this room's id and csrf token; logs a missing login, and anything thrown as `${errorPrefix}：…`. */
+export async function runManualSend(
+  send: (roomId: number, csrfToken: string) => Promise<void>,
+  errorPrefix = '🔴 发送出错'
+): Promise<void> {
+  try {
+    const roomId = await ensureRoomId()
+    const csrfToken = getCsrfToken()
+    if (!csrfToken) {
+      appendLog('❌ 未找到登录信息，请先登录 Bilibili')
+      return
+    }
+    await send(roomId, csrfToken)
+  } catch (err) {
+    appendLog(`${errorPrefix}：${errorMessage(err)}`)
   }
 }
 
@@ -81,77 +92,43 @@ async function sendNormalDanmaku(): Promise<void> {
     appendLog('⚠️ 消息内容不能为空')
     return
   }
-
-  if (isLockedEmoticon(originalMessage)) {
-    appendLog(formatLockedEmoticonReject(originalMessage, '手动表情'))
+  const reject = (log: string) => {
+    appendLog(log)
     fasongText.value = ''
-    return
   }
 
-  // Cross-room emote ID (e.g. `room_..._...`): B站 echoes it back as plain text, so reject.
-  if (isUnavailableEmoticon(originalMessage)) {
-    appendLog(formatUnavailableEmoticonReject(originalMessage, '手动表情'))
-    fasongText.value = ''
-    return
-  }
-
-  const wasOriginalEmote = isEmoticonUnique(originalMessage)
-  let processedMessage = wasOriginalEmote ? originalMessage : applyReplacements(originalMessage)
-  const trimmedProcessed = processedMessage.trim()
-  if (!trimmedProcessed) {
-    appendLog(`⚠️ 消息替换后为空，未发送：${originalMessage}`)
-    fasongText.value = ''
-    return
-  }
-  if (!wasOriginalEmote && isLockedEmoticon(trimmedProcessed)) {
-    appendLog(formatLockedEmoticonReject(trimmedProcessed, '手动表情'))
-    fasongText.value = ''
-    return
-  }
-  if (!wasOriginalEmote && isUnavailableEmoticon(trimmedProcessed)) {
-    appendLog(formatUnavailableEmoticonReject(trimmedProcessed, '手动表情'))
-    fasongText.value = ''
-    return
-  }
-  const isEmote = wasOriginalEmote || isEmoticonUnique(trimmedProcessed)
-  if (isEmote) processedMessage = trimmedProcessed
-  const wasReplaced = !wasOriginalEmote && originalMessage !== processedMessage
+  // Checked before replacements too, which could turn a cross-room ID (echoed back as plain text) into other text.
+  const earlyReject = formatEmoteReject(originalMessage, '手动表情')
+  if (earlyReject) return reject(earlyReject)
+  const replaced = isEmoticonUnique(originalMessage) ? originalMessage : applyReplacements(originalMessage)
+  const trimmedProcessed = replaced.trim()
+  if (!trimmedProcessed) return reject(`⚠️ 消息替换后为空，未发送：${originalMessage}`)
+  const emoteReject = formatEmoteReject(trimmedProcessed, '手动表情')
+  if (emoteReject) return reject(emoteReject)
+  const isEmote = isEmoticonUnique(trimmedProcessed)
+  const processedMessage = isEmote ? trimmedProcessed : replaced
+  const wasReplaced = originalMessage !== processedMessage
   fasongText.value = ''
 
-  try {
-    const roomId = await ensureRoomId()
-    const csrfToken = getCsrfToken()
-    if (!csrfToken) {
-      appendLog('❌ 未找到登录信息，请先登录 Bilibili')
-      return
-    }
-
-    const {
-      text: roadRageMessage,
-      roadRaged,
-      settle: settleRoadRage,
-    } = applyRoadRageOnSend({
+  await runManualSend(async (roomId, csrfToken) => {
+    const { text, roadRaged, settle } = applyRoadRageOnSend({
       original: originalMessage,
       processed: processedMessage,
       char: invisibleChar.value,
       enabled: normalSendRoadRage.value,
       isEmote,
     })
-    processedMessage = roadRageMessage
 
     // Never wrap emotes (【】 breaks the ID); reserve wrapper units for text segments.
-    const wrap = !isEmote && normalSendWrapBrackets.value
+    const wrap = normalSendWrapBrackets.value
     const segments = isEmote
-      ? [processedMessage]
-      : processDanmakuMessages(processedMessage, wrapSplitUnits(danmakuMaxUnits.value, wrap)).map(s =>
-          wrapSegment(s, wrap)
-        )
+      ? [text]
+      : processDanmakuMessages(text, wrapSplitUnits(danmakuMaxUnits.value, wrap)).map(s => wrapSegment(s, wrap))
     const total = segments.length
 
     let delivered = false
     try {
-      for (let i = 0; i < total; i++) {
-        const segment = segments[i]
+      for (const [i, segment] of segments.entries()) {
         const result = await enqueueDanmaku(segment, roomId, csrfToken, SendPriority.MANUAL, 'manual')
         if (result.success) delivered = true
         const baseLabel = result.isEmoticon ? '手动表情' : roadRaged ? '手动·路怒' : '手动'
@@ -165,16 +142,13 @@ async function sendNormalDanmaku(): Promise<void> {
         }
       }
     } finally {
-      settleRoadRage(delivered)
+      settle(delivered)
     }
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    appendLog(`🔴 发送出错：${msg}`)
-  }
+  })
 }
 
 /** Enter-key / manual submit handler; in YOLO mode polishes first and aborts if the LLM is unusable. */
-export async function submitNormalSend(): Promise<void> {
+async function submitNormalSend(): Promise<void> {
   // Composers stay focused (read-only) while polishing, so Enter still lands here; sending now would race the polish.
   if (normalSendPolishing.value) return
   if (normalSendYolo.value) {

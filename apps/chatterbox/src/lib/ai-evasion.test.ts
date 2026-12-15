@@ -1,66 +1,55 @@
-import { describe, expect, mock, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { signal } from '@preact/signals'
 
+import { loadWithMocks } from '../testing/load-with-mocks'
 import * as constants from './const'
 import * as utils from './utils'
 import * as wrap from './wrap'
 
-const source = await Bun.file(new URL('./ai-evasion.ts', import.meta.url)).text()
-const transpiledJs = new Bun.Transpiler({ loader: 'ts' }).transformSync(source)
-let moduleId = 0
-
-async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: string[]; failChunkAt?: number } = {}) {
+async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: unknown; failChunkAt?: number } = {}) {
   const aiEvasion = signal(true)
   const danmakuMaxUnits = signal(opts.maxUnits ?? 80)
   const invisibleChar = signal('\u00AD')
   const sent: string[] = []
-  const enqueueDanmaku = mock(
-    async (
-      message: string,
-      _roomId: number,
-      _csrf: string,
-      _priority: number,
-      _source: string,
-      guard?: () => boolean
-    ) => {
-      if (guard && !guard()) return { success: false, cancelled: true, message, isEmoticon: false }
-      const idx = sent.length
-      sent.push(message)
-      if (opts.failChunkAt === idx) return { success: false, message, isEmoticon: false, error: 'f' }
-      return { success: true, message, isEmoticon: false }
-    }
-  )
-  const fetch = mock(async () =>
+  const logs: string[] = []
+  const enqueueDanmaku = async (
+    message: string,
+    _roomId: number,
+    _csrf: string,
+    _priority: number,
+    _source: string,
+    guard?: () => boolean
+  ) => {
+    if (guard && !guard()) return { success: false, cancelled: true, message, isEmoticon: false }
+    const idx = sent.length
+    sent.push(message)
+    if (opts.failChunkAt === idx) return { success: false, message, isEmoticon: false, error: 'f' }
+    return { success: true, message, isEmoticon: false }
+  }
+  const fetch = async () =>
     Response.json({
       completion: opts.sensitiveWords
         ? { hasSensitiveContent: true, sensitiveWords: opts.sensitiveWords }
         : { hasSensitiveContent: false },
     })
+  const mod = await loadWithMocks<typeof import('./ai-evasion')>(
+    new URL('./ai-evasion.ts', import.meta.url),
+    {
+      './const': constants,
+      './emoticon': { isEmoticonUnique: () => false },
+      './log': {
+        appendLog: (line: string) => {
+          logs.push(line)
+        },
+      },
+      './send-queue': { enqueueDanmaku, SendPriority: { MANUAL: 2 } },
+      './store': { aiEvasion, danmakuMaxUnits, invisibleChar },
+      './utils': utils,
+      './wrap': wrap,
+    },
+    { fetch }
   )
-  const dependencies: Record<string, unknown> = {
-    './const': constants,
-    './emoticon': { isEmoticonUnique: () => false },
-    './log': { appendLog: () => {} },
-    './send-queue': { enqueueDanmaku, SendPriority: { MANUAL: 2 } },
-    './store': { aiEvasion, danmakuMaxUnits, invisibleChar },
-    './utils': utils,
-    './wrap': wrap,
-  }
-  const key = `__aiEvasionTest${++moduleId}`
-  Reflect.set(globalThis, key, { fetch, dependencies })
-  const injected = transpiledJs.replace(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?/g, (_match, names, path) => {
-    if (!(path in dependencies)) throw new Error(`Unmocked import: ${path}`)
-    return `const {${names}} = globalThis[${JSON.stringify(key)}].dependencies[${JSON.stringify(path)}];`
-  })
-  const code = `const { fetch } = globalThis[${JSON.stringify(key)}];\n${injected}`
-  try {
-    const mod: typeof import('./ai-evasion') = await import(
-      `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`
-    )
-    return { mod, sent }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  return { mod, sent, logs }
 }
 
 describe('splitEvadedMessage', () => {
@@ -114,5 +103,16 @@ describe('tryAiEvasion overflow splitting', () => {
     const result = await mod.tryAiEvasion(message, 100, 'csrf', '', 'manual')
     expect(result).toMatchObject({ success: false, error: 'f' })
     expect(sent).toHaveLength(1)
+  })
+})
+
+describe('tryAiEvasion audit replies', () => {
+  test('sensitiveWords that is not a list of non-empty strings detects nothing', async () => {
+    for (const sensitiveWords of ['敏感词', ['敏感词', ''], ['敏感词', 1]]) {
+      const { mod, sent, logs } = await loadAiEvasion({ sensitiveWords })
+      expect(await mod.tryAiEvasion('有敏感词', 100, 'csrf', '', 'manual')).toEqual({ success: false })
+      expect(sent).toEqual([])
+      expect(logs.at(-1)).toBe('⚠️ 无法检测到敏感词，请手动检查')
+    }
   })
 })

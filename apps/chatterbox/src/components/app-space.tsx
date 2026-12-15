@@ -2,13 +2,7 @@ import { FoldableInfoItems } from './info-items'
 import { StatusBar } from './status-bar'
 import { UnlockChip } from './unlock-chip'
 
-/**
- * Minimal app surface for `space.bilibili.com`.
- *
- * Live-only modules are kept out of the tree entirely here; they'd crash
- * against a space page (no `.chat-items`, no `livePlayer`, no `ensureRoomId`).
- * `main.tsx` writes the URL-parsed uid into `infoCurrentUid` before render.
- */
+/** Minimal app surface for `space.bilibili.com`; live-only modules stay out, as they'd crash without a live room. */
 export function AppSpace() {
   return (
     <StatusBar>

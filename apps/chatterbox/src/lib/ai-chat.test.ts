@@ -10,7 +10,7 @@ import type { LumaSample, RecentClip, SceneCutEvent, SceneNote, VisionAvailabili
 import { loadWithFakeGm } from '../testing/fake-gm'
 import { loadWithMocks } from '../testing/load-with-mocks'
 import * as constants from './const'
-import { isRecord, parseEmbeddedJson } from './utils'
+import { errorMessage, isRecord, parseEmbeddedJson } from './utils'
 import { describeAvailability } from './vision/availability'
 import { clampVisionFrames, resolveVisionEdge } from './vision/config'
 import { LUMA_HEIGHT, LUMA_WIDTH, lumaDiff, SAME_SCENE_DIFF, SCENE_CUT_DIFF } from './vision/luma'
@@ -184,12 +184,11 @@ async function createHarness() {
       classifyMediaRejection: llm.classifyMediaRejection,
       modelRejectsImages: llm.modelRejectsImages,
     },
-    './llm-tasks': { isLlmReady: () => true },
+    './llm-tasks': { getActiveLlmPrompt: () => PROMPT, isLlmReady: () => true },
     './log': { appendLog: log },
-    './prompts': { getActiveLlmPrompt: () => PROMPT },
     './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 0 } },
     './store': settings,
-    './utils': { isRecord, parseEmbeddedJson },
+    './utils': { errorMessage, isRecord, parseEmbeddedJson },
     './vision/availability': { describeAvailability },
     './vision/captioner': { requestFreshScene },
     './vision/clip-recorder': { getRecentClip },
@@ -232,7 +231,6 @@ async function createHarness() {
         id: 1,
         transcript: '',
         decision: { send: true, message: text, reason: '', scene: '', usesScene: false },
-        createdAt: now,
         frames: [],
         stale: false,
       },
@@ -365,6 +363,18 @@ describe('AI chat context', () => {
     )
   })
 
+  test('an imported viewer window of 0 or below keeps just the newest viewer message', async () => {
+    // 0 runs first: an unclamped trim fails there instead of looping forever on -1.
+    for (const window of [0, -1]) {
+      const h = await createHarness()
+      h.settings.aiChatViewerWindow.value = window
+      h.message('第一条弹幕')
+      h.message('第二条弹幕')
+      await h.fire(3_000)
+      expect(userText(h.call())).toContain('"""\n[最近观众弹幕]:\n  观众: 第二条弹幕\n"""')
+    }
+  })
+
   test('a review-mode candidate counts as said, as sent once accepted, and as unsaid once skipped', async () => {
     const h = await createHarness()
     h.replies.push(reply({ message: '泡沫的真没怎么见过' }), reply({ message: '干粉最常见' }))
@@ -380,6 +390,19 @@ describe('AI chat context', () => {
     expect(userText(h.call())).toContain(
       '[主播]: 泡沫的我都没怎么见过\n[你已发送]: 泡沫的是少见\n\n[主播]: 最常见的是干粉\n[你已发送]: [未采用:干粉最常见]\n'
     )
+  })
+})
+
+describe('AI chat status', () => {
+  test('an end-of-speech marker after a round took the transcript leaves the pill idle', async () => {
+    const h = await createHarness()
+    h.settings.sttTranscriptBuffer.value = '大家好。'
+    await h.fire(500)
+    h.settings.sttEndpointReached.value = true
+    expect(h.engine.aiChatStatus.value).toBe('waiting')
+    await h.fire(500)
+    expect(h.chatCompletion).toHaveBeenCalledTimes(1)
+    expect(h.engine.aiChatStatus.value).toBe('idle')
   })
 })
 
@@ -717,6 +740,23 @@ describe('AI chat stream vision', () => {
     h.settings.visionEnabled.value = true
     h.settings.activeLlmProvider.value = { ...h.provider, models: [{ id: 'vision-model', inputModalities: ['text'] }] }
     h.fakes.current = frame(10_000, 120)
+    await h.triggerNow()
+
+    expect(h.call().messages[1].content).toBe(VIEWER_ONLY)
+    expect(h.grabCurrentFrame).not.toHaveBeenCalled()
+    expect(h.engine.aiChatVisionNote.value).toBe('当前模型不支持图片输入')
+  })
+
+  test('a model id with stray spaces is matched trimmed, as the request and the UI note use it', async () => {
+    const h = await createHarness()
+    h.settings.visionEnabled.value = true
+    h.settings.activeLlmProvider.value = {
+      ...h.provider,
+      model: ' vision-model ',
+      models: [{ id: 'vision-model', inputModalities: ['text'] }],
+    }
+    h.fakes.current = frame(10_000, 120)
+    expect(h.engine.aiChatModelRejectsImages()).toBe(true)
     await h.triggerNow()
 
     expect(h.call().messages[1].content).toBe(VIEWER_ONLY)

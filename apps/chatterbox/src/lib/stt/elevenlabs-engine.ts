@@ -1,19 +1,15 @@
 /**
- * ElevenLabs Scribe v2 Realtime `SttEngine` — raw WebSocket implementation.
- *
- * Avoids `@elevenlabs/client`: it bundles `livekit-client`, whose webrtc-adapter
- * shim runs at import time and throws in the bilibili page context. Token rides
- * `?token=` since browsers can't set `xi-api-key` on a WebSocket. Transcription-
- * only, so `params.translation` is ignored; `finalize` is a no-op (VAD auto-commits).
+ * ElevenLabs Scribe v2 Realtime over a raw WebSocket; `@elevenlabs/client` bundles `livekit-client`, whose
+ * import-time webrtc-adapter shim throws in the bilibili page. Transcription only: `params.translation` is ignored.
  */
 
 import type { SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
-import { ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_WS_URL } from '../const'
+import { ELEVENLABS_API_BASE, ELEVENLABS_DEFAULT_MODEL, ELEVENLABS_WS_URL } from '../const'
+import { readStringField } from '../utils'
 import { int16ToBase64 } from './audio'
-import { mintElevenLabsToken } from './elevenlabs-token'
-import { elevenLabsTextToChunk, readStringField } from './normalize'
-import { PCM_SAMPLE_RATE, type PcmCapture, startPcmCapture } from './pcm-capture'
+import { PCM_SAMPLE_RATE } from './pcm-capture'
+import { createSocketEngine, fetchJson } from './socket-engine'
 
 // Fatal types end the session; transient warnings (commit_throttled, rate_limited, …) are ignored.
 const FATAL_MESSAGE_TYPES = new Set([
@@ -26,105 +22,26 @@ const FATAL_MESSAGE_TYPES = new Set([
   'transcriber_error',
 ])
 
-const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)))
+const COMMIT_WAIT_MS = 3000
 
 export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
-  let aborted = false
-  let settled = false
-  let stopping = false
-  let paused = false
-  let ws: WebSocket | null = null
-  let capture: PcmCapture | null = null
-  const captureAbort = new AbortController()
+  // Audio sent since the last committed transcript, which VAD may not have committed yet.
+  let uncommittedAudio = false
 
-  const stopCapture = (): void => {
-    captureAbort.abort()
-    capture?.stop()
-    capture = null
-  }
-
-  const finish = (): void => {
-    if (settled) return
-    settled = true
-    stopCapture()
-    onEvent({ type: 'state', state: 'stopped' })
-    onEvent({ type: 'finished' })
-  }
-
-  const fail = (err: unknown): void => {
-    if (settled || aborted) return
-    settled = true
-    stopCapture()
-    try {
-      ws?.close()
-    } catch {
-      // closing a socket that never opened can throw
-    }
-    onEvent({ type: 'error', error: toError(err) })
-  }
-
-  const beginAudio = async (): Promise<void> => {
-    const cap = await startPcmCapture({
+  return createSocketEngine(
+    {
       deviceId: params.audioDeviceId,
-      signal: captureAbort.signal,
-      onFrame: frame => {
-        if (paused || stopping || !ws || ws.readyState !== WebSocket.OPEN) return
-        ws.send(
-          JSON.stringify({
-            message_type: 'input_audio_chunk',
-            audio_base_64: int16ToBase64(frame),
-            sample_rate: PCM_SAMPLE_RATE,
-          })
+      connect: async () => {
+        const key = params.apiKey.trim()
+        if (!key) throw new Error('请填写 ElevenLabs API Key')
+        // A WebSocket can't carry the `xi-api-key` header, so mint a single-use token (~15 min) for `?token=`.
+        const body = await fetchJson(
+          `${ELEVENLABS_API_BASE}/single-use-token/realtime_scribe`,
+          { method: 'POST', headers: { 'xi-api-key': key } },
+          '令牌响应'
         )
-      },
-    })
-    if (aborted || settled || stopping) {
-      cap.stop()
-      return
-    }
-    capture = cap
-  }
-
-  const handleMessage = (raw: string): void => {
-    let message: unknown
-    try {
-      message = JSON.parse(raw)
-    } catch {
-      return
-    }
-    const messageType = readStringField(message, 'message_type')
-    if (!messageType) return
-    switch (messageType) {
-      case 'partial_transcript': {
-        const text = readStringField(message, 'text')
-        if (text) onEvent({ type: 'transcript', chunks: [elevenLabsTextToChunk(text, false)] })
-        break
-      }
-      case 'committed_transcript': {
-        const text = readStringField(message, 'text')
-        if (text) {
-          onEvent({ type: 'transcript', chunks: [elevenLabsTextToChunk(text, true)] })
-          onEvent({ type: 'endpoint' })
-        }
-        break
-      }
-      case 'session_started':
-      case 'committed_transcript_with_timestamps':
-        break
-      default: {
-        if (FATAL_MESSAGE_TYPES.has(messageType)) {
-          const detail = readStringField(message, 'error')
-          fail(new Error(detail ? `${messageType}: ${detail}` : messageType))
-        }
-      }
-    }
-  }
-
-  const start = (): void => {
-    void (async () => {
-      try {
-        const token = await mintElevenLabsToken(params.apiKey)
-        if (aborted || settled) return
+        const token = readStringField(body, 'token')
+        if (token === undefined) throw new Error('ElevenLabs 令牌响应格式不正确（缺少 token 字段）')
 
         const url = new URL(ELEVENLABS_WS_URL)
         url.searchParams.set('model_id', params.model || ELEVENLABS_DEFAULT_MODEL)
@@ -133,64 +50,41 @@ export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEng
         const languageCode = params.languageHints[0]
         if (languageCode) url.searchParams.set('language_code', languageCode)
         url.searchParams.set('token', token)
-
-        const socket = new WebSocket(url.toString())
-        ws = socket
-
-        socket.onopen = () => {
-          if (aborted || settled || stopping) {
-            socket.close()
-            return
+        return { url: url.toString() }
+      },
+      encodeFrame: frame => {
+        uncommittedAudio = true
+        return JSON.stringify({
+          message_type: 'input_audio_chunk',
+          audio_base_64: int16ToBase64(frame),
+          sample_rate: PCM_SAMPLE_RATE,
+        })
+      },
+      onMessage: (message, { finish, fail, draining }) => {
+        const messageType = readStringField(message, 'message_type')
+        if (messageType === 'partial_transcript' || messageType === 'committed_transcript') {
+          const text = readStringField(message, 'text')
+          const isFinal = messageType === 'committed_transcript'
+          if (isFinal) uncommittedAudio = false
+          if (text) {
+            onEvent({ type: 'transcript', chunks: [{ text, isFinal, kind: 'original' }] })
+            if (isFinal) onEvent({ type: 'endpoint' })
           }
-          onEvent({ type: 'state', state: 'running' })
-          onEvent({ type: 'connected' })
-          void beginAudio().catch(err => {
-            if (!aborted && !settled && !stopping) fail(err)
-          })
+          if (isFinal && draining) finish()
+        } else if (messageType && FATAL_MESSAGE_TYPES.has(messageType)) {
+          const detail = readStringField(message, 'error')
+          fail(new Error(detail ? `${messageType}: ${detail}` : messageType))
         }
-        socket.onmessage = event => {
-          if (typeof event.data === 'string') handleMessage(event.data)
-        }
-        socket.onerror = () => fail(new Error('WebSocket 连接错误'))
-        socket.onclose = () => finish()
-      } catch (err) {
-        fail(err)
-      }
-    })()
-  }
-
-  const stop = async (): Promise<void> => {
-    if (settled || stopping) return
-    stopping = true
-    onEvent({ type: 'state', state: 'stopping' })
-    stopCapture()
-    if (!ws) {
-      finish()
-      return
-    }
-    try {
-      ws.close()
-    } catch {}
-  }
-
-  const cancel = (): void => {
-    aborted = true
-    settled = true
-    stopCapture()
-    try {
-      ws?.close()
-    } catch {}
-  }
-
-  const pause = (): void => {
-    paused = true
-  }
-
-  const resume = (): void => {
-    paused = false
-  }
-
-  const finalize = (): void => {}
-
-  return { start, stop, cancel, pause, resume, finalize }
+      },
+      // Commit pending speech on stop; ElevenLabs answers with committed_transcript but leaves closing to us.
+      drain: {
+        message: () =>
+          uncommittedAudio
+            ? { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: PCM_SAMPLE_RATE }
+            : undefined,
+        ms: COMMIT_WAIT_MS,
+      },
+    },
+    onEvent
+  )
 }

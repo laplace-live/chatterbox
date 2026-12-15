@@ -1,8 +1,8 @@
 import { cn } from 'cn'
-import type { TargetedPointerEvent } from 'preact'
+import type { ComponentChildren, TargetedPointerEvent } from 'preact'
 
 import { startPointerDrag } from '../lib/pointer-drag'
-import { activeTab, dialogOpen, dialogWidth, optimizeLayout } from '../lib/store'
+import { activeTab, dialogOpen, dialogWidth, optimizeLayout, sendMsg } from '../lib/store'
 import { AboutTab } from './about-tab'
 import { AiChatSection } from './ai-chat-section'
 import { AutoBlendControls } from './auto-blend-controls'
@@ -13,6 +13,7 @@ import { LogPanel } from './log-panel'
 import { MemesList } from './memes-list'
 import { NormalSendTab } from './normal-send-tab'
 import { SettingsTab } from './settings-tab'
+import { STATUS_BAR_BUTTON_CLASS } from './status-bar'
 import { SttTab } from './stt-tab'
 import { Tabs } from './tabs'
 import { ScrollArea } from './ui/scroll-area'
@@ -22,7 +23,7 @@ const DIALOG_MIN_WIDTH = 180
 const DIALOG_MAX_WIDTH = 900
 const DIALOG_VIEWPORT_MARGIN = 40
 
-/** Clamp a width to the current viewport-aware envelope; re-reads window.innerWidth each call, so resizing the browser mid-drag tightens the bound live. */
+/** Clamp a dialog width to the viewport-aware envelope; re-reads `window.innerWidth`, so a mid-drag resize applies. */
 export function clampWidth(raw: number): number {
   const viewportMax = Math.min(DIALOG_MAX_WIDTH, window.innerWidth - DIALOG_VIEWPORT_MARGIN)
   return Math.max(DIALOG_MIN_WIDTH, Math.min(raw, viewportMax))
@@ -36,21 +37,25 @@ export function Configurator() {
   const width = clampWidth(dialogWidth.value)
 
   // Optimized: panel owns the scroll (dialog is overflow-hidden). Legacy: dialog scrolls, panel grows.
-  const panelClass = (active: boolean) =>
-    cn(
-      // Horizontal padding lives on the per-tab wrapper, not the dialog (which also holds `<Tabs />`).
-      'px-[10px]',
-      !active && 'hidden',
-      active && optimized && 'min-h-0 flex-1',
-      // Visible overflow keeps the dialog as the sticky accordion headers' scroll container.
-      active && !optimized && 'block overflow-visible'
-    )
+  const panel = (id: string, content: ComponentChildren) => (
+    <ScrollArea
+      className={cn(
+        // Horizontal padding lives on the per-tab wrapper, not the dialog (which also holds `<Tabs />`).
+        'px-[10px]',
+        tab !== id && 'hidden',
+        tab === id && optimized && 'min-h-0 flex-1',
+        // Visible overflow keeps the dialog as the sticky accordion headers' scroll container.
+        tab === id && !optimized && 'block overflow-visible'
+      )}
+    >
+      {content}
+    </ScrollArea>
+  )
 
   return (
     <ScrollArea
       id='laplace-chatterbox-dialog'
-      // Visible+optimized: flex column, overflow-hidden (children opt back into scroll). Non-optimized: legacy block growing to viewport height.
-      // z-index sits one below the status bar so its popovers (trapped in the bar's stacking context) can render over this dialog.
+      // One z-index below the status bar, so its popovers (trapped in the bar's stacking context) render over this dialog.
       className={cn(
         'fixed right-1 bottom-[calc(34px)] z-2147483646 text-[13px]',
         'min-w-12.5 rounded bg-bg1 shadow-md ring ring-ga6/30',
@@ -63,39 +68,27 @@ export function Configurator() {
       <ResizeHandle />
       <Tabs />
 
-      <ScrollArea className={panelClass(tab === 'fasong')}>
-        <AutoSendControls />
-        <div class='my-1'>
-          <AutoBlendControls />
-        </div>
-        <div class='my-1'>
-          <AiChatSection />
-        </div>
-        <div class='my-1'>
-          <MemesList />
-        </div>
-        <NormalSendTab />
-      </ScrollArea>
-
-      <ScrollArea className={panelClass(tab === 'tongchuan')}>
-        <SttTab />
-      </ScrollArea>
-
-      <ScrollArea className={panelClass(tab === 'gift')}>
-        <GiftTab />
-      </ScrollArea>
-
-      <ScrollArea className={panelClass(tab === 'ninja')}>
-        <CopyNinjaTab />
-      </ScrollArea>
-
-      <ScrollArea className={panelClass(tab === 'settings')}>
-        <SettingsTab />
-      </ScrollArea>
-
-      <ScrollArea className={panelClass(tab === 'about')}>
-        <AboutTab />
-      </ScrollArea>
+      {panel(
+        'fasong',
+        <>
+          <AutoSendControls />
+          <div class='my-1'>
+            <AutoBlendControls />
+          </div>
+          <div class='my-1'>
+            <AiChatSection />
+          </div>
+          <div class='my-1'>
+            <MemesList />
+          </div>
+          <NormalSendTab />
+        </>
+      )}
+      {panel('tongchuan', <SttTab />)}
+      {panel('gift', <GiftTab />)}
+      {panel('ninja', <CopyNinjaTab />)}
+      {panel('settings', <SettingsTab />)}
+      {panel('about', <AboutTab />)}
 
       <div class='px-2.5 pb-1.25'>
         <LogPanel />
@@ -117,7 +110,6 @@ function ResizeHandle() {
     startPointerDrag(e.currentTarget, e.pointerId, {
       cursor: 'ew-resize',
       onMove: ev => {
-        // Right-anchored: leftward motion increases width, hence `startX - currentX`.
         dialogWidth.value = clampWidth(startWidth + startX - ev.clientX)
       },
     })
@@ -125,19 +117,28 @@ function ResizeHandle() {
 
   return (
     <div
-      class={cn(
-        // Absolute against the fixed dialog, which already establishes a containing block.
-        'absolute top-0 bottom-0 left-0 w-0.75',
-        'cursor-ew-resize select-none',
-        // Sit above tab buttons / panels so the strip is always grabbable.
-        'z-10',
-        // Hover/active feedback so the affordance is discoverable without a permanent seam.
-        'hover:bg-ga3 active:bg-ga4'
-      )}
-      // `touch-action: none` so a touch-drag resizes instead of panning the page; inline since our UnoCSS preset lacks `touch-none`.
+      // z-10 keeps the strip above tab buttons and panels, so it's always grabbable.
+      class='absolute top-0 bottom-0 left-0 z-10 w-0.75 cursor-ew-resize select-none hover:bg-ga3 active:bg-ga4'
+      // So a touch-drag resizes instead of panning the page.
       style={{ touchAction: 'none' }}
       onPointerDown={onPointerDown}
       title='拖动以调整面板宽度'
     />
+  )
+}
+
+/** Toggle for the floating configurator; live rooms only, since its tabs read live-room state. */
+export function ConfiguratorButton() {
+  return (
+    <button
+      type='button'
+      id='laplace-chatterbox-toggle'
+      onClick={() => {
+        dialogOpen.value = !dialogOpen.value
+      }}
+      class={cn(STATUS_BAR_BUTTON_CLASS, sendMsg.value ? 'bg-brand' : 'bg-ga6')}
+    >
+      直播助手
+    </button>
   )
 }

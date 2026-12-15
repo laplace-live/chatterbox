@@ -1,5 +1,5 @@
-import { isEmoticonUnique, isUnavailableEmoticon } from '../lib/emoticon'
-import { describeLlmGap, isLlmApiConfigured } from '../lib/llm-tasks'
+import { isEmoteId } from '../lib/emoticon'
+import { isLlmReady } from '../lib/llm-tasks'
 import { appendLog } from '../lib/log'
 import { cancelLoop } from '../lib/loop'
 import { applyReplacements } from '../lib/replacement'
@@ -8,7 +8,6 @@ import {
   autoSendMaxLength,
   autoSendPanelOpen,
   autoSendYolo,
-  cachedRoomId,
   danmakuMaxChars,
   danmakuMaxUnits,
   effectiveAutoSendMaxUnits,
@@ -24,8 +23,8 @@ import {
   roomDanmakuChars,
   sendMsg,
 } from '../lib/store'
-import { countDanmakuMessages, getGraphemes, trimText } from '../lib/utils'
-import { PromptPicker } from './prompt-picker'
+import { countDanmakuMessages, previewFirstLine } from '../lib/utils'
+import { persistRoomStateCheckbox, yoloControls } from './send-panel-controls'
 import { AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
@@ -34,11 +33,13 @@ import { Input } from './ui/input'
 import { Label } from './ui/label'
 import { Textarea } from './ui/textarea'
 
-function getPreview(template: string): string {
-  const firstLine = (template.split('\n')[0] ?? '').trim()
-  if (!firstLine) return '(空)'
-  return getGraphemes(firstLine).length > 10 ? `${trimText(firstLine, 40)[0]}…` : firstLine
-}
+const OPTION_TOGGLES = [
+  { id: 'randomColor', setting: randomColor, label: '随机颜色' },
+  { id: 'randomInterval', setting: randomInterval, label: '间隔增加随机性' },
+  { id: 'randomChar', setting: randomChar, label: '随机字符' },
+]
+
+const PREVIEW_GRAPHEMES = 40
 
 export function AutoSendControls() {
   const templates = msgTemplates.value
@@ -47,7 +48,7 @@ export function AutoSendControls() {
   const yolo = autoSendYolo.value
   const isCountEstimate = yolo || randomChar.value
   const msgCount = countDanmakuMessages(currentTemplate, effectiveAutoSendMaxUnits.value, {
-    isEmote: line => isEmoticonUnique(line) || isUnavailableEmoticon(line),
+    isEmote: isEmoteId,
     trimLines: true,
     transformLine: yolo ? undefined : applyReplacements,
     randomChar: !yolo && randomChar.value ? invisibleChar.value : undefined,
@@ -85,10 +86,7 @@ export function AutoSendControls() {
     activeTemplateIndex.value = Math.max(0, idx - 1)
   }
 
-  // Picker shows even when the active draft is empty, so the user can recover by switching.
-  const llmGap = describeLlmGap('autoSend')
-  const llmReady = llmGap === null
-  const showPromptPicker = isLlmApiConfigured() && llmPromptsAutoSend.value.length > 0
+  const llmReady = isLlmReady('autoSend')
 
   return (
     <AccordionItem
@@ -111,7 +109,7 @@ export function AutoSendControls() {
             value={String(idx)}
             options={templates.map((t, i) => ({
               value: String(i),
-              label: `${i + 1}: ${getPreview(t)}`,
+              label: `${i + 1}: ${previewFirstLine(t, PREVIEW_GRAPHEMES)}`,
               searchText: t,
             }))}
             onChange={v => {
@@ -128,29 +126,12 @@ export function AutoSendControls() {
 
         {/* Own line: LLM-side controls, orthogonal to the template controls above. */}
         <div class='my-2 flex items-center gap-1'>
-          <Button
-            // Variant flip mirrors 常规发送 / 自动融入 as the "is YOLO on?" affordance.
-            variant={autoSendYolo.value ? 'default' : 'outline'}
-            size='sm'
-            disabled={!llmReady}
-            onClick={() => {
-              autoSendYolo.value = !autoSendYolo.value
-            }}
-          >
-            YOLO
-          </Button>
-          {showPromptPicker && (
-            // Hot-swaps the active prompt only; author/edit/reorder lives in Settings.
-            <PromptPicker
-              className='min-w-10 truncate'
-              title='切换 YOLO 使用的独轮车提示词'
-              prompts={llmPromptsAutoSend.value}
-              activeIndex={llmActivePromptAutoSend.value}
-              onActiveIndexChange={v => {
-                llmActivePromptAutoSend.value = v
-              }}
-              previewGraphemes={16}
-            />
+          {yoloControls(
+            autoSendYolo,
+            llmReady,
+            llmPromptsAutoSend,
+            llmActivePromptAutoSend,
+            '切换 YOLO 使用的独轮车提示词'
           )}
         </div>
 
@@ -205,41 +186,10 @@ export function AutoSendControls() {
               字自动分段
             </Label>
           </div>
-          <Checkbox
-            id='randomColor'
-            checked={randomColor.value}
-            onInput={e => {
-              randomColor.value = e.currentTarget.checked
-            }}
-            label='随机颜色'
-          />
-          <Checkbox
-            id='randomInterval'
-            checked={randomInterval.value}
-            onInput={e => {
-              randomInterval.value = e.currentTarget.checked
-            }}
-            label='间隔增加随机性'
-          />
-          <Checkbox
-            id='randomChar'
-            checked={randomChar.value}
-            onInput={e => {
-              randomChar.value = e.currentTarget.checked
-            }}
-            label='随机字符'
-          />
-          <Checkbox
-            id='persistSendState'
-            disabled={cachedRoomId.value === null}
-            checked={cachedRoomId.value !== null && !!persistSendState.value[String(cachedRoomId.value)]}
-            onInput={e => {
-              const roomId = cachedRoomId.value
-              if (roomId === null) return
-              persistSendState.value = { ...persistSendState.value, [String(roomId)]: e.currentTarget.checked }
-            }}
-            label='保持当前直播间独轮车开关状态'
-          />
+          {OPTION_TOGGLES.map(({ id, setting, label }) => (
+            <Checkbox key={id} id={id} bind={setting} label={label} />
+          ))}
+          {persistRoomStateCheckbox('persistSendState', persistSendState, '保持当前直播间独轮车开关状态')}
         </div>
       </AccordionContent>
     </AccordionItem>

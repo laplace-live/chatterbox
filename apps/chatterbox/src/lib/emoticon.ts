@@ -6,7 +6,7 @@ import { cachedEmoticonPackages } from './store'
 
 /** `true` when `msg` exactly matches the `emoticon_unique` of any cached emoticon. */
 export function isEmoticonUnique(msg: string): boolean {
-  return cachedEmoticonPackages.value.some(pkg => pkg.emoticons.some(e => e.emoticon_unique === msg))
+  return findEmoticon(msg) !== null
 }
 
 /** Cached emoticon entry whose `emoticon_unique` matches `msg`, else `null`. */
@@ -44,15 +44,14 @@ export function formatEmoticonSendBlock(unique: string, label: string): string |
 
 /** `true` when `msg` is a known emoticon the user can't send (`perm === 0`); unknown/unlocked → `false`. */
 export function isLockedEmoticon(msg: string): boolean {
-  const emo = findEmoticon(msg)
-  return emo !== null && emo.perm === 0
+  return findEmoticon(msg)?.perm === 0
 }
 
 /**
  * Log line for a locked-emoticon rejection. Assumes `msg` is already known locked
  * (gate on `isLockedEmoticon`); reason falls back to `权限不足` without `unlock_show_text`.
  */
-export function formatLockedEmoticonReject(msg: string, label: string): string {
+function formatLockedEmoticonReject(msg: string, label: string): string {
   const reqText = findEmoticon(msg)?.unlock_show_text?.trim()
   const reason = reqText ? `需要 ${reqText}` : '权限不足'
   return `🔒 ${label}：${msg} 已被平台锁定（${reason}），已阻止发送`
@@ -72,12 +71,22 @@ export function looksLikeEmoticonUnique(msg: string): boolean {
  * as plain text instead of the emote. Empty cache → `false` (can't tell unavailable from still-loading).
  */
 export function isUnavailableEmoticon(msg: string): boolean {
-  if (!looksLikeEmoticonUnique(msg)) return false
-  if (cachedEmoticonPackages.value.length === 0) return false
-  return !isEmoticonUnique(msg)
+  return looksLikeEmoticonUnique(msg) && cachedEmoticonPackages.value.length > 0 && !isEmoticonUnique(msg)
 }
 
 /** Log line for an unavailable-emoticon rejection. */
-export function formatUnavailableEmoticonReject(msg: string, label: string): string {
+function formatUnavailableEmoticonReject(msg: string, label: string): string {
   return `🚫 ${label}：${msg} 不在当前房间表情包内，已阻止发送`
+}
+
+/** `true` for an emote ID, sendable or not: such text goes out whole, never replaced, split or given a random char. */
+export function isEmoteId(msg: string): boolean {
+  return isEmoticonUnique(msg) || isUnavailableEmoticon(msg)
+}
+
+/** Log line rejecting a locked or unavailable emote, or `null` when `msg` is neither. */
+export function formatEmoteReject(msg: string, label: string): string | null {
+  if (isLockedEmoticon(msg)) return formatLockedEmoticonReject(msg, label)
+  if (isUnavailableEmoticon(msg)) return formatUnavailableEmoticonReject(msg, label)
+  return null
 }

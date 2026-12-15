@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 
 import { applyAudioOnlyVolume } from '../audio-only-volume'
 import { AUDIO_EL_ID, PLAYER_VIDEO_SELECTOR } from '../player-dom'
-import { acquirePageAudio, bindPageAudio } from './page-audio'
+import { type AcquiredPageAudio, acquirePageAudio, type BindPageAudioOptions, bindPageAudio } from './page-audio'
 
 class FakeEventTarget extends EventTarget {
   emit(type: string): void {
@@ -234,6 +234,17 @@ afterEach(() => {
   globalThis.document = originalDocument
 })
 
+/** `bindPageAudio` into a fresh fake context. */
+function bindToFakeContext(
+  initial: AcquiredPageAudio,
+  options: Pick<BindPageAudioOptions, 'onLog' | 'interruptionWarnMs'> = {}
+) {
+  const ctx = new FakeAudioContext()
+  const destination = {} as unknown as AudioNode
+  const binding = bindPageAudio({ context: ctx as unknown as AudioContext, destination, initial, ...options })
+  return { ctx, destination, binding }
+}
+
 describe('acquirePageAudio', () => {
   test('captures streaming #live-player video and immediately stops video tracks', async () => {
     const video = new FakeMediaElement({ tagName: 'VIDEO', includeVideoTrack: true })
@@ -401,13 +412,7 @@ describe('bindPageAudio', () => {
     const initial = await acquirePageAudio()
     expect(initial.el).toBe(video as unknown as HTMLMediaElement)
 
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial,
-    })
+    const { ctx, destination, binding } = bindToFakeContext(initial)
     expect(ctx.sources).toHaveLength(1)
     expect(ctx.sources[0].stream).toBe(video.createdStreams[0])
 
@@ -439,13 +444,7 @@ describe('bindPageAudio', () => {
     fakeDoc.videoEl = video
 
     const initial = await acquirePageAudio()
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial,
-    })
+    const { ctx, destination, binding } = bindToFakeContext(initial)
     expect(ctx.sources).toHaveLength(1)
 
     // Native video reloads while <audio> stays live — must not switch twice during overlap.
@@ -483,24 +482,13 @@ describe('bindPageAudio', () => {
     expect(sessionB.track.readyState).toBe('live')
     expect(video.staleStopAfterRecapture).toBe(false)
 
-    const staleCtx = new FakeAudioContext()
-    const staleBinding = bindPageAudio({
-      context: staleCtx as unknown as AudioContext,
-      destination: {} as unknown as AudioNode,
-      initial: sessionA,
-    })
+    const { ctx: staleCtx, binding: staleBinding } = bindToFakeContext(sessionA)
     expect(staleCtx.sources).toHaveLength(0)
     expect(sessionB.track.readyState).toBe('live')
     expect(video.captureCalls).toBe(2)
     staleBinding.stop()
 
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial: sessionB,
-    })
+    const { ctx, binding } = bindToFakeContext(sessionB)
 
     // Quality switch on the same `<video>` swaps to a fresh MSE `blob:` URL.
     video.src = 'blob:https://live.bilibili.com/q2'
@@ -520,15 +508,8 @@ describe('bindPageAudio', () => {
     fakeDoc.videoEl = video
 
     const initial = await acquirePageAudio()
-    const ctx = new FakeAudioContext()
     const logs: string[] = []
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination: {} as unknown as AudioNode,
-      initial,
-      onLog: msg => logs.push(msg),
-      interruptionWarnMs: 25,
-    })
+    const { binding } = bindToFakeContext(initial, { onLog: msg => logs.push(msg), interruptionWarnMs: 25 })
 
     video.paused = true
     video.dispatchMediaEvent('pause')
@@ -559,13 +540,7 @@ describe('bindPageAudio', () => {
     const initial = await acquirePageAudio()
     video.src = 'blob:https://live.bilibili.com/s2'
 
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial,
-    })
+    const { ctx, destination, binding } = bindToFakeContext(initial)
 
     expect(video.captureCalls).toBe(2)
     expect(video.createdStreams[0].getAudioTracks()[0].readyState).toBe('ended')
@@ -582,13 +557,7 @@ describe('bindPageAudio', () => {
     fakeDoc.videoEl = video
 
     const initial = await acquirePageAudio()
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial,
-    })
+    const { ctx, destination, binding } = bindToFakeContext(initial)
 
     const audio = new FakeMediaElement({ tagName: 'AUDIO', src: 'blob:https://live.bilibili.com/ao-bad' })
     audio.id = AUDIO_EL_ID
@@ -615,13 +584,7 @@ describe('bindPageAudio', () => {
     fakeDoc.videoEl = video
 
     const initial = await acquirePageAudio()
-    const ctx = new FakeAudioContext()
-    const destination = {} as unknown as AudioNode
-    const binding = bindPageAudio({
-      context: ctx as unknown as AudioContext,
-      destination,
-      initial,
-    })
+    const { ctx, destination, binding } = bindToFakeContext(initial)
 
     expect(ctx.sources).toHaveLength(1)
     expect(ctx.sources[0].connectedTo).toBe(destination)

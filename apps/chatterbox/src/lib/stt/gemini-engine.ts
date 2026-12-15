@@ -5,11 +5,13 @@
 import type { SttChunk, SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
 import { GEMINI_DEFAULT_MODEL, GEMINI_TRANSLATION_STOP_TIMEOUT_MS, STT_STOP_TIMEOUT_MS } from '../const'
+import { readField } from '../utils'
 import { int16ToBase64 } from './audio'
 import { translationCapabilities } from './capabilities'
+import { createCaptureHandle } from './capture-handle'
 import { buildGeminiLiveUrl } from './gemini-url'
-import { parseGeminiLiveMessage, parseGeminiTranslationMessage, readField } from './normalize'
-import { PCM_SAMPLE_RATE, type PcmCapture, startPcmCapture } from './pcm-capture'
+import { parseGeminiLiveMessage, parseGeminiTranslationMessage, toError } from './normalize'
+import { PCM_SAMPLE_RATE } from './pcm-capture'
 import { createTranslationText } from './translation-text'
 
 // Google's documented chunk size (~100 ms); the shared 256 ms default adds latency.
@@ -45,8 +47,6 @@ interface LiveConnection {
   setupTimer: ReturnType<typeof setTimeout>
 }
 
-const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)))
-
 function describeClose(event: CloseEvent, conn: LiveConnection): string {
   const reason = event.reason.trim()
   if (reason) return `连接已关闭（${event.code}）：${reason}`
@@ -79,18 +79,15 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
   let url = ''
   let settled = false
   let stopping = false
-  let paused = false
   let connected = false
   let current: LiveConnection | null = null
-  let capture: PcmCapture | null = null
-  const captureAbort = new AbortController()
   // Set while waiting on a final after `audioStreamEnd`; audio is held meanwhile so the stream stays ended.
   let afterDrain: (() => void) | null = null
-  let drainTimer: ReturnType<typeof setTimeout> | null = null
+  let drainTimer: ReturnType<typeof setTimeout> | undefined
   let drainDeadline = 0
   // Set while a `goAway` swap waits for a pause; audio keeps flowing to the old connection.
-  let breakTimer: ReturnType<typeof setTimeout> | null = null
-  let stopTimer: ReturnType<typeof setTimeout> | null = null
+  let breakTimer: ReturnType<typeof setTimeout> | undefined
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
   let stopDeadline = 0
 
   const send = (conn: LiveConnection, message: object): void => {
@@ -115,8 +112,8 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
   }
 
   const cancelDrain = (): void => {
-    if (drainTimer) clearTimeout(drainTimer)
-    drainTimer = null
+    clearTimeout(drainTimer)
+    drainTimer = undefined
     drainDeadline = 0
     afterDrain = null
   }
@@ -128,8 +125,8 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
   }
 
   const cancelBreakWait = (): void => {
-    if (breakTimer) clearTimeout(breakTimer)
-    breakTimer = null
+    clearTimeout(breakTimer)
+    breakTimer = undefined
   }
 
   /** Deliver a connection's open utterance as final once its own final can no longer arrive. */
@@ -160,42 +157,34 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     )
   }
 
-  const stopCapture = (): void => {
-    captureAbort.abort()
-    capture?.stop()
-    capture = null
-  }
-
-  const teardown = (): void => {
+  /** Release everything once; false when the session had already ended. */
+  const settle = (): boolean => {
+    if (settled) return false
+    settled = true
     translationText.cancel()
     cancelDrain()
     cancelBreakWait()
-    if (stopTimer) clearTimeout(stopTimer)
-    stopTimer = null
-    stopCapture()
+    clearTimeout(stopTimer)
+    capture.stop()
     backlog.length = 0
     if (current) retire(current)
     current = null
+    return true
   }
 
   const finish = (): void => {
     if (settled) return
     translationText.flush()
-    settled = true
-    teardown()
-    onEvent({ type: 'state', state: 'stopped' })
+    settle()
     onEvent({ type: 'finished' })
   }
 
   const fail = (err: unknown): void => {
-    if (settled) return
-    settled = true
-    teardown()
-    onEvent({ type: 'error', error: toError(err) })
+    if (settle()) onEvent({ type: 'error', error: toError(err) })
   }
 
   const onFrame = (frame: Int16Array<ArrayBuffer>): void => {
-    if (paused || settled) return
+    if (settled) return
     const conn = current
     // A socket the server is closing can't take audio; buffer it for the reconnect.
     if (conn && conn.readyAt > 0 && !afterDrain && conn.socket.readyState === WebSocket.OPEN) {
@@ -206,19 +195,7 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     if (backlog.length > MAX_BACKLOG_FRAMES) backlog.shift()
   }
 
-  const beginAudio = async (): Promise<void> => {
-    const cap = await startPcmCapture({
-      deviceId: params.audioDeviceId,
-      frameSamples: FRAME_SAMPLES,
-      signal: captureAbort.signal,
-      onFrame,
-    })
-    if (settled || stopping) {
-      cap.stop()
-      return
-    }
-    capture = cap
-  }
+  const capture = createCaptureHandle({ deviceId: params.audioDeviceId, frameSamples: FRAME_SAMPLES, onFrame })
 
   const handleReady = (conn: LiveConnection): void => {
     if (conn.readyAt > 0) return
@@ -232,11 +209,8 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     }
     if (connected) return
     connected = true
-    onEvent({ type: 'state', state: 'running' })
     onEvent({ type: 'connected' })
-    void beginAudio().catch(err => {
-      if (!stopping && !settled) fail(err)
-    })
+    capture.start(fail)
   }
 
   const swap = (conn: LiveConnection): void => {
@@ -249,9 +223,20 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
   const rotate = (conn: LiveConnection): void => {
     if (breakTimer || afterDrain || stopping) return
     breakTimer = setTimeout(() => {
-      breakTimer = null
+      breakTimer = undefined
       drain(conn, () => swap(conn))
     }, NATURAL_BREAK_WAIT_MS)
+  }
+
+  /** A pause ends a pending drain, or starts the swap a `goAway` is waiting on. */
+  const handlePause = (conn: LiveConnection): void => {
+    if (afterDrain) {
+      completeDrain()
+    } else if (breakTimer) {
+      cancelBreakWait()
+      // The next utterance may have started while the pause was in flight; end its stream before retiring it.
+      drain(conn, () => swap(conn))
+    }
   }
 
   const handleMessage = (conn: LiveConnection, data: unknown): void => {
@@ -276,15 +261,11 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
         onEvent({ type: 'transcript', chunks: [{ text: result.original, isFinal: true, kind: 'original' }] })
       }
       if (result.translation) translationText.push(result.translation)
-      if (result.complete) translationText.flush()
       if (result.complete) {
-        if (afterDrain) completeDrain()
-        else if (breakTimer) {
-          cancelBreakWait()
-          drain(conn, () => swap(conn))
-        }
+        translationText.flush()
+        handlePause(conn)
       } else if (afterDrain && (result.original || result.translation)) {
-        if (drainTimer) clearTimeout(drainTimer)
+        clearTimeout(drainTimer)
         drainTimer = setTimeout(
           () => expireDrain(conn),
           Math.max(0, Math.min(TRANSLATION_GRACE_MS, drainDeadline - Date.now()))
@@ -307,14 +288,7 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     if (chunks.length > 0 || message.final !== undefined) onEvent({ type: 'transcript', chunks })
     if (message.final !== undefined) onEvent({ type: 'endpoint' })
     // Only a final that leaves nothing open is a pause: speech too new for an interim may already be on the socket.
-    if (message.final === undefined || conn.interim) return
-    if (afterDrain) {
-      completeDrain()
-    } else if (breakTimer) {
-      cancelBreakWait()
-      // The next utterance may have started while this final was in flight; end its stream before retiring it.
-      drain(conn, () => swap(conn))
-    }
+    if (message.final !== undefined && !conn.interim) handlePause(conn)
   }
 
   const handleClose = (conn: LiveConnection, event: CloseEvent): void => {
@@ -389,8 +363,7 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     if (settled || stopping) return
     stopping = true
     cancelBreakWait()
-    onEvent({ type: 'state', state: 'stopping' })
-    stopCapture()
+    capture.stop()
     const stopBudget = translating ? GEMINI_TRANSLATION_STOP_TIMEOUT_MS - 2000 : STOP_DEADLINE_MS
     stopDeadline = Date.now() + stopBudget
     stopTimer = setTimeout(() => {
@@ -412,7 +385,7 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     if (afterDrain) {
       if (translating) {
         drainDeadline = stopDeadline
-        if (drainTimer) clearTimeout(drainTimer)
+        clearTimeout(drainTimer)
         drainTimer = setTimeout(() => expireDrain(conn), TRANSLATION_GRACE_MS)
       }
       if (backlog.length === 0) afterDrain = finish
@@ -421,24 +394,11 @@ export function createGeminiEngine(params: SttSessionParams, onEvent: SttEngineE
     drain(conn, finish)
   }
 
-  const cancel = (): void => {
-    settled = true
-    teardown()
+  return {
+    start,
+    stop,
+    cancel: () => {
+      settle()
+    },
   }
-
-  const pause = (): void => {
-    paused = true
-  }
-
-  const resume = (): void => {
-    paused = false
-  }
-
-  // `audioStreamEnd` finalizes the open utterance now; the next audio frame reopens the stream.
-  const finalize = (): void => {
-    const conn = current
-    if (conn && conn.readyAt > 0 && !afterDrain) send(conn, { realtimeInput: { audioStreamEnd: true } })
-  }
-
-  return { start, stop, cancel, pause, resume, finalize }
 }

@@ -233,24 +233,15 @@ class Cdp {
 
   send(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<unknown> {
     const id = this.#nextId++
+    let timer: ReturnType<typeof setTimeout> | undefined
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      this.#pending.set(id, { resolve, reject })
+      timer = setTimeout(() => {
         this.#pending.delete(id)
         reject(new Error(`${method} timed out`))
       }, CDP_TIMEOUT_MS)
-      const settle = () => clearTimeout(timer)
-      this.#pending.set(id, {
-        resolve: result => {
-          settle()
-          resolve(result)
-        },
-        reject: error => {
-          settle()
-          reject(error)
-        },
-      })
       this.#ws.send(JSON.stringify({ id, method, params, sessionId }))
-    })
+    }).finally(() => clearTimeout(timer))
   }
 
   on(method: string, listener: Listener): void {
@@ -465,15 +456,13 @@ async function checkRoom(cdp: Cdp, room: Room, sources: string[], outDir: string
 
     const nonce = Date.now().toString(36)
     const injected = await evaluate(`window.__chatterboxProdCheck.inject(${JSON.stringify(nonce)}, ${FAKE_UID})`)
-    const own = String(readPath(injected, 'texts', 'own'))
-    const other = String(readPath(injected, 'texts', 'other'))
-    const native = String(readPath(injected, 'texts', 'native'))
+    const texts = ['own', 'other', 'native'].map(kind => String(readPath(injected, 'texts', kind)))
     if (!flag(injected, 'delivered')) {
       return done('fail', `✗ couldn't build test danmaku from a live one: ${JSON.stringify(injected)}`)
     }
 
     const readBoxes = async (): Promise<unknown[]> => {
-      const value = await evaluate(`window.__chatterboxProdCheck.boxes(${JSON.stringify([own, other, native])})`)
+      const value = await evaluate(`window.__chatterboxProdCheck.boxes(${JSON.stringify(texts)})`)
       return Array.isArray(value) ? value : []
     }
     let boxes: unknown[] = []

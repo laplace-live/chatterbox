@@ -13,36 +13,15 @@ export function formatDateTime(ts: number | string, options?: Omit<Intl.DateTime
   return new Date(ts).toLocaleString('zh-CN', forceCstTime.value ? { ...options, timeZone: CST_TIMEZONE } : options)
 }
 
-/** Calendar fields of `ts` in the display time zone; CST is a fixed +8 h shift read through the UTC getters. */
-function wallClock(ts: number) {
-  if (!forceCstTime.value) {
-    const d = new Date(ts)
-    return {
-      year: d.getFullYear(),
-      month: d.getMonth() + 1,
-      day: d.getDate(),
-      hour: d.getHours(),
-      minute: d.getMinutes(),
-      second: d.getSeconds(),
-    }
-  }
-  const d = new Date(ts + CST_OFFSET_MS)
-  return {
-    year: d.getUTCFullYear(),
-    month: d.getUTCMonth() + 1,
-    day: d.getUTCDate(),
-    hour: d.getUTCHours(),
-    minute: d.getUTCMinutes(),
-    second: d.getUTCSeconds(),
-  }
-}
-
-const pad2 = (n: number) => String(n).padStart(2, '0')
-
 /** `YYYY-MM-DD-HH-mm-ss` in the display time zone; no `:`, which Windows and macOS Finder reject in filenames. */
 export function fileTimestamp(ts = Date.now()): string {
-  const t = wallClock(ts)
-  return [t.year, pad2(t.month), pad2(t.day), pad2(t.hour), pad2(t.minute), pad2(t.second)].join('-')
+  // CST is a fixed +8 h shift read through the UTC getters.
+  const cst = forceCstTime.value
+  const d = new Date(cst ? ts + CST_OFFSET_MS : ts)
+  const rest = cst
+    ? [d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()]
+    : [d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()]
+  return [cst ? d.getUTCFullYear() : d.getFullYear(), ...rest.map(n => String(n).padStart(2, '0'))].join('-')
 }
 
 /** A time's date, clock and zone label in one time zone (the browser's when omitted), as LAPLACE Chat's tooltips show. */

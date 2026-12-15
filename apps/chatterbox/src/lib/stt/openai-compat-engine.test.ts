@@ -1,86 +1,52 @@
-import { beforeAll, expect, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 
 import type { FakeGmRequest } from '../../testing/fake-gm-transport'
+import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
-const entry = join(import.meta.dir, '__batch-test-entry__.ts')
-const captureModule = join(import.meta.dir, '__batch-test-capture__.ts')
-const segmentModule = join(import.meta.dir, '__batch-test-segments__.ts')
-let bundle: string
-let loads = 0
+import { bundle, importFresh } from '../../testing/bundle'
 
-beforeAll(async () => {
-  const result = await Bun.build({
-    entrypoints: [entry],
-    target: 'bun',
-    files: {
-      [entry]: `export { createOpenAiCompatEngine } from './openai-compat-engine';
-        export { requests } from '$';
-        export { emitSegment } from './__batch-test-segments__';
-        export { captureState } from './__batch-test-capture__'`,
-      [captureModule]: `
-        export const PCM_SAMPLE_RATE = 16000
-        export const captureState = { starts: 0, stops: 0, aborted: false, gate: null }
-        export async function startPcmCapture(opts) {
-          captureState.starts++
-          if (captureState.gate) {
-            await new Promise((resolve, reject) => {
-              const onAbort = () => {
-                captureState.aborted = true
-                reject(new DOMException('Aborted', 'AbortError'))
-              }
-              opts.signal?.addEventListener('abort', onAbort, { once: true })
-              captureState.gate.then(() => {
-                opts.signal?.removeEventListener('abort', onAbort)
-                resolve()
-              }, reject)
-            })
-          }
-          return { stop() { captureState.stops++ } }
-        }
-      `,
-      [segmentModule]: `
-        let emit
-        export const emitSegment = () => emit(new Int16Array(160))
-        export function createVadSegmenter(opts) {
-          emit = opts.onSegment
-          return { push() {}, flush() {} }
-        }
-      `,
-    },
-    plugins: [
-      {
-        name: 'batch-test',
-        setup(build) {
-          build.onResolve({ filter: /^\$$/ }, () => ({
-            path: join(import.meta.dir, '../../testing/fake-gm-transport.ts'),
-          }))
-          build.onResolve({ filter: /\/(?:pcm-capture|__batch-test-capture__)$/ }, () => ({ path: captureModule }))
-          build.onResolve({ filter: /\/(?:vad-segmenter|__batch-test-segments__)$/ }, () => ({ path: segmentModule }))
-        },
-      },
-    ],
-  })
-  if (!result.success) throw new Error(result.logs.join('\n'))
-  bundle = await result.outputs[0].text()
-})
-
-async function load() {
-  return import(`data:text/javascript;base64,${Buffer.from(`${bundle}\n//${++loads}`).toString('base64')}`) as Promise<
-    typeof import('./openai-compat-engine') & {
-      requests: FakeGmRequest[]
-      emitSegment: () => void
-      captureState: { starts: number; stops: number; aborted: boolean; gate: Promise<void> | null }
-    }
-  >
+type Harness = typeof import('./openai-compat-engine') & {
+  requests: FakeGmRequest[]
+  emitSegment: () => void
+  captureState: CaptureState
 }
+
+const entry = join(import.meta.dir, '__batch-test-entry__.ts')
+const segmentModule = join(import.meta.dir, '__batch-test-segments__.ts')
+const code = await bundle(
+  entry,
+  {
+    [entry]: `export { createOpenAiCompatEngine } from './openai-compat-engine';
+      export { requests } from '$';
+      export { emitSegment } from './__batch-test-segments__';
+      export { captureState } from './pcm-capture'`,
+    [segmentModule]: `
+      let emit
+      export const emitSegment = () => emit(new Int16Array(160))
+      export function createVadSegmenter(_sampleRate, onSegment) {
+        emit = onSegment
+        return { push() {}, flush() {} }
+      }
+    `,
+  },
+  [
+    [/^\$$/, join(import.meta.dir, '../../testing/fake-gm-transport.ts')],
+    [/\/pcm-capture$/, join(import.meta.dir, '../../testing/fake-pcm-capture.ts')],
+    [/\/(?:vad-segmenter|__batch-test-segments__)$/, segmentModule],
+  ]
+)
+const load = () => importFresh<Harness>(code)
 const tick = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve()
 }
 
-async function start(overrides: Partial<SttSessionParams> = {}) {
+/** Start an engine on a fresh harness; `gate` holds its capture start open like a pending mic prompt. */
+async function start(overrides: Partial<SttSessionParams> = {}, gate: Promise<void> | null = null) {
   const mod = await load()
+  mod.captureState.rejectOnAbort = true
+  mod.captureState.gate = gate
   const events: SttEngineEvent[] = []
   const engine = mod.createOpenAiCompatEngine(
     {
@@ -145,23 +111,10 @@ test('invalid translation target fails before microphone access', async () => {
 })
 
 test('stop while startPcmCapture is pending aborts signal and finishes without emitting AbortError', async () => {
-  const mod = await load()
-  mod.captureState.gate = new Promise<void>(() => {})
-  const events: SttEngineEvent[] = []
-  const engine = mod.createOpenAiCompatEngine(
-    {
-      apiKey: '',
-      baseUrl: 'http://localhost:8080/v1',
-      model: 'whisper-1',
-      audioDeviceId: '',
-      languageHints: [],
-    },
-    event => events.push(event)
-  )
-  engine.start()
+  const { engine, events, captureState } = await start({}, new Promise<void>(() => {}))
   await engine.stop()
   await tick()
-  expect(mod.captureState.aborted).toBe(true)
+  expect(captureState.aborted).toBe(true)
   expect(events.some(e => e.type === 'error')).toBe(false)
   expect(events.at(-1)).toEqual({ type: 'finished' })
 })

@@ -1,21 +1,9 @@
-/**
- * Keyboard isolation for text fields inside our shadow root.
- *
- * Shadow-boundary retargeting hides our focused <input>/<textarea> from page
- * hotkey handlers (they see the bare host <div>), so they hijack typing keys.
- * We listen on `window` in the capture phase — fires before any document-capture
- * handler regardless of order — and `stopPropagation()` for bare printable keys
- * while a field in our shadow tree is focused. Never `preventDefault()`: char
- * insertion is the browser default and propagation doesn't gate it, so typing
- * still works. Scope stays narrow (only our focus, only unmodified printable
- * keys) so Escape/Enter/Tab/arrows and browser shortcuts keep propagating.
- */
-
-const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA'])
+// Page hotkey handlers see a field in our shadow root as the bare host and hijack typing, so bare printable keys stop
+// propagating at `window` capture (ahead of document handlers); never `preventDefault`, so the character still lands.
 
 function isEditable(el: Element | null): boolean {
   if (!el) return false
-  if (EDITABLE_TAGS.has(el.tagName)) return true
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true
   return el instanceof HTMLElement && el.isContentEditable
 }
 
@@ -26,15 +14,10 @@ function isTypingKey(e: KeyboardEvent): boolean {
   return e.key.length === 1
 }
 
-/**
- * Wire the guard for `root`. Listeners are never removed — the host lives for
- * the page's lifetime.
- */
+/** Wire the guard for `root`. Listeners are never removed — the host lives for the page's lifetime. */
 export function installShadowKeyboardGuard(root: ShadowRoot): void {
   const guard = (e: KeyboardEvent): void => {
-    if (!isTypingKey(e)) return
-    if (!isEditable(root.activeElement)) return
-    e.stopPropagation()
+    if (isTypingKey(e) && isEditable(root.activeElement)) e.stopPropagation()
   }
 
   // keypress/keyup covered too so a handler latching on either can't slip through.

@@ -16,13 +16,17 @@ const provider: LlmProviderProfile = {
   models: [],
 }
 
-// Mocked imports, not loadWithFakeGm: from this entry store.ts evaluates before prompts.ts and trips their import cycle.
 async function loadLlmTasks() {
   const complete = mock(async (_options: ChatCompletionOptions) => '好耶！')
   const tasks = await loadWithMocks<typeof import('./llm-tasks')>(new URL('./llm-tasks.ts', import.meta.url), {
     './llm': { chatCompletion: complete },
-    './prompts': { getActiveLlmPrompt: () => FEATURE_PROMPT },
-    './store': { activeLlmProvider: signal(provider) },
+    './store': {
+      activeLlmProvider: signal(provider),
+      llmPromptsAutoBlend: signal([FEATURE_PROMPT]),
+      llmActivePromptAutoBlend: signal(0),
+      llmPromptsGlobal: signal([]),
+      llmActivePromptGlobal: signal(0),
+    },
   })
   return { tasks, complete }
 }

@@ -1,18 +1,16 @@
 import { cn } from 'cn'
 import type { LabelHTMLAttributes } from 'preact'
 
-type LabelBase = Omit<LabelHTMLAttributes<HTMLLabelElement>, 'class' | 'className'>
-
-export interface LabelProps extends LabelBase {
+export interface LabelProps extends Omit<LabelHTMLAttributes<HTMLLabelElement>, 'class' | 'className'> {
   // Explicit (not `peer-disabled`) because our checkbox nests the input inside the label.
   disabled?: boolean
   className?: string
 }
 
-export function Label({ disabled, htmlFor, for: forProp, className, children, ...props }: LabelProps) {
+export function Label({ htmlFor, disabled, className, children, ...props }: LabelProps) {
   return (
     <label
-      htmlFor={htmlFor ?? forProp}
+      htmlFor={htmlFor}
       class={cn(
         'shrink-0 leading-none select-none',
         // `!` so disabled wins over any cursor set by consumers via `className`.

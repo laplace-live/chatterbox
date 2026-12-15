@@ -19,8 +19,8 @@ const seededStore: unknown = Reflect.get(globalThis, '__FAKE_GM_SEED_KEY__')
 export const store: Map<string, unknown> = seededStore instanceof Map ? seededStore : new Map()
 
 /** Stand-in for `GM_getValue`: reads from the isolated in-memory `store`. */
-export function GM_getValue<T = unknown>(key: string, defaultValue?: T): T {
-  return (store.has(key) ? store.get(key) : defaultValue) as T
+export function GM_getValue(key: string, defaultValue?: unknown): unknown {
+  return store.has(key) ? store.get(key) : defaultValue
 }
 
 /** Stand-in for `GM_setValue`: writes to the isolated in-memory `store`. */

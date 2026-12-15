@@ -2,14 +2,14 @@
 
 import { getDanmakuUnits } from './utils'
 
-export const BRACKET_OPEN = '【'
-export const BRACKET_CLOSE = '】'
+const BRACKET_OPEN = '【'
+const BRACKET_CLOSE = '】'
 
 /** Graphemes consumed by the 【】 wrapper (one open + one close). */
-export const BRACKET_RESERVE = BRACKET_OPEN.length + BRACKET_CLOSE.length
+const BRACKET_RESERVE = BRACKET_OPEN.length + BRACKET_CLOSE.length
 
 /** Half-width danmaku units consumed by the 【】 wrapper (`2 + 2 = 4` under Bilibili's `utilDanmuLength`). */
-export const BRACKET_UNIT_RESERVE = getDanmakuUnits(BRACKET_OPEN + BRACKET_CLOSE)
+const BRACKET_UNIT_RESERVE = getDanmakuUnits(BRACKET_OPEN + BRACKET_CLOSE)
 
 /**
  * Effective split length once the wrapper's reserved graphemes are removed.

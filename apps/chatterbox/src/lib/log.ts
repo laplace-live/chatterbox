@@ -24,8 +24,6 @@ export function appendLog(arg: string | SendDanmakuResult, label?: string, displ
           ? `✅ ${label}: ${display}`
           : `❌ ${label}: ${display}，原因：${formatDanmakuError(arg.error)}`
 
-  const max = maxLogLines.value
   const lines = logLines.value
-  const next = lines.length >= max ? [...lines.slice(lines.length - max + 1), message] : [...lines, message]
-  logLines.value = next
+  logLines.value = [...lines.slice(Math.max(0, lines.length - maxLogLines.value + 1)), message]
 }

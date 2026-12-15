@@ -1,7 +1,9 @@
 import { useSignal } from '@preact/signals'
+import type { ComponentChildren } from 'preact'
 import { useEffect } from 'preact/hooks'
 
 import {
+  type AiChatEngineStatus,
   type AiChatFrameThumb,
   type AiChatHistoryEntry,
   acceptCandidate,
@@ -47,6 +49,65 @@ import { ScrollArea } from './ui/scroll-area'
 
 const ROW_CLASS = 'flex gap-2 items-center flex-wrap mb-2'
 
+const STATUS_PILLS: Record<AiChatEngineStatus, { label: string; color: string }> = {
+  generating: { label: '生成中…', color: '#36a185' },
+  waiting: { label: '准备生成', color: '#c98a00' },
+  idle: { label: '等待中', color: '#666' },
+  disabled: { label: '未启用', color: '#888' },
+}
+
+/** Numeric 高级设置 inputs; out-of-range input is clamped and unparsable input resets to `fallback`. */
+const ADVANCED_FIELDS = [
+  {
+    id: 'aiChatMaxMsgLen',
+    label: '弹幕最长',
+    setting: aiChatMaxMessageLength,
+    min: 1,
+    max: 200,
+    fallback: 40,
+    suffix: '字',
+  },
+  {
+    id: 'aiChatViewerInterval',
+    label: '每',
+    setting: aiChatViewerInterval,
+    min: 1,
+    max: 1000,
+    fallback: 10,
+    suffix: '条弹幕触发',
+  },
+  {
+    id: 'aiChatViewerWindow',
+    label: '观众窗口',
+    setting: aiChatViewerWindow,
+    min: 1,
+    max: 500,
+    fallback: 50,
+    suffix: '条',
+  },
+  {
+    id: 'aiChatContextMax',
+    label: '上下文上限',
+    setting: aiChatContextMaxChars,
+    min: 256,
+    max: 32_768,
+    step: 128,
+    width: 'w-20',
+    fallback: 2048,
+    suffix: '字',
+  },
+  {
+    id: 'aiChatTemperature',
+    label: '采样温度',
+    setting: aiChatTemperature,
+    min: 0,
+    max: 2,
+    step: 0.1,
+    fallback: 0.7,
+    float: true,
+  },
+]
+
 function relativeTime(ts: number | null, now: number): string {
   if (ts === null) return '尚未生成'
   const sec = Math.max(0, Math.floor((now - ts) / 1000))
@@ -54,28 +115,12 @@ function relativeTime(ts: number | null, now: number): string {
   if (sec < 60) return `${sec} 秒前`
   const min = Math.floor(sec / 60)
   if (min < 60) return `${min} 分钟前`
-  const hr = Math.floor(min / 60)
-  return `${hr} 小时前`
+  return `${Math.floor(min / 60)} 小时前`
 }
 
-/** Map the engine status signal to a (label, color) pair for the header pill. */
-function statusPill(): { label: string; color: string } {
-  switch (aiChatStatus.value) {
-    case 'generating':
-      return { label: '生成中…', color: '#36a185' }
-    case 'waiting':
-      return { label: '准备生成', color: '#c98a00' }
-    case 'idle':
-      return { label: '等待中', color: '#666' }
-    case 'disabled':
-      return { label: '未启用', color: '#888' }
-  }
-}
-
-function truncateForRow(text: string, max = 60): string {
+function truncateForRow(text: string, max: number): string {
   const trimmed = text.trim()
-  if (trimmed.length <= max) return trimmed
-  return `${trimmed.slice(0, max)}…`
+  return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
 }
 
 /** `画面：` readout; in direct mode a model that can't take images outranks frame availability. */
@@ -85,6 +130,16 @@ function visionFrameText(): string {
     if (aiChatModelRejectsImages()) return TEXT_ONLY_MODEL_NOTE
   }
   return describeAvailability(visionAvailability.value)
+}
+
+/** One `·`-separated item of the status row. */
+function Fact({ children }: { children: ComponentChildren }) {
+  return (
+    <>
+      <span>·</span>
+      <span>{children}</span>
+    </>
+  )
 }
 
 /** Thumbnails of the frames an AI 融入 call carried. */
@@ -107,9 +162,7 @@ function FrameThumbs({ frames }: { frames: AiChatFrameThumb[] }) {
 
 function HistoryRow({ entry }: { entry: AiChatHistoryEntry }) {
   // Empty message = skip (⏭); non-empty + !sent = enqueue failed (❌).
-  const isSkip = !entry.message
-  const icon = isSkip ? '⏭' : entry.sent ? '✅' : '❌'
-  const color = isSkip ? '#888' : entry.sent ? '#36a185' : '#f44'
+  const [icon, color] = !entry.message ? ['⏭', '#888'] : entry.sent ? ['✅', '#36a185'] : ['❌', '#f44']
   return (
     <div class='border-b-solid border-b border-b-ga2 py-0.5'>
       <div class='flex flex-wrap items-baseline gap-1'>
@@ -137,9 +190,8 @@ export function AiChatSection() {
     return () => clearInterval(id)
   }, [])
 
-  // Inline edit state for the candidate list; one row at a time.
-  const editingId = useSignal<number | null>(null)
-  const editingText = useSignal('')
+  // The candidate being edited inline; one row at a time.
+  const editing = useSignal<{ id: number; text: string } | null>(null)
 
   const gap = describeLlmGap('aiChat')
   const llmReady = gap === null
@@ -148,25 +200,16 @@ export function AiChatSection() {
   const candidates = pendingCandidates.value
   const history = aiChatHistory.value
   const lastEntry = history[history.length - 1]
-  const pill = statusPill()
-
-  const handleEdit = (id: number, initial: string) => {
-    editingId.value = id
-    editingText.value = initial
-  }
+  const pill = STATUS_PILLS[aiChatStatus.value]
 
   const handleConfirmEdit = () => {
-    if (editingId.value === null) return
-    const id = editingId.value
-    const text = editingText.value
-    editingId.value = null
-    editingText.value = ''
-    acceptCandidate(id, text)
+    const edited = editing.value
+    editing.value = null
+    if (edited) acceptCandidate(edited.id, edited.text)
   }
 
   const handleCancelEdit = () => {
-    editingId.value = null
-    editingText.value = ''
+    editing.value = null
   }
 
   return (
@@ -180,22 +223,8 @@ export function AiChatSection() {
       <AccordionTrigger>AI 融入{enabled ? ' 🟡' : ''}</AccordionTrigger>
       <AccordionContent>
         <div class={`${ROW_CLASS} mt-2`}>
-          <Checkbox
-            id='aiChatEnabled'
-            checked={enabled}
-            onInput={e => {
-              aiChatEnabled.value = e.currentTarget.checked
-            }}
-            label='启用 AI 融入'
-          />
-          <Checkbox
-            id='aiChatVision'
-            checked={visionEnabled.value}
-            onInput={e => {
-              visionEnabled.value = e.currentTarget.checked
-            }}
-            label='看画面'
-          />
+          <Checkbox id='aiChatEnabled' bind={aiChatEnabled} label='启用 AI 融入' />
+          <Checkbox id='aiChatVision' bind={visionEnabled} label='看画面' />
           {/* Auto / Review toggle; filled when active. */}
           <Button
             variant={autoSend ? 'default' : 'outline'}
@@ -219,34 +248,18 @@ export function AiChatSection() {
           </Button>
         </div>
 
-        {!llmReady && enabled && <div class='mb-2 text-[#f44]'>{gap ?? 'LLM 未就绪'}</div>}
+        {!llmReady && enabled && <div class='mb-2 text-[#f44]'>{gap}</div>}
 
         <div class={`${ROW_CLASS} text-ga6`}>
           <span style={{ color: pill.color }}>{pill.label}</span>
-          <span>·</span>
-          <span>转录：{sttRunning.value ? '已启动' : '未启动（可选）'}</span>
-          <span>·</span>
-          <span>本次观众消息：{aiChatViewerCount.value}</span>
-          <span>·</span>
-          <span>上次生成：{relativeTime(aiChatLastGenAt.value, now.value)}</span>
-          {visionEnabled.value && (
-            <>
-              <span>·</span>
-              <span>画面：{visionFrameText()}</span>
-              {visionMode.value === 'caption' && (
-                <>
-                  <span>·</span>
-                  <span>描述：{describeCaptionerStatus(captionerStatus.value)}</span>
-                </>
-              )}
-            </>
+          <Fact>转录：{sttRunning.value ? '已启动' : '未启动（可选）'}</Fact>
+          <Fact>本次观众消息：{aiChatViewerCount.value}</Fact>
+          <Fact>上次生成：{relativeTime(aiChatLastGenAt.value, now.value)}</Fact>
+          {visionEnabled.value && <Fact>画面：{visionFrameText()}</Fact>}
+          {visionEnabled.value && visionMode.value === 'caption' && (
+            <Fact>描述：{describeCaptionerStatus(captionerStatus.value)}</Fact>
           )}
-          {aiChatLastPromptTokens.value !== null && (
-            <>
-              <span>·</span>
-              <span>输入 {aiChatLastPromptTokens.value} tokens</span>
-            </>
-          )}
+          {aiChatLastPromptTokens.value !== null && <Fact>输入 {aiChatLastPromptTokens.value} tokens</Fact>}
         </div>
 
         {/* Latest outcome inline — skips otherwise only live in the collapsed 最近决策 list. */}
@@ -273,13 +286,13 @@ export function AiChatSection() {
                 {/* Engine appends to the end; reverse for newest-first display. */}
                 {[...candidates].reverse().map(cand => (
                   <div key={cand.id} class='border-b-solid border-b border-b-ga2 py-1'>
-                    {editingId.value === cand.id ? (
+                    {editing.value?.id === cand.id ? (
                       <div class='flex flex-wrap items-center gap-1'>
                         <Input
                           className='min-w-40 flex-1'
-                          value={editingText.value}
+                          value={editing.value.text}
                           onInput={e => {
-                            editingText.value = e.currentTarget.value
+                            editing.value = { id: cand.id, text: e.currentTarget.value }
                           }}
                           onKeyDown={e => {
                             if (e.key === 'Enter' && !e.isComposing) {
@@ -308,7 +321,9 @@ export function AiChatSection() {
                           <Button
                             variant='outline'
                             size='sm'
-                            onClick={() => handleEdit(cand.id, cand.decision.message)}
+                            onClick={() => {
+                              editing.value = { id: cand.id, text: cand.decision.message }
+                            }}
                           >
                             编辑
                           </Button>
@@ -380,87 +395,28 @@ export function AiChatSection() {
           <AccordionTrigger>AI 融入高级设置</AccordionTrigger>
           <AccordionContent>
             <div class='mt-1 grid grid-cols-2 gap-2'>
-              <div class='flex items-center gap-1'>
-                <Label htmlFor='aiChatMaxMsgLen'>弹幕最长</Label>
-                <Input
-                  id='aiChatMaxMsgLen'
-                  type='number'
-                  min='1'
-                  max='200'
-                  className='w-15'
-                  value={aiChatMaxMessageLength.value}
-                  onInput={e => {
-                    const v = parseInt(e.currentTarget.value, 10)
-                    aiChatMaxMessageLength.value = Number.isFinite(v) ? Math.max(1, Math.min(200, v)) : 30
-                  }}
-                />
-                <span>字</span>
-              </div>
-              <div class='flex items-center gap-1'>
-                <Label htmlFor='aiChatViewerInterval'>每</Label>
-                <Input
-                  id='aiChatViewerInterval'
-                  type='number'
-                  min='1'
-                  max='1000'
-                  className='w-15'
-                  value={aiChatViewerInterval.value}
-                  onInput={e => {
-                    const v = parseInt(e.currentTarget.value, 10)
-                    aiChatViewerInterval.value = Number.isFinite(v) ? Math.max(1, Math.min(1000, v)) : 10
-                  }}
-                />
-                <span>条弹幕触发</span>
-              </div>
-              <div class='flex items-center gap-1'>
-                <Label htmlFor='aiChatViewerWindow'>观众窗口</Label>
-                <Input
-                  id='aiChatViewerWindow'
-                  type='number'
-                  min='1'
-                  max='500'
-                  className='w-15'
-                  value={aiChatViewerWindow.value}
-                  onInput={e => {
-                    const v = parseInt(e.currentTarget.value, 10)
-                    aiChatViewerWindow.value = Number.isFinite(v) ? Math.max(1, Math.min(500, v)) : 50
-                  }}
-                />
-                <span>条</span>
-              </div>
-              <div class='flex items-center gap-1'>
-                <Label htmlFor='aiChatContextMax'>上下文上限</Label>
-                <Input
-                  id='aiChatContextMax'
-                  type='number'
-                  min='256'
-                  max='32768'
-                  step='128'
-                  className='w-20'
-                  value={aiChatContextMaxChars.value}
-                  onInput={e => {
-                    const v = parseInt(e.currentTarget.value, 10)
-                    aiChatContextMaxChars.value = Number.isFinite(v) ? Math.max(256, Math.min(32_768, v)) : 2048
-                  }}
-                />
-                <span>字</span>
-              </div>
-              <div class='flex items-center gap-1'>
-                <Label htmlFor='aiChatTemperature'>采样温度</Label>
-                <Input
-                  id='aiChatTemperature'
-                  type='number'
-                  min='0'
-                  max='2'
-                  step='0.1'
-                  className='w-15'
-                  value={aiChatTemperature.value}
-                  onInput={e => {
-                    const v = parseFloat(e.currentTarget.value)
-                    aiChatTemperature.value = Number.isFinite(v) ? Math.max(0, Math.min(2, v)) : 0.7
-                  }}
-                />
-              </div>
+              {ADVANCED_FIELDS.map(field => (
+                <div key={field.id} class='flex items-center gap-1'>
+                  <Label htmlFor={field.id}>{field.label}</Label>
+                  <Input
+                    id={field.id}
+                    type='number'
+                    min={field.min}
+                    max={field.max}
+                    step={field.step}
+                    className={field.width ?? 'w-15'}
+                    value={field.setting.value}
+                    onInput={e => {
+                      const { value } = e.currentTarget
+                      const v = field.float ? parseFloat(value) : parseInt(value, 10)
+                      field.setting.value = Number.isFinite(v)
+                        ? Math.max(field.min, Math.min(field.max, v))
+                        : field.fallback
+                    }}
+                  />
+                  {field.suffix && <span>{field.suffix}</span>}
+                </div>
+              ))}
             </div>
             <div class='text-ga6'>
               观众触发：累积一定数量的新观众弹幕后自动调用 LLM。观众窗口：每次提示词中携带的最近 N

@@ -1,9 +1,8 @@
-import { computed, effect, signal } from '@preact/signals'
+import { computed, effect, type Signal, signal } from '@preact/signals'
 
 import type { BilibiliEmoticonPackage, FavoriteEmote } from '../types'
 import type { FloatingRect } from './floating-input-rect'
 import type { LlmModel } from './llm'
-import type { SonioxModel } from './soniox-models'
 import type { SttModelOption, SttProvider, SttTranslationApi } from './stt/types'
 
 import { GM_deleteValue, GM_getValue, GM_setValue } from '$'
@@ -48,13 +47,13 @@ export const invisibleCharPreset = gmSignal<string>('invisibleCharPreset', DEFAU
 export const invisibleCharCustom = gmSignal('invisibleCharCustom', '')
 /** Resolved char for `randomChar` / `aiEvasion`; always non-empty. */
 export const invisibleChar = computed(() => resolveInvisibleChar(invisibleCharPreset.value, invisibleCharCustom.value))
-// Wrap each 常规发送 segment in full-width 【】. Split budget reserves 4 half-width units (see `wrapSplitUnits`) so a wrapped segment still fits `danmakuMaxUnits`.
+// Wrap each 常规发送 segment in full-width 【】; `wrapSplitUnits` reserves their 4 units in the split budget.
 export const normalSendWrapBrackets = gmSignal('normalSendWrapBrackets', false)
-// 路怒模式 for 常规发送: when re-sending the exact same text within the 5s `ROAD_RAGE_WINDOW_MS` window, inject `invisibleChar` at a fresh position (see `road-rage.ts`) so B站's duplicate filter doesn't drop the repeat.
+// 路怒模式 for 常规发送: a repeat within `ROAD_RAGE_WINDOW_MS` gets `invisibleChar` at a fresh spot so B站's duplicate filter keeps it.
 export const normalSendRoadRage = gmSignal('normalSendRoadRage', false)
 // YOLO mode for 常规发送: Enter auto-polishes text via the LLM before sending.
 export const normalSendYolo = gmSignal('normalSendYolo', false)
-// YOLO mode for 独轮车 (auto-send): polish upfront per round (one LLM call per non-emote template line) before the send loop, keeping the per-send `msgSendInterval` cadence untouched.
+// YOLO mode for 独轮车: polish each round's template lines before the send loop, leaving the `msgSendInterval` cadence untouched.
 export const autoSendYolo = gmSignal('autoSendYolo', false)
 export const forceScrollDanmaku = gmSignal('forceScrollDanmaku', false)
 /** Box this account's danmaku on the video like B站's own sends; see `lib/self-danmaku-border.ts`. */
@@ -62,11 +61,10 @@ export const selfDanmakuBorder = gmSignal('selfDanmakuBorder', false)
 export const optimizeLayout = gmSignal('optimizeLayout', false)
 export const hideUidWatermark = gmSignal('hideUidWatermark', false)
 // One-shot default flip: v4.13.0 persisted `floatingInputEnabled: false` for everyone, so enable existing users once while letting later opt-outs stick.
-;(() => {
-  if (GM_getValue<boolean>('floatingInputDefaultMigrated', false) === true) return
+if (GM_getValue<boolean>('floatingInputDefaultMigrated', false) !== true) {
   GM_setValue('floatingInputEnabled', true)
   GM_setValue('floatingInputDefaultMigrated', true)
-})()
+}
 export const floatingInputEnabled = gmSignal('floatingInputEnabled', true)
 /** Whether the floating danmaku input box is minimized to the status bar toggle. */
 export const floatingInputMinimized = gmSignal('floatingInputMinimized', true)
@@ -77,24 +75,24 @@ export const danmakuDirectConfirm = gmSignal('danmakuDirectConfirm', false)
 export const danmakuDirectAlwaysShow = gmSignal('danmakuDirectAlwaysShow', false)
 /** 允许 LAPLACE Chat 控制台发送弹幕; synced so the dashboard bridge and every room tab agree. */
 export const laplaceChatRelayEnabled = gmSignal('laplaceChatRelayEnabled', false, { syncTabs: true })
-// Audio-only mode: `livePlayer.stopPlayback()` halts the native HLS pull, then a true audio-only FLV stream (`only_audio=1` from the app endpoint — web endpoint ignores it) plays via hidden `<audio>` + mpegts.js. ~180 vs ~1700 kbps. See `lib/audio-only.ts`.
+// Audio-only mode (`lib/audio-only.ts`): stops the native HLS pull and plays an `only_audio=1` FLV stream (~180 vs ~1700 kbps).
 /** 'off' = 视频, 'on' = 仅音频, 'auto' = 自适应音频 (audio-only just while the tab is hidden). */
 export type AudioOnlyMode = 'off' | 'on' | 'auto'
 migrateGmKey('audioOnlyEnabled', 'audioOnlyMode', (v): AudioOnlyMode => (v === true ? 'on' : 'off'))
 export const audioOnlyMode = gmSignal<AudioOnlyMode>('audioOnlyMode', 'off')
 // Whether audio-only is engaged right now. Runtime, derived from `audioOnlyMode` (+ tab visibility for 'auto') by `lib/audio-only.ts`.
 export const audioOnlyActive = signal(false)
-// Audio-only playback controls. Not GM-persisted: re-seeded from the native player's volume/mute each engage, and user changes are saved into B站's own player settings instead (`persistAudioOnlyVolume`). `audioOnlyVolume` is 0–1.
+// Audio-only volume (0–1) and mute: not GM-persisted, since they're re-seeded from and saved to B站's own player settings.
 export const audioOnlyVolume = signal(1)
 export const audioOnlyMuted = signal(false)
-// Auto-seek (自动追帧): nudges `playbackRate` to minimize latency; targets the hidden `<audio>` while `audioOnlyActive`. Event-driven (no polling). Threshold in seconds = target buffered-ahead. See `lib/auto-seek.ts`.
+// Auto-seek (自动追帧, `lib/auto-seek.ts`): nudges `playbackRate` toward the threshold, the target buffered-ahead in seconds.
 export const autoSeekEnabled = gmSignal('autoSeekEnabled', false)
 export const autoSeekBufferThreshold = gmSignal('autoSeekBufferThreshold', 1.7)
 // Keep seeking while the tab is hidden (events throttle to ~1Hz there, still enough to drive the ladder).
 export const autoSeekWhenHidden = gmSignal('autoSeekWhenHidden', false)
 // Rest at 0.99x instead of 1x on live: Chrome clicks on every switch between 1x and another rate. See `IDLE_SLOW_RATE`.
 export const autoSeekAvoidPops = gmSignal('autoSeekAvoidPops', true)
-// Auto-quality (自动原画): one-shot switch to 原画 (qn=10000) on page load, so later manual picks stay respected. Inert when `audioOnlyActive` (avoids ping-pong with its stopPlayback watchdog). See `lib/auto-quality.ts`.
+// Auto-quality (自动原画, `lib/auto-quality.ts`): one switch to 原画 per page load, so later manual picks stay respected.
 export const autoQualityEnabled = gmSignal('autoQualityEnabled', false)
 
 // Status bar info items (魔法期 / 公会 / MCN from Laplace workers), each independently gated; the local 用户备注 item always shows. See `InfoItems`.
@@ -113,7 +111,7 @@ export const autoBlendPanelOpen = gmSignal('autoBlendPanelOpen', true)
 export const aiChatPanelOpen = gmSignal('aiChatPanelOpen', true)
 export const normalSendPanelOpen = gmSignal('normalSendPanelOpen', true)
 export const memesPanelOpen = gmSignal('memesPanelOpen', true)
-// Master switch for the 烂梗库's networking: when off, no requests at all (no list fetch, no 30s polling, no copy-count reports).
+// Master switch for the 烂梗库's networking: when off, no requests at all (no list fetch, reload or copy-count report).
 export const memesEnabled = gmSignal('memesEnabled', false)
 /** 礼物 tab: leave read events out of the list. The key predates gifts in the tab. */
 export const giftTabHideRead = gmSignal('superChatHideRead', false)
@@ -150,7 +148,7 @@ export const autoBlendCooldownSec = gmSignal('autoBlendCooldownSec', 10) // b
 // When true, b is derived from chat velocity (CPM), clamped 2–60 s, and the fixed `autoBlendCooldownSec` is ignored.
 export const autoBlendCooldownAuto = gmSignal('autoBlendCooldownAuto', false)
 export const autoBlendUseReplacements = gmSignal('autoBlendUseReplacements', true)
-// When true, drop incoming danmaku matching recently triggered texts (auto-sent, randomly dropped, or decision-skipped) so a repeating chat can't re-trigger after cooldown. Tracked per startAutoBlend session (cleared on stop).
+// Drop danmaku matching recently triggered texts so a repeating chat can't re-trigger after cooldown; cleared on stop.
 export const autoBlendAvoidRepeat = gmSignal('autoBlendAvoidRepeat', false)
 // How many recent triggers to dedupe against when `autoBlendAvoidRepeat` is on.
 export const autoBlendAvoidRepeatCount = gmSignal('autoBlendAvoidRepeatCount', 3)
@@ -163,10 +161,10 @@ export const autoBlendYolo = gmSignal('autoBlendYolo', false)
 export const persistAutoBlendState = gmSignal<Record<string, boolean>>('persistAutoBlendState', {})
 // Cross-room blacklist: danmaku from these uids never count toward auto-blend triggers. uid → uname so the username shows in logs even after leaving the room.
 export const autoBlendUserBlacklist = gmSignal<Record<string, string>>('autoBlendUserBlacklist', {})
-// Cross-room message blacklist: drop danmaku whose trimmed text matches. Keyed by the same trimmed text `auto-blend` counts by; value always `1` (Record not Set for cheap JSON GM round-tripping).
+// Cross-room message blacklist, keyed by the trimmed text `auto-blend` counts by; a Record of `1`s, not a Set, so it JSON-round-trips.
 export const autoBlendMessageBlacklist = gmSignal<Record<string, 1>>('autoBlendMessageBlacklist', {})
 
-// LLM providers: multiple stored profiles, exactly one active. `apiBase` is the OpenAI-compatible root (`${apiBase}/models`, `/chat/completions`); `models` caches the fetched list per profile so switching providers keeps dropdowns populated without re-fetching.
+/** One stored LLM provider (exactly one is active); `apiBase` is the OpenAI-compatible root, `models` its cached list. */
 export interface LlmProviderProfile {
   id: string
   name: string
@@ -176,7 +174,7 @@ export interface LlmProviderProfile {
   models: LlmModel[]
 }
 
-export const LLM_DEFAULT_API_BASE = 'https://api.openai.com/v1'
+const LLM_DEFAULT_API_BASE = 'https://api.openai.com/v1'
 
 // Migrate legacy single-provider keys → one profile. Value-based (gmSignal persists defaults, so key existence means nothing) and re-runnable: importing a pre-upgrade backup restores the legacy keys and clears `llmProviders`.
 ;(() => {
@@ -215,7 +213,7 @@ export const activeLlmProvider = computed<LlmProviderProfile | null>(() => {
 })
 
 /** Append a blank provider profile and make it active. */
-export function addLlmProvider(): LlmProviderProfile {
+export function addLlmProvider(): void {
   const profile: LlmProviderProfile = {
     id: crypto.randomUUID(),
     name: `服务商 ${llmProviders.value.length + 1}`,
@@ -226,7 +224,6 @@ export function addLlmProvider(): LlmProviderProfile {
   }
   llmProviders.value = [...llmProviders.value, profile]
   llmActiveProviderId.value = profile.id
-  return profile
 }
 
 /** Remove a provider profile; if it was active, the first remaining becomes active. */
@@ -253,13 +250,12 @@ export const llmPromptsAutoSend = gmSignal<string[]>('llmPromptsAutoSend', [])
 export const llmActivePromptAutoSend = gmSignal('llmActivePromptAutoSend', 0)
 
 // One-shot: append 读空气融入 to lists saved before it shipped; the flag lets a later deletion stick.
-;(() => {
-  if (GM_getValue<boolean>('aiChatReadTheRoomSeeded', false) === true) return
+if (GM_getValue<boolean>('aiChatReadTheRoomSeeded', false) !== true) {
   const stored = GM_getValue<unknown>('llmPromptsAiChat', undefined)
   // An emptied list stays empty: index 0 would silently make the new persona active.
   if (Array.isArray(stored) && stored.length > 0) GM_setValue('llmPromptsAiChat', [...stored, READ_THE_ROOM_PROMPT])
   GM_setValue('aiChatReadTheRoomSeeded', true)
-})()
+}
 export const llmPromptsAiChat = gmSignal<string[]>('llmPromptsAiChat', [...DEFAULT_AI_CHAT_PROMPTS])
 export const llmActivePromptAiChat = gmSignal('llmActivePromptAiChat', 0)
 // 感知忍術: Copy Ninja mirrors rewrite master actions with these instead of copying verbatim.
@@ -310,7 +306,7 @@ export const sttProvider = gmSignal<SttProvider>('sttProvider', 'soniox')
 export const sonioxApiKey = gmSignal('sonioxApiKey', '')
 // `sonioxModels` caches the fetched /v1/models list (id + optional name) so the dropdown stays populated across reloads without re-hitting Soniox on every mount.
 export const sonioxModel = gmSignal('sonioxModel', SONIOX_DEFAULT_MODEL)
-export const sonioxModels = gmSignal<SonioxModel[]>('sonioxModels', [])
+export const sonioxModels = gmSignal<SttModelOption[]>('sonioxModels', [])
 export const sonioxLanguageHints = gmSignal<string[]>('sonioxLanguageHints', ['zh'])
 export const sonioxTranslationEnabled = gmSignal('sonioxTranslationEnabled', false)
 export const sonioxTranslationTarget = gmSignal('sonioxTranslationTarget', 'en')
@@ -371,12 +367,19 @@ export const sttAudioDeviceId = gmSignal('sttAudioDeviceId', '')
 // Replacement rules
 // Master switch for cloud-synced rules. When off, `applyReplacements` skips the remote layer and auto-sync pauses (local rules unaffected).
 export const remoteRulesEnabled = gmSignal('remoteRulesEnabled', false)
-export const localGlobalRules = gmSignal<Array<{ from?: string; to?: string }>>('localGlobalRules', [])
-export const localRoomRules = gmSignal<Record<string, Array<{ from?: string; to?: string }>>>('localRoomRules', {})
-export const remoteKeywords = gmSignal<{
+/** A local 替换前 → 替换后 rule. */
+export interface ReplacementRule {
+  from?: string
+  to?: string
+}
+/** Cloud replacement keywords (替换前 → 替换后): global plus per-room. */
+export interface RemoteKeywords {
   global?: { keywords?: Record<string, string> }
   rooms?: Array<{ room: string; keywords?: Record<string, string> }>
-} | null>('remoteKeywords', null)
+}
+export const localGlobalRules = gmSignal<ReplacementRule[]>('localGlobalRules', [])
+export const localRoomRules = gmSignal<Record<string, ReplacementRule[]>>('localRoomRules', {})
+export const remoteKeywords = gmSignal<RemoteKeywords | null>('remoteKeywords', null)
 export const remoteKeywordsLastSync = gmSignal<number | null>('remoteKeywordsLastSync', null)
 
 export const persistSendState = gmSignal<Record<string, boolean>>('persistSendState', {})
@@ -386,7 +389,7 @@ export const sendMsg = signal(false)
 export const sttRunning = signal(false)
 export const autoBlendEnabled = signal(false)
 
-// Live metrics from `lib/auto-seek.ts`, kept out of GM so a stale reload value doesn't paint a fake latency before the first tick. `autoSeekCurrentBufferLen` is seconds buffered ahead, holes excluded ≈ live latency; `autoSeekCurrentRate` is the last observed `video.playbackRate`.
+// Live metrics from `lib/auto-seek.ts`, kept out of GM so a reload can't paint a stale latency. Buffer length is seconds ahead (≈ live latency).
 export const autoSeekCurrentBufferLen = signal(0)
 /** Lowest `autoSeekCurrentBufferLen` over the auto-seek window, the level the target is held at. */
 export const autoSeekCurrentBufferLow = signal(0)
@@ -398,62 +401,40 @@ export const sttEndpointReached = signal(false)
 /** Wall-clock ms of the first STT chunk since AI 融入 last consumed the transcript; null when none. */
 export const sttUtteranceStartedAt = signal<number | null>(null)
 
-let sendStateRestored = false
-let autoBlendStateRestored = false
-
-effect(() => {
-  const persist = persistSendState.value
-  const roomId = cachedRoomId.value
-  const sending = sendMsg.value
-  if (roomId === null) return
-  const key = String(roomId)
-  if (persist[key]) {
-    if (!sendStateRestored) {
-      sendStateRestored = true
-      const stored = GM_getValue<Record<string, boolean>>('persistedSendMsg', {})
-      if (stored[key]) {
-        sendMsg.value = true
-        appendLog('🔄 已恢复独轮车运行状态')
+/** While the room opted in via `persist`, mirrors `running` into GM `storageKey` per room and restores it once on load. */
+function persistRunState(
+  persist: Signal<Record<string, boolean>>,
+  running: Signal<boolean>,
+  storageKey: string,
+  restoredLog: string
+): void {
+  let restored = false
+  effect(() => {
+    const persisted = persist.value
+    const roomId = cachedRoomId.value
+    const value = running.value
+    if (roomId === null) return
+    const key = String(roomId)
+    const stored = GM_getValue<Record<string, boolean>>(storageKey, {})
+    if (persisted[key]) {
+      if (!restored) {
+        restored = true
+        if (stored[key]) {
+          running.value = true
+          appendLog(restoredLog)
+        }
+        return
       }
-      return
-    }
-    const stored = GM_getValue<Record<string, boolean>>('persistedSendMsg', {})
-    GM_setValue('persistedSendMsg', { ...stored, [key]: sending })
-  } else {
-    const stored = GM_getValue<Record<string, boolean>>('persistedSendMsg', {})
-    if (key in stored) {
+      GM_setValue(storageKey, { ...stored, [key]: value })
+    } else if (key in stored) {
       const { [key]: _, ...rest } = stored
-      GM_setValue('persistedSendMsg', rest)
+      GM_setValue(storageKey, rest)
     }
-  }
-})
+  })
+}
 
-effect(() => {
-  const persist = persistAutoBlendState.value
-  const roomId = cachedRoomId.value
-  const enabled = autoBlendEnabled.value
-  if (roomId === null) return
-  const key = String(roomId)
-  if (persist[key]) {
-    if (!autoBlendStateRestored) {
-      autoBlendStateRestored = true
-      const stored = GM_getValue<Record<string, boolean>>('persistedAutoBlendEnabled', {})
-      if (stored[key]) {
-        autoBlendEnabled.value = true
-        appendLog('🔄 已恢复自动融入运行状态')
-      }
-      return
-    }
-    const stored = GM_getValue<Record<string, boolean>>('persistedAutoBlendEnabled', {})
-    GM_setValue('persistedAutoBlendEnabled', { ...stored, [key]: enabled })
-  } else {
-    const stored = GM_getValue<Record<string, boolean>>('persistedAutoBlendEnabled', {})
-    if (key in stored) {
-      const { [key]: _, ...rest } = stored
-      GM_setValue('persistedAutoBlendEnabled', rest)
-    }
-  }
-})
+persistRunState(persistSendState, sendMsg, 'persistedSendMsg', '🔄 已恢复独轮车运行状态')
+persistRunState(persistAutoBlendState, autoBlendEnabled, 'persistedAutoBlendEnabled', '🔄 已恢复自动融入运行状态')
 
 export const cachedStreamerUid = signal<number | null>(null)
 export const availableDanmakuColors = signal<string[] | null>(null)

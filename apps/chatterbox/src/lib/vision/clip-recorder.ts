@@ -3,8 +3,9 @@ import type { RecentClip, VisionAvailability } from './types'
 import { appendLog } from '../log'
 import { getStreamingPlayerVideo } from '../player-dom'
 import { visionMaxEdge } from '../store'
+import { errorMessage } from '../utils'
 import { fitLongEdge, resolveVisionEdge } from './config'
-import { visionAvailability } from './frame-sampler'
+import { readDataUrl, visionAvailability } from './frame-sampler'
 
 /** Recorder formats in preference order; clips are labelled with the part before `;`. */
 const MIME_TYPES = [
@@ -83,14 +84,6 @@ export interface ClipRecorderDeps<V extends ClipVideo, S, B> {
   log: (message: string) => void
 }
 
-/** One rolling recorder; the module-level functions drive the page's shared instance. */
-export interface ClipRecorder {
-  isSupported: () => boolean
-  start: () => void
-  stop: () => void
-  getRecentClip: () => Promise<RecentClip | null>
-}
-
 interface Segment<B> {
   recorder: ClipMediaRecorder<B>
   chunks: B[]
@@ -112,7 +105,7 @@ interface Setup<V, S, B> {
 }
 
 /** Mirrors the player into a canvas at ~4 fps and keeps two staggered 8 s recordings of it. */
-export function createClipRecorder<V extends ClipVideo, S, B>(deps: ClipRecorderDeps<V, S, B>): ClipRecorder {
+export function createClipRecorder<V extends ClipVideo, S, B>(deps: ClipRecorderDeps<V, S, B>) {
   const slots: Slot<B>[] = [
     { segment: null, cancelRotation: null },
     { segment: null, cancelRotation: null },
@@ -150,7 +143,7 @@ export function createClipRecorder<V extends ClipVideo, S, B>(deps: ClipRecorder
     cancelDraw?.()
     cancelDraw = null
     stopPair()
-    deps.log(`⚠️ [画面识别] 无法录制视频片段，已改用截图：${err instanceof Error ? err.message : String(err)}`)
+    deps.log(`⚠️ [画面识别] 无法录制视频片段，已改用截图：${errorMessage(err)}`)
   }
 
   function startSegment(slot: Slot<B>): boolean {
@@ -310,16 +303,9 @@ function stopRecorder<B>(recorder: ClipMediaRecorder<B>): void {
   if (recorder.state !== 'inactive') recorder.stop()
 }
 
-function blobsToBase64(chunks: readonly Blob[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const url = typeof reader.result === 'string' ? reader.result : ''
-      resolve(url.slice(url.indexOf(',') + 1))
-    }
-    reader.onerror = () => reject(reader.error ?? new Error('无法读取视频片段'))
-    reader.readAsDataURL(new Blob([...chunks]))
-  })
+async function blobsToBase64(chunks: readonly Blob[]): Promise<string> {
+  const url = await readDataUrl(new Blob([...chunks]), '无法读取视频片段')
+  return url.slice(url.indexOf(',') + 1)
 }
 
 function browserDeps(): ClipRecorderDeps<HTMLVideoElement, MediaStream, Blob> {
@@ -343,29 +329,13 @@ function browserDeps(): ClipRecorderDeps<HTMLVideoElement, MediaStream, Blob> {
   }
 }
 
-let pageRecorder: ClipRecorder | null = null
-
-function clipRecorder(): ClipRecorder {
-  pageRecorder ??= createClipRecorder(browserDeps())
-  return pageRecorder
-}
+const pageRecorder = createClipRecorder(browserDeps())
 
 /** Whether this browser can record clips (MediaRecorder, canvas.captureStream and a supported mime type). */
-export function isClipRecordingSupported(): boolean {
-  return clipRecorder().isSupported()
-}
-
+export const isClipRecordingSupported = pageRecorder.isSupported
 /** Ref-counted start of the rolling recorder. */
-export function startClipRecorder(): void {
-  clipRecorder().start()
-}
-
+export const startClipRecorder = pageRecorder.start
 /** Ref-counted stop of the rolling recorder. */
-export function stopClipRecorder(): void {
-  clipRecorder().stop()
-}
-
+export const stopClipRecorder = pageRecorder.stop
 /** Finalize and return the most recent 3–8 s clip, or null when not recording, unsupported or too short. */
-export function getRecentClip(): Promise<RecentClip | null> {
-  return clipRecorder().getRecentClip()
-}
+export const getRecentClip = pageRecorder.getRecentClip

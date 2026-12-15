@@ -76,11 +76,16 @@ function socketDanmaku(options: DanmuOptions = {}): DanmakuEvent | null {
     null,
   ]
   info.push({ ts: 1795880000, ct }, 0, 0, null, null, 0, 70, [0], null)
+  return parseDanmu({ cmd: 'DANMU_MSG', dm_v2: '', info })
+}
+
+/** What {@link danmakuFromMessage} makes of `payload` once it passes through the tapped JSON.parse. */
+function parseDanmu(payload: unknown): DanmakuEvent | null {
   let event: DanmakuEvent | null = null
   const off = onLiveMessage('DANMU_MSG', msg => {
     event = danmakuFromMessage(msg)
   })
-  json.parse(JSON.stringify({ cmd: 'DANMU_MSG', dm_v2: '', info }))
+  json.parse(JSON.stringify(payload))
   off()
   return event
 }
@@ -137,13 +142,7 @@ describe('danmakuFromMessage', () => {
   })
 
   test('an unknown shape yields nothing', () => {
-    let event: DanmakuEvent | null = null
-    const off = onLiveMessage('DANMU_MSG', msg => {
-      event = danmakuFromMessage(msg)
-    })
-    json.parse(JSON.stringify({ cmd: 'DANMU_MSG', info: [[], 123, [1, 'a']] }))
-    off()
-    expect(event).toBeNull()
+    expect(parseDanmu({ cmd: 'DANMU_MSG', info: [[], 123, [1, 'a']] })).toBeNull()
   })
 })
 

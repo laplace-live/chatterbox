@@ -1,8 +1,7 @@
 import { expect, test } from 'bun:test'
 import * as signals from '@preact/signals'
 
-const source = await Bun.file(new URL('./gm-signal.ts', import.meta.url)).text()
-let moduleId = 0
+import { loadWithMocks } from '../testing/load-with-mocks'
 
 type Listener = (name: string, oldValue: unknown, newValue: unknown, remote: boolean) => void
 
@@ -11,37 +10,24 @@ async function loadGmSignal() {
   const values = new Map<string, unknown>()
   const listeners = new Map<string, Listener>()
   const writes: [string, unknown][] = []
-  const gm = {
-    GM_getValue: (key: string, fallback: unknown) => (values.has(key) ? values.get(key) : fallback),
-    GM_setValue: (key: string, value: unknown) => {
-      writes.push([key, value])
-      values.set(key, value)
+  const mod = await loadWithMocks<typeof import('./gm-signal')>(new URL('./gm-signal.ts', import.meta.url), {
+    $: {
+      GM_getValue: (key: string, fallback: unknown) => (values.has(key) ? values.get(key) : fallback),
+      GM_setValue: (key: string, value: unknown) => {
+        writes.push([key, value])
+        values.set(key, value)
+      },
+      GM_deleteValue: (key: string) => values.delete(key),
+      GM_addValueChangeListener: (key: string, listener: Listener) => listeners.set(key, listener),
     },
-    GM_deleteValue: (key: string) => values.delete(key),
-    GM_addValueChangeListener: (key: string, listener: Listener) => listeners.set(key, listener),
+    '@preact/signals': signals,
+  })
+  /** Simulate another tab writing `value`; `reported` is what the event carries, which may be stale. */
+  const remoteWrite = (name: string, value: unknown, reported = value) => {
+    values.set(name, value)
+    listeners.get(name)?.(name, undefined, reported, true)
   }
-  const key = `__gmSignalTest${++moduleId}`
-  Reflect.set(globalThis, key, { gm, signals })
-  const js = new Bun.Transpiler({ loader: 'ts' })
-    .transformSync(source)
-    .replace(/import\s*\{([^}]+)\}\s*from\s*["']\$["'];?/, (_m, names) => `const {${names}} = globalThis.${key}.gm;`)
-    .replace(
-      /import\s*\{([^}]+)\}\s*from\s*["']@preact\/signals["'];?/,
-      (_m, names) => `const {${names}} = globalThis.${key}.signals;`
-    )
-  try {
-    const mod: typeof import('./gm-signal') = await import(
-      `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
-    )
-    /** Simulate another tab writing `value`; `reported` is what the event carries, which may be stale. */
-    const remoteWrite = (name: string, value: unknown, reported = value) => {
-      values.set(name, value)
-      listeners.get(name)?.(name, undefined, reported, true)
-    }
-    return { ...mod, values, writes, remoteWrite }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  return { ...mod, writes, remoteWrite }
 }
 
 test('local writes persist, and a synced signal applies other tabs without writing back', async () => {

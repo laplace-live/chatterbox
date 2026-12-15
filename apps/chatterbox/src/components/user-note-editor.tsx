@@ -7,55 +7,53 @@ import { deleteUserNote, getUserNote, setUserNote } from '../lib/user-notes'
 import { Button } from './ui/button'
 import { Textarea } from './ui/textarea'
 
+function clearTimer(timer: { current: number | null }): void {
+  if (timer.current !== null) clearTimeout(timer.current)
+  timer.current = null
+}
+
 /** Local note editor for `uid`; autosaves after 1.5s idle and flushes on blur or unmount under the uid it was typed for. */
 export function UserNoteEditor({ uid }: { uid: number }) {
   const stored = getUserNote(uid)
-  const draft = useSignal(stored?.note ?? '')
-  const lastLoadedUid = useSignal<number | null>(null)
-  const lastLoadedUpdatedAt = useSignal<number | null>(null)
+  const storedNote = stored?.note ?? ''
+  const draft = useSignal(storedNote)
   const saveStatus = useSignal<'idle' | 'saving' | 'saved'>('idle')
 
   const debounceTimer = useRef<number | null>(null)
   const savedTimer = useRef<number | null>(null)
+  // The stored version the draft last matched, so the editor's own writes never re-hydrate over newer typing.
+  const synced = useRef({ uid, updatedAt: stored?.updatedAt })
+  const markSynced = () => {
+    synced.current = { uid, updatedAt: getUserNote(uid)?.updatedAt }
+  }
 
-  // Re-hydrate on uid change or `updatedAt` shift; the latter refreshes an open editor after an import.
+  // Re-hydrate on uid change or an outside write, such as an import.
   useEffect(() => {
-    const incomingUpdatedAt = stored?.updatedAt ?? null
-    if (lastLoadedUid.value === uid && lastLoadedUpdatedAt.value === incomingUpdatedAt) return
-    draft.value = stored?.note ?? ''
-    lastLoadedUid.value = uid
-    lastLoadedUpdatedAt.value = incomingUpdatedAt
+    if (synced.current.uid === uid && synced.current.updatedAt === stored?.updatedAt) return
+    synced.current = { uid, updatedAt: stored?.updatedAt }
+    draft.value = storedNote
   }, [uid, stored?.updatedAt])
 
   // Flush on uid-change/unmount, keyed to the captured uid; re-read storage for a live dirty check.
   useEffect(() => {
     return () => {
-      if (debounceTimer.current !== null) {
-        clearTimeout(debounceTimer.current)
-        debounceTimer.current = null
-      }
-      if (savedTimer.current !== null) {
-        clearTimeout(savedTimer.current)
-        savedTimer.current = null
-      }
-      const storedNow = getUserNote(uid)?.note ?? ''
-      if (draft.value !== storedNow) setUserNote(uid, draft.value)
+      clearTimer(debounceTimer)
+      clearTimer(savedTimer)
+      if (draft.value !== (getUserNote(uid)?.note ?? '')) setUserNote(uid, draft.value)
     }
   }, [uid])
 
   // No-op when unchanged so a focus-out without edits never bumps `updatedAt`.
   const commit = () => {
-    if (debounceTimer.current !== null) {
-      clearTimeout(debounceTimer.current)
-      debounceTimer.current = null
-    }
-    if (draft.value === (stored?.note ?? '')) {
+    clearTimer(debounceTimer)
+    if (draft.value === storedNote) {
       saveStatus.value = 'idle'
       return
     }
     setUserNote(uid, draft.value)
+    markSynced()
     saveStatus.value = 'saved'
-    if (savedTimer.current !== null) clearTimeout(savedTimer.current)
+    clearTimer(savedTimer)
     savedTimer.current = window.setTimeout(() => {
       savedTimer.current = null
       saveStatus.value = 'idle'
@@ -64,12 +62,9 @@ export function UserNoteEditor({ uid }: { uid: number }) {
 
   const handleInput = (value: string) => {
     draft.value = value
-    if (savedTimer.current !== null) {
-      clearTimeout(savedTimer.current)
-      savedTimer.current = null
-    }
-    if (debounceTimer.current !== null) clearTimeout(debounceTimer.current)
-    saveStatus.value = value === (stored?.note ?? '') ? 'idle' : 'saving'
+    clearTimer(savedTimer)
+    clearTimer(debounceTimer)
+    saveStatus.value = value === storedNote ? 'idle' : 'saving'
     debounceTimer.current = window.setTimeout(() => {
       debounceTimer.current = null
       commit()
@@ -77,13 +72,10 @@ export function UserNoteEditor({ uid }: { uid: number }) {
   }
 
   const handleDelete = () => {
-    if (!stored) return
     if (!confirm(`确定删除 UID ${uid} 的备注？此操作无法撤销。`)) return
-    if (debounceTimer.current !== null) {
-      clearTimeout(debounceTimer.current)
-      debounceTimer.current = null
-    }
+    clearTimer(debounceTimer)
     deleteUserNote(uid)
+    markSynced()
     draft.value = ''
     saveStatus.value = 'idle'
     appendLog(`📝 已删除 UID ${uid} 的备注`)

@@ -6,7 +6,7 @@ import type { CaptionerStatus, SceneNote } from './types'
 import { chatCompletion, classifyMediaRejection } from '../llm'
 import { appendLog } from '../log'
 import { visionCaptionModel, visionCaptionProvider } from '../store'
-import { isRecord, parseEmbeddedJson } from '../utils'
+import { errorMessage, isRecord, parseEmbeddedJson } from '../utils'
 import { getKeptFrames, grabCurrentFrame, onSceneCut, visionAvailability } from './frame-sampler'
 import { latestScene, recordScene, sceneNotes } from './scene-memory'
 import { selectFrames } from './select-frames'
@@ -138,8 +138,7 @@ async function runCaption(target: CaptionConfig, runSession: number): Promise<Sc
       appendLog('❌ [画面识别] 画面描述模型不支持图片输入')
     } else {
       failed = true
-      const message = err instanceof Error ? err.message : String(err)
-      logFailure(controller.signal.aborted ? `请求超时（${CALL_TIMEOUT_MS / 1000} 秒）` : message)
+      logFailure(controller.signal.aborted ? `请求超时（${CALL_TIMEOUT_MS / 1000} 秒）` : errorMessage(err))
     }
     return null
   } finally {

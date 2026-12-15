@@ -5,16 +5,10 @@ import type { FansMedal } from '../types'
 import { getCsrfToken, getSpmPrefix } from './api'
 import { BASE_URL } from './const'
 import { isSameFansMedal, mergeFansMedals, parseFansMedalPanelResponse, readBilibiliMessage } from './fans-medal-parse'
-import {
-  applyGetInfoByUserMedal,
-  fansMedalActingId,
-  medalChangeCount,
-  noteMedalChange,
-  wearedMedal,
-} from './fans-medal-room'
+import { applyGetInfoByUserMedal, fansMedalActingId, medalChanges, wearedMedal } from './fans-medal-room'
 import { appendLog } from './log'
 import { cachedRoomId, cachedStreamerUid } from './store'
-import { readPath } from './utils'
+import { errorMessage, readPath } from './utils'
 import { cachedWbiKeys, encodeWbi } from './wbi'
 
 const MEDAL_PAGE_SIZE = 50
@@ -33,7 +27,14 @@ let roomMedalAbort: AbortController | null = null
 
 function describeError(err: unknown): string {
   if (err instanceof DOMException && err.name === 'TimeoutError') return '请求超时'
-  return err instanceof Error ? err.message : String(err)
+  return errorMessage(err)
+}
+
+/** JSON body of a request sent with cookies; throws on a non-2xx status. */
+async function fetchJson(url: string, init: RequestInit): Promise<unknown> {
+  const resp = await fetch(url, { ...init, credentials: 'include' })
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
+  return resp.json()
 }
 
 /** Refetch the active room's `getInfoByUser` medal state (`curr_show` / `curr_weared_v2`). */
@@ -49,13 +50,10 @@ export async function fetchRoomDisplayedMedal(): Promise<void> {
     const query = cachedWbiKeys
       ? encodeWbi({ ...base, web_location: getSpmPrefix() }, cachedWbiKeys)
       : new URLSearchParams(base).toString()
-    const resp = await fetch(`${BASE_URL.BILIBILI_GET_INFO_BY_USER}?${query}`, {
+    const json = await fetchJson(`${BASE_URL.BILIBILI_GET_INFO_BY_USER}?${query}`, {
       method: 'GET',
-      credentials: 'include',
       signal: AbortSignal.any([controller.signal, AbortSignal.timeout(ROOM_MEDAL_TIMEOUT_MS)]),
     })
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-    const json: unknown = await resp.json()
     if (controller.signal.aborted) return
     const status = applyGetInfoByUserMedal(json, { roomId, authoritative: true })
     if (status === 'invalid') throw new Error(readBilibiliMessage(json) || '响应无效')
@@ -85,20 +83,18 @@ export async function fetchFansMedalPanel(page = 1): Promise<void> {
     fansMedalError.value = '未找到登录信息，请先登录 Bilibili'
     return
   }
-  const changes = medalChangeCount()
+  const changes = medalChanges.count
   fansMedalLoading.value = true
   fansMedalError.value = null
   try {
     const params = new URLSearchParams({ page: String(page), page_size: String(MEDAL_PAGE_SIZE) })
     if (cachedStreamerUid.value) params.set('target_id', String(cachedStreamerUid.value))
-    const resp = await fetch(`${BASE_URL.BILIBILI_FANS_MEDAL_PANEL}?${params}`, {
+    const json = await fetchJson(`${BASE_URL.BILIBILI_FANS_MEDAL_PANEL}?${params}`, {
       method: 'GET',
-      credentials: 'include',
       signal: AbortSignal.timeout(MEDAL_ACTION_TIMEOUT_MS),
     })
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-    const parsed = parseFansMedalPanelResponse(await resp.json())
-    const raced = changes !== medalChangeCount() || fansMedalActingId.value !== null
+    const parsed = parseFansMedalPanelResponse(json)
+    const raced = changes !== medalChanges.count || fansMedalActingId.value !== null
     // A raced reply may carry stale worn state; still use it to fill an empty first page.
     if (raced && (page > 1 || fansMedalList.value.length > 0)) return
     if (!raced) {
@@ -116,7 +112,7 @@ export async function fetchFansMedalPanel(page = 1): Promise<void> {
     fansMedalPage.value = page
     fansMedalHasMore.value = parsed.hasMore
   } catch (err) {
-    if (changes === medalChangeCount()) fansMedalError.value = describeError(err)
+    if (changes === medalChanges.count) fansMedalError.value = describeError(err)
   } finally {
     fansMedalLoading.value = false
   }
@@ -153,17 +149,10 @@ async function postMedalAction(
     for (const [key, value] of Object.entries({ ...extra, csrf, csrf_token: csrf, visit_id: '' })) {
       body.append(key, value)
     }
-    const resp = await fetch(url, {
-      method: 'POST',
-      credentials: 'include',
-      body,
-      signal: AbortSignal.timeout(MEDAL_ACTION_TIMEOUT_MS),
-    })
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-    const json: unknown = await resp.json()
+    const json = await fetchJson(url, { method: 'POST', body, signal: AbortSignal.timeout(MEDAL_ACTION_TIMEOUT_MS) })
     const code = readPath(json, 'code')
     if (code !== 0) throw new Error(readBilibiliMessage(json) || `错误码 ${code}`)
-    noteMedalChange()
+    medalChanges.count++
     return true
   } catch (err) {
     const msg = describeError(err)

@@ -1,4 +1,4 @@
-import { describeLlmGap, isLlmApiConfigured } from '../lib/llm-tasks'
+import { isLlmReady } from '../lib/llm-tasks'
 import {
   handleNormalSendKeyDown,
   normalSendPolishing,
@@ -17,20 +17,21 @@ import {
 } from '../lib/store'
 import { EmoteSelector } from './emote-selector'
 import { FansMedalSelector } from './fans-medal-selector'
-import { PromptPicker } from './prompt-picker'
+import { yoloControls } from './send-panel-controls'
 import { AccordionContent, AccordionItem, AccordionTrigger } from './ui/accordion'
 import { Button } from './ui/button'
 import { Checkbox } from './ui/checkbox'
 import { Textarea } from './ui/textarea'
 
+const OPTION_TOGGLES = [
+  { id: 'aiEvasion', setting: aiEvasion, label: 'AI规避（发送失败时自动检测敏感词并重试）' },
+  { id: 'normalSendWrapBrackets', setting: normalSendWrapBrackets, label: '使用【】包裹弹幕内容' },
+  { id: 'normalSendRoadRage', setting: normalSendRoadRage, label: '路怒模式（重复发送相同弹幕时自动降重）' },
+]
+
 /** Manual danmaku send panel (常规发送) with fans medal and emote pickers, AI polish, YOLO mode, and Road Rage dedup. */
 export function NormalSendTab() {
-  const llmGap = describeLlmGap('normalSend')
-  const llmReady = llmGap === null
-
-  // Shown even when the active draft is empty (llmReady false), so the user can switch to a non-empty draft.
-  const showPromptPicker = isLlmApiConfigured() && llmPromptsNormalSend.value.length > 0
-
+  const llmReady = isLlmReady('normalSend')
   const { msgCount, charCount } = normalSendPreview.value
 
   return (
@@ -79,55 +80,19 @@ export function NormalSendTab() {
         </div>
 
         <div class='my-2 flex items-center gap-1'>
-          <Button
-            variant={normalSendYolo.value ? 'default' : 'outline'}
-            size='sm'
-            disabled={!llmReady}
-            onClick={() => {
-              normalSendYolo.value = !normalSendYolo.value
-            }}
-          >
-            YOLO
-          </Button>
-          {showPromptPicker && (
-            <PromptPicker
-              className='min-w-10 truncate'
-              title='切换 AI 润色 / YOLO 使用的常规发送提示词'
-              prompts={llmPromptsNormalSend.value}
-              activeIndex={llmActivePromptNormalSend.value}
-              onActiveIndexChange={v => {
-                llmActivePromptNormalSend.value = v
-              }}
-              previewGraphemes={16}
-            />
+          {yoloControls(
+            normalSendYolo,
+            llmReady,
+            llmPromptsNormalSend,
+            llmActivePromptNormalSend,
+            '切换 AI 润色 / YOLO 使用的常规发送提示词'
           )}
         </div>
 
         <div class='my-2 flex flex-wrap items-center gap-2'>
-          <Checkbox
-            id='aiEvasion'
-            checked={aiEvasion.value}
-            onInput={e => {
-              aiEvasion.value = e.currentTarget.checked
-            }}
-            label='AI规避（发送失败时自动检测敏感词并重试）'
-          />
-          <Checkbox
-            id='normalSendWrapBrackets'
-            checked={normalSendWrapBrackets.value}
-            onInput={e => {
-              normalSendWrapBrackets.value = e.currentTarget.checked
-            }}
-            label='使用【】包裹弹幕内容'
-          />
-          <Checkbox
-            id='normalSendRoadRage'
-            checked={normalSendRoadRage.value}
-            onInput={e => {
-              normalSendRoadRage.value = e.currentTarget.checked
-            }}
-            label='路怒模式（重复发送相同弹幕时自动降重）'
-          />
+          {OPTION_TOGGLES.map(({ id, setting, label }) => (
+            <Checkbox key={id} id={id} bind={setting} label={label} />
+          ))}
         </div>
       </AccordionContent>
     </AccordionItem>

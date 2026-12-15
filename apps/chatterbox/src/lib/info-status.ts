@@ -1,15 +1,10 @@
-/**
- * Read-only metadata aggregator for the status bar's info items.
- *
- * Cached per-uid for the page lifetime, never persisted (stale opinionated data
- * misleads across days; reload re-fetches). 404 = "no data" (null, no error),
- * not a failure. Guild and MCN share the BilibiliUser endpoint.
- */
+/** Status bar info-item data from Laplace workers; cached per uid for the page lifetime, never persisted (stale data misleads across days). */
 
 import type { LaplaceInternal } from '@laplace.live/internal'
-import { signal } from '@preact/signals'
+import { type Signal, signal } from '@preact/signals'
 
 import { BASE_URL } from './const'
+import { errorMessage } from './utils'
 
 export type FertilityData = LaplaceInternal.HTTPS.Workers.FertilityUserResponse
 export type BilibiliUserData = LaplaceInternal.HTTPS.Workers.BilibiliUser
@@ -18,120 +13,70 @@ export type BilibiliUserData = LaplaceInternal.HTTPS.Workers.BilibiliUser
 export const infoCurrentUid = signal<number | null>(null)
 
 /**
- * Opus-page provenance for the 魔法期 "贡献数据" link; null off `/opus/*`.
- * `source` is the permalink; `date` is publish date (`YYYY-MM-DD`, null if the
- * SSR snapshot carried no usable timestamp).
+ * Opus-page provenance for the 魔法期 "贡献数据" link; null off `/opus/*`. `source` is the permalink; `date` is the
+ * publish date (`YYYY-MM-DD`, null if the SSR snapshot carried no usable timestamp).
  */
 export const infoOpusMeta = signal<{ source: string; date: string | null } | null>(null)
 
-export const fertilityData = signal<FertilityData | null>(null)
-export const fertilityLoading = signal(false)
-export const fertilityError = signal<string | null>(null)
+/** One worker record for the displayed uid. */
+export interface InfoResource<T> {
+  data: Signal<T | null>
+  loading: Signal<boolean>
+  error: Signal<string | null>
+  /** Load `uid`'s record; safe to call repeatedly (deduped), no-op when null. */
+  ensure: (uid: number | null) => void
+}
 
-export const bilibiliUserData = signal<BilibiliUserData | null>(null)
-export const bilibiliUserLoading = signal(false)
-export const bilibiliUserError = signal<string | null>(null)
+/** Fetcher for `${baseUrl}/${uid}`; a 404 is cached as `null` ("no data"), not reported as a failure. */
+function createInfoResource<T>(baseUrl: string): InfoResource<T> {
+  const data = signal<T | null>(null)
+  const loading = signal(false)
+  const error = signal<string | null>(null)
+  const cache = new Map<number, T | null>()
+  const inFlight = new Set<number>()
 
-// Per-uid in-flight promises dedupe concurrent requests for the same uid.
-const fertilityInFlight = new Map<number, Promise<void>>()
-const bilibiliUserInFlight = new Map<number, Promise<void>>()
-
-// Per-uid response cache; never re-fetched within a page session (reload only).
-const fertilityCache = new Map<number, FertilityData | null>()
-const bilibiliUserCache = new Map<number, BilibiliUserData | null>()
-
-async function fetchFertility(uid: number): Promise<void> {
-  // `has` not truthy-`get`, so a cached `null` (404) also short-circuits.
-  if (fertilityCache.has(uid)) {
-    fertilityData.value = fertilityCache.get(uid) ?? null
-    return
-  }
-  const existing = fertilityInFlight.get(uid)
-  if (existing) return existing
-
-  fertilityLoading.value = true
-  fertilityError.value = null
-  const p = (async () => {
+  async function load(uid: number): Promise<void> {
     try {
-      const resp = await fetch(`${BASE_URL.LAPLACE_FERTILITY}/${uid}`)
-      if (resp.status === 404) {
-        fertilityCache.set(uid, null)
-        fertilityData.value = null
+      const resp = await fetch(`${baseUrl}/${uid}`)
+      if (!resp.ok && resp.status !== 404) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
+      const json: T | null = resp.ok ? await resp.json() : null
+      cache.set(uid, json)
+      data.value = json
+    } catch (err) {
+      error.value = errorMessage(err)
+      data.value = null
+    } finally {
+      loading.value = false
+      inFlight.delete(uid)
+    }
+  }
+
+  return {
+    data,
+    loading,
+    error,
+    ensure(uid) {
+      if (uid === null) return
+      // `has` not truthy-`get`, so a cached `null` (404) also short-circuits.
+      if (cache.has(uid)) {
+        data.value = cache.get(uid) ?? null
         return
       }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-      const json: FertilityData = await resp.json()
-      fertilityCache.set(uid, json)
-      fertilityData.value = json
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      fertilityError.value = msg
-      fertilityData.value = null
-    } finally {
-      fertilityLoading.value = false
-      fertilityInFlight.delete(uid)
-    }
-  })()
-  fertilityInFlight.set(uid, p)
-  return p
-}
-
-async function fetchBilibiliUser(uid: number): Promise<void> {
-  if (bilibiliUserCache.has(uid)) {
-    bilibiliUserData.value = bilibiliUserCache.get(uid) ?? null
-    return
+      if (inFlight.has(uid)) return
+      loading.value = true
+      error.value = null
+      // Mark right before `load`: a synchronously throwing fetch runs its `finally` (the unmark) before it returns.
+      inFlight.add(uid)
+      void load(uid)
+    },
   }
-  const existing = bilibiliUserInFlight.get(uid)
-  if (existing) return existing
-
-  bilibiliUserLoading.value = true
-  bilibiliUserError.value = null
-  const p = (async () => {
-    try {
-      const resp = await fetch(`${BASE_URL.LAPLACE_BILIBILI_USER}/${uid}`)
-      if (resp.status === 404) {
-        bilibiliUserCache.set(uid, null)
-        bilibiliUserData.value = null
-        return
-      }
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
-      const json: BilibiliUserData = await resp.json()
-      bilibiliUserCache.set(uid, json)
-      bilibiliUserData.value = json
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      bilibiliUserError.value = msg
-      bilibiliUserData.value = null
-    } finally {
-      bilibiliUserLoading.value = false
-      bilibiliUserInFlight.delete(uid)
-    }
-  })()
-  bilibiliUserInFlight.set(uid, p)
-  return p
 }
 
-/** Load 魔法期 data for `uid`; safe to call repeatedly (deduped), no-op when null. */
-export function ensureFertilityData(uid: number | null): void {
-  if (uid !== null) void fetchFertility(uid)
-}
+/** 魔法期 record. */
+export const fertilityInfo = createInfoResource<FertilityData>(BASE_URL.LAPLACE_FERTILITY)
 
-/** Load the BilibiliUser record behind 公会 and MCN; safe to call repeatedly (deduped), no-op when null. */
-export function ensureBilibiliUserData(uid: number | null): void {
-  if (uid !== null) void fetchBilibiliUser(uid)
-}
-
-/** Clear visible signals on uid change; caches preserved so revisits stay instant. */
-export function resetInfoData(): void {
-  fertilityData.value = null
-  fertilityError.value = null
-  bilibiliUserData.value = null
-  bilibiliUserError.value = null
-}
-
-// Display helpers: colors lifted from the reference Greasemonkey scripts for consistency.
-
-export type FertilityStatus = LaplaceInternal.HTTPS.Workers.FertilityStatus
+/** BilibiliUser record behind both 公会 and MCN. */
+export const bilibiliUserInfo = createInfoResource<BilibiliUserData>(BASE_URL.LAPLACE_BILIBILI_USER)
 
 interface FertilityDisplay {
   label: string
@@ -140,15 +85,12 @@ interface FertilityDisplay {
   bg: string
 }
 
-const FERTILITY_DISPLAY: Record<FertilityStatus, FertilityDisplay> = {
+/** Chip look per 魔法期 status; colors lifted from the reference Greasemonkey scripts. */
+export const FERTILITY_DISPLAY: Record<FertilityData['status'], FertilityDisplay> = {
   menstruating: { label: '魔法期', emoji: '🩸', color: '#e74c3c', bg: 'rgba(231,76,60,.15)' },
   ovulating: { label: '排卵期', emoji: '🥚', color: '#f39c12', bg: 'rgba(243,156,18,.15)' },
   fertile: { label: '易孕期', emoji: '🌸', color: '#e91e63', bg: 'rgba(233,30,99,.15)' },
   normal: { label: '安全期', emoji: '💚', color: '#2ecc71', bg: 'rgba(46,204,113,.15)' },
-}
-
-export function getFertilityDisplay(status: FertilityStatus): FertilityDisplay {
-  return FERTILITY_DISPLAY[status]
 }
 
 /** Whether the status is projected from a stale observation (shown as 推测) rather than observed. */

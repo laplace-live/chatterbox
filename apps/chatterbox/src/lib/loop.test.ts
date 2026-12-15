@@ -1,11 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import * as signals from '@preact/signals'
 
+import { loadWithMocks } from '../testing/load-with-mocks'
 import * as utils from './utils'
-
-const source = await Bun.file(new URL('./loop.ts', import.meta.url)).text()
-const transpiler = new Bun.Transpiler({ loader: 'ts' })
-let moduleId = 0
 
 class StopLoop extends Error {}
 
@@ -45,7 +42,10 @@ async function createLoopHarness(opts: {
     sendMsg: signals.signal(true),
   }
   const rules = opts.replacements ?? {}
-  const deps: Record<string, unknown> = {
+  store.sendMsg.subscribe(active => {
+    if (!active) throw new StopLoop()
+  })
+  const { loop } = await loadWithMocks<typeof import('./loop')>(new URL('./loop.ts', import.meta.url), {
     './api': {
       ensureRoomId: async () => 456117,
       fetchDanmakuMaxLength: async (roomId: number) => {
@@ -60,11 +60,8 @@ async function createLoopHarness(opts: {
     },
     './const': { BASE_URL: 'https://api.live.bilibili.com' },
     './emoticon': {
-      formatLockedEmoticonReject: (m: string) => m,
-      formatUnavailableEmoticonReject: (m: string) => m,
-      isEmoticonUnique: (m: string) => (opts.emoteIds ?? []).includes(m),
-      isLockedEmoticon: () => false,
-      isUnavailableEmoticon: () => false,
+      formatEmoteReject: () => null,
+      isEmoteId: (m: string) => (opts.emoteIds ?? []).includes(m),
     },
     './llm-tasks': {
       isLlmReady: () => true,
@@ -108,37 +105,8 @@ async function createLoopHarness(opts: {
       encodeWbi: () => '',
       waitForWbiKeys: async () => {},
     },
-  }
-
-  const key = `__loopTest${++moduleId}`
-  Reflect.set(globalThis, key, deps)
-  const js = transpiler
-    .transformSync(source)
-    .replace(/import\s*\{([^}]+)\}\s*from\s*["']([^"']+)["'];?/g, (_m, names: string, spec: string) => {
-      if (!(spec in deps)) throw new Error(`Unmocked import in loop.ts: ${spec}`)
-      const bindings = names
-        .split(',')
-        .map(s => s.trim())
-        .filter(Boolean)
-        .map(s => {
-          const [orig, alias] = s.split(/\s+as\s+/).map(p => p.trim())
-          return alias ? `${orig}: ${alias}` : orig
-        })
-        .join(', ')
-      return `const { ${bindings} } = globalThis[${JSON.stringify(key)}][${JSON.stringify(spec)}];`
-    })
-
-  try {
-    store.sendMsg.subscribe(active => {
-      if (!active) throw new StopLoop()
-    })
-    const mod: typeof import('./loop') = await import(
-      `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
-    )
-    return { loop: mod.loop, sent, logs, store, fetchMaxLengthCalls }
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+  })
+  return { loop, sent, logs, store, fetchMaxLengthCalls }
 }
 
 describe('loop replacement & unit-cap ordering', () => {

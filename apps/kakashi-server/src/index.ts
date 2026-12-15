@@ -19,12 +19,8 @@ Options:
   -h, --help              Show this help
 `
 
-function timestamp(): string {
-  return new Date().toLocaleTimeString('en-GB', { hour12: false })
-}
-
 function log(line: string): void {
-  console.log(`[${timestamp()}] ${line}`)
+  console.log(`[${new Date().toLocaleTimeString('en-GB', { hour12: false })}] ${line}`)
 }
 
 /** Keep a double-clicked Windows console open long enough to read why it exited. */
@@ -63,8 +59,9 @@ if (args.version) {
   process.exit(0)
 }
 
-const port = Number(args.port ?? process.env.KAKASHI_PORT ?? DEFAULT_PORT)
-if (!Number.isInteger(port) || port < 1 || port > 65535) exitWithError(`Invalid port: ${args.port}`)
+const rawPort = args.port ?? process.env.KAKASHI_PORT ?? DEFAULT_PORT
+const port = Number(rawPort)
+if (!Number.isInteger(port) || port < 1 || port > 65535) exitWithError(`Invalid port: ${rawPort}`)
 
 const hostname = args.host ?? process.env.KAKASHI_HOST ?? '127.0.0.1'
 const token = args.token ?? process.env.KAKASHI_TOKEN ?? ''
@@ -72,10 +69,9 @@ if (!token && !isLoopbackHost(hostname)) {
   exitWithError(`--token is required when listening on ${hostname}: anyone on the network could drive your accounts.`)
 }
 
-const extraOrigins = [
-  ...(args['allow-origin'] ?? []),
-  ...(process.env.KAKASHI_ALLOW_ORIGINS?.split(',') ?? []),
-].flatMap(origin => (origin.trim() ? [origin.trim()] : []))
+const extraOrigins = [...(args['allow-origin'] ?? []), ...(process.env.KAKASHI_ALLOW_ORIGINS?.split(',') ?? [])]
+  .map(origin => origin.trim())
+  .filter(Boolean)
 
 const debugEnabled = !!args.debug || process.env.DEBUG === '1' || process.env.DEBUG?.toLowerCase() === 'true'
 

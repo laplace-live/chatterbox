@@ -14,21 +14,16 @@ const ACC_INFO_PATTERN = '/x/space/wbi/acc/info'
 /** Pull the numeric `mid` out of an acc/info URL's query (0 if absent). */
 function midFromUrl(url: string): number {
   try {
-    const mid = new URL(url).searchParams.get('mid')
-    const n = mid ? Number(mid) : 0
-    return Number.isFinite(n) ? n : 0
+    const mid = Number(new URL(url).searchParams.get('mid'))
+    return Number.isFinite(mid) ? mid : 0
   } catch {
     return 0
   }
 }
 
 /**
- * Synthetic `acc/info` `data` for a 注销 account (real response is `code:-404`,
- * no `data`). Verified-minimum field set: the Vue 3 SPA optional-chains almost
- * everything, but dereferences four parents UNGUARDED, throwing mid-render if
- * absent — `profession.is_show`, `sys_notice.content`, `official.type`, and
- * `birthday` (read via `.match`). Don't trim without re-checking the console
- * for new `Cannot read properties of undefined` throws.
+ * Synthetic `acc/info` `data` for a 注销 account (real response is `code:-404`, no `data`): the minimum the SPA renders
+ * without throwing. Don't trim without re-checking the console for `Cannot read properties of undefined`.
  */
 function buildDeletedAccountProfile(mid: number) {
   return {
@@ -36,6 +31,9 @@ function buildDeletedAccountProfile(mid: number) {
     name: '账号已注销',
     official: { role: 0, title: '', desc: '', type: -1 },
     profession: { name: '', department: '', title: '', is_show: 0 },
+    // Read unguarded (`sys_notice.content`, `birthday.match`); values as for no notice and a hidden birthday.
+    sys_notice: {},
+    birthday: '',
   }
 }
 
@@ -55,11 +53,12 @@ function applyTransforms(url: string, data: any): void {
     applyGetInfoByUserDanmakuLength(data, { url })
     applyGetInfoByUserMedal(data, { url })
     const forbid = data?.data?.forbid_live
-    liveForbidUnlocked.value = !!forbid?.is_forbid
+    const forbidden = !!forbid?.is_forbid
+    liveForbidUnlocked.value = forbidden
     if (forbid) {
       forbid.is_forbid = false
       forbid.forbid_text = ''
-      console.log('[LAPLACE Chatterbox] Blacklist livestream block removed')
+      if (forbidden) console.log('[LAPLACE Chatterbox] Blacklist livestream block removed')
     }
   } else if (url.includes(ACC_RELATION_PATTERN)) {
     console.log('[LAPLACE Chatterbox] Hijacking acc/relation response:', url)
@@ -101,18 +100,10 @@ function applyTransforms(url: string, data: any): void {
     }
   }
 }
-/**
- * Patch `Response.prototype.json`/`.text` rather than `window.fetch`: B站's bundle
- * closes over `fetch` at module init. It closes over these methods too, so the real
- * invariant is landing before that bundle initialises — patching before the response
- * is merely *consumed* is not enough, since the call never routes through a layer
- * added after the capture. `document-start` guarantees it; `vite dev`'s async module
- * graph does not (the hijack evaluates ~600ms in, too late to ever be called), so
- * verify these unlocks against a build.
- */
-;(() => {
-  // The script also runs on the LAPLACE Chat dashboard, whose responses must stay untouched.
-  if (!location.hostname.endsWith('.bilibili.com')) return
+
+// B站's bundle captures `fetch` and these `Response` methods at init, so patch before it runs: `document-start` builds
+// do, `vite dev` doesn't (verify unlocks against a build). The LAPLACE Chat dashboard's responses stay untouched.
+if (location.hostname.endsWith('.bilibili.com')) {
   console.log('[LAPLACE Chatterbox] fetch-hijack loaded on', location.hostname)
   try {
     const ResponseProto = unsafeWindow.Response.prototype
@@ -150,4 +141,4 @@ function applyTransforms(url: string, data: any): void {
   } catch (err) {
     console.error('[LAPLACE Chatterbox] Failed to install Response prototype patches:', err)
   }
-})()
+}

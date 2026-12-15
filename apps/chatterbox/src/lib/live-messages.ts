@@ -62,7 +62,7 @@ function withData<K extends keyof LiveMessageMap>(): Guard<K> {
   return (value): value is LiveMessageMap[K] => 'data' in value && isRecord(value.data)
 }
 
-// Only what routing needs is checked; `notify` contains a consumer that throws on a missing deeper field.
+// Only what routing needs is checked; `dispatch` contains a consumer that throws on a missing deeper field.
 const guards: { [K in keyof LiveMessageMap]: Guard<K> } = {
   DANMU_MSG: (value): value is LiveMessageMap['DANMU_MSG'] => 'info' in value && Array.isArray(value.info),
   SUPER_CHAT_MESSAGE: (value): value is LiveMessageMap['SUPER_CHAT_MESSAGE'] =>
@@ -83,13 +83,10 @@ function isConsumed(cmd: string): cmd is keyof LiveMessageMap {
 }
 
 function dispatch<K extends keyof LiveMessageMap>(cmd: K, value: LiveCommand): void {
-  if (guards[cmd](value)) notify(cmd, value)
-}
-
-function notify<K extends keyof LiveMessageMap>(cmd: K, msg: LiveMessageMap[K]): void {
+  if (!guards[cmd](value)) return
   for (const handler of listeners[cmd]) {
     try {
-      handler(msg)
+      handler(value)
     } catch (err) {
       console.error(`[LAPLACE Chatterbox] ${cmd} handler failed:`, err)
     }

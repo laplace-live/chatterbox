@@ -3,6 +3,7 @@ import * as signals from '@preact/signals'
 
 import type { DanmakuEvent } from './danmaku-stream'
 
+import { loadWithMocks } from '../testing/load-with-mocks'
 import * as blacklist from './message-blacklist'
 import * as utils from './utils'
 import * as sceneMemory from './vision/scene-memory'
@@ -14,10 +15,7 @@ interface Decision {
 
 type HarnessSubscription = { onMessage?: (event: DanmakuEvent) => void }
 
-const source = await Bun.file(new URL('./auto-blend.ts', import.meta.url)).text()
-const transpiler = new Bun.Transpiler({ loader: 'ts' })
 const cleanups: (() => void)[] = []
-let moduleId = 0
 
 async function flush(): Promise<void> {
   await Bun.sleep(0)
@@ -68,49 +66,51 @@ async function createHarness() {
       code: 0,
     })
   )
-  const log = mock((..._args: unknown[]) => {})
   const emotes = new Map<string, string>()
   const locked = new Set<string>()
   const unavailable = new Set<string>()
   let subscriber: HarnessSubscription | undefined
   let tick: (() => void) | undefined
   let now = 10_000
-  const dependencies = {
-    '@preact/signals': signals,
-    './api': {
-      ensureRoomId: async () => '42',
-      getCsrfToken: () => 'csrf',
-      getDedeUid: () => 'self',
-      setRandomDanmakuColor: async () => {},
-    },
-    './copy-ninja/settings': { isCopyNinjaMember: (uid: string) => uid === 'mirror' },
-    './danmaku-stream': {
-      subscribeDanmaku: (subscription: HarnessSubscription) => {
-        subscriber = subscription
-        return () => {
-          subscriber = undefined
-        }
+  const engine = await loadWithMocks<typeof import('./auto-blend')>(
+    new URL('./auto-blend.ts', import.meta.url),
+    {
+      '@preact/signals': signals,
+      './api': {
+        ensureRoomId: async () => '42',
+        getCsrfToken: () => 'csrf',
+        getDedeUid: () => 'self',
+        setRandomDanmakuColor: async () => {},
       },
+      './copy-ninja/settings': { isCopyNinjaMember: (uid: string) => uid === 'mirror' },
+      './danmaku-stream': {
+        subscribeDanmaku: (subscription: HarnessSubscription) => {
+          subscriber = subscription
+          return () => {
+            subscriber = undefined
+          }
+        },
+      },
+      './decision-settings': decisionSettings,
+      './decision-tasks': { decideAutoBlendCandidate: decide },
+      './emoticon': {
+        emoticonSendBlock: (text: string) => (!emotes.has(text) ? 'unavailable' : locked.has(text) ? 'locked' : null),
+        findEmoticon: (text: string) => (emotes.has(text) ? { emoji: emotes.get(text) } : null),
+        isLockedEmoticon: (text: string) => locked.has(text),
+        isUnavailableEmoticon: (text: string) => unavailable.has(text),
+        formatEmoteReject: (text: string) =>
+          locked.has(text) ? `locked: ${text}` : unavailable.has(text) ? `unavailable: ${text}` : null,
+      },
+      './llm-tasks': { isLlmReady: () => true, polishWithLlm: polish },
+      './log': { appendLog: () => {} },
+      './message-blacklist': blacklist,
+      './replacement': { applyReplacements: (text: string) => text },
+      './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 1 } },
+      './store': settings,
+      './utils': utils,
+      './vision/scene-memory': sceneMemory,
     },
-    './decision-settings': decisionSettings,
-    './decision-tasks': { decideAutoBlendCandidate: decide },
-    './emoticon': {
-      emoticonSendBlock: (text: string) => (!emotes.has(text) ? 'unavailable' : locked.has(text) ? 'locked' : null),
-      findEmoticon: (text: string) => (emotes.has(text) ? { emoji: emotes.get(text) } : null),
-      isLockedEmoticon: (text: string) => locked.has(text),
-      isUnavailableEmoticon: (text: string) => unavailable.has(text),
-      formatLockedEmoticonReject: (text: string) => `locked: ${text}`,
-      formatUnavailableEmoticonReject: (text: string) => `unavailable: ${text}`,
-    },
-    './llm-tasks': { isLlmReady: () => true, polishWithLlm: polish },
-    './log': { appendLog: log },
-    './message-blacklist': blacklist,
-    './replacement': { applyReplacements: (text: string) => text },
-    './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 1 } },
-    './store': settings,
-    './utils': utils,
-    './vision/scene-memory': sceneMemory,
-    clock: {
+    {
       Date: { now: () => now },
       setInterval: (callback: () => void) => {
         tick = callback
@@ -119,23 +119,8 @@ async function createHarness() {
       clearInterval: () => {
         tick = undefined
       },
-    },
-  }
-  const key = `__autoBlendTest${++moduleId}`
-  Reflect.set(globalThis, key, dependencies)
-  // Each module gets isolated imports without changing Bun's shared module cache.
-  const injected = source.replace(/import\s+\{([^}]+)\}\s+from\s+'([^']+)'/g, (_match, names, path) => {
-    if (!(path in dependencies)) throw new Error(`Unmocked import: ${path}`)
-    return `const {${names}} = globalThis[${JSON.stringify(key)}][${JSON.stringify(path)}]`
-  })
-  const clock = `const { Date, setInterval, clearInterval } = globalThis[${JSON.stringify(key)}].clock\n`
-  let engine: typeof import('./auto-blend')
-  try {
-    const code = transpiler.transformSync(clock + injected)
-    engine = await import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
-  } finally {
-    Reflect.deleteProperty(globalThis, key)
-  }
+    }
+  )
   cleanups.push(() => engine.stopAutoBlend())
   engine.startAutoBlend()
 
@@ -153,10 +138,10 @@ async function createHarness() {
     })
   }
 
-  function qualify(text = '好耶') {
-    message(text, 'viewer-1')
-    message(text, 'viewer-1')
-    message(text, 'viewer-2')
+  function qualify(text = '好耶', extra: Partial<DanmakuEvent> = {}) {
+    message(text, 'viewer-1', extra)
+    message(text, 'viewer-1', extra)
+    message(text, 'viewer-2', extra)
   }
 
   return {
@@ -166,7 +151,6 @@ async function createHarness() {
     decide,
     polish,
     enqueue,
-    log,
     emotes,
     locked,
     unavailable,
@@ -373,10 +357,7 @@ describe('automatic blend decision gate', () => {
   test('a 大表情 trends and sends by its emoticon_unique', async () => {
     const h = await createHarness()
     h.emotes.set('room_42_8', '应援')
-    const emote = { isEmote: true, emoticonUnique: 'room_42_8' }
-    h.message('应援', 'viewer-1', emote)
-    h.message('应援', 'viewer-1', emote)
-    h.message('应援', 'viewer-2', emote)
+    h.qualify('应援', { isEmote: true, emoticonUnique: 'room_42_8' })
     await flush()
     expect(h.decide.mock.calls[0]?.[0]).toBe('应援')
     expect(h.enqueue.mock.calls[0]?.[0]).toBe('room_42_8')
@@ -384,10 +365,7 @@ describe('automatic blend decision gate', () => {
 
   test('an emote this account cannot use never trends', async () => {
     const h = await createHarness()
-    const emote = { isEmote: true, emoticonUnique: 'upower_[才女]' }
-    h.message('才女', 'viewer-1', emote)
-    h.message('才女', 'viewer-1', emote)
-    h.message('才女', 'viewer-2', emote)
+    h.qualify('才女', { isEmote: true, emoticonUnique: 'upower_[才女]' })
     await flush()
     expect(h.decide).not.toHaveBeenCalled()
     expect(h.enqueue).not.toHaveBeenCalled()
@@ -397,10 +375,7 @@ describe('automatic blend decision gate', () => {
     const h = await createHarness()
     h.emotes.set('room_42_8', '应援')
     h.settings.autoBlendMessageBlacklist.value = { 应援: '' }
-    const emote = { isEmote: true, emoticonUnique: 'room_42_8' }
-    h.message('应援', 'viewer-1', emote)
-    h.message('应援', 'viewer-1', emote)
-    h.message('应援', 'viewer-2', emote)
+    h.qualify('应援', { isEmote: true, emoticonUnique: 'room_42_8' })
     await flush()
     expect(h.decide).not.toHaveBeenCalled()
     expect(h.enqueue).not.toHaveBeenCalled()
@@ -474,6 +449,33 @@ describe('automatic blend decision gate', () => {
     expect(h.enqueue).toHaveBeenCalledTimes(1)
     expect(h.enqueue.mock.calls[0]?.[0]).toBe('新趋势')
     expect(h.engine.decisionPending.value).toBe(false)
+  })
+})
+
+describe('automatic blend settings from a hand-edited import', () => {
+  // The UI clamps the count to 1–50; only an import can store these.
+  test.each([0, -1])('an avoid-repeat count of %d mutes just the latest trend', async count => {
+    const h = await createHarness()
+    h.settings.autoBlendAvoidRepeatCount.value = count
+    h.qualify('好耶')
+    await flush()
+    h.advance(2001)
+    h.qualify('好耶')
+    await flush()
+    h.qualify('另一个趋势')
+    await flush()
+    h.advance(2001)
+    h.qualify('好耶')
+    await flush()
+    expect(h.enqueue.mock.calls.map(call => call[0])).toEqual(['好耶', '另一个趋势', '好耶'])
+  })
+
+  test('a user blacklist stored as a string blocks no one', async () => {
+    const h = await createHarness()
+    h.settings.autoBlendUserBlacklist.value = JSON.parse('""')
+    h.qualify()
+    await flush()
+    expect(h.enqueue).toHaveBeenCalledTimes(1)
   })
 })
 

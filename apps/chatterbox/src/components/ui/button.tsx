@@ -1,41 +1,31 @@
 import { cn } from 'cn'
 import type { ButtonHTMLAttributes } from 'preact'
 
-export type ButtonVariant = 'default' | 'secondary' | 'destructive' | 'outline' | 'ghost' | 'link'
-export type ButtonSize = 'sm' | 'default' | 'lg' | 'icon'
-
-// `className` re-declared as plain `string` (below) so it flows into cn(); inherited Preact `Signalish<string | undefined>` can't.
-type ButtonBase = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'size' | 'class' | 'className'>
-
-export interface ButtonProps extends ButtonBase {
-  variant?: ButtonVariant
-  size?: ButtonSize
-  className?: string
-}
-
-const SIZE_CLASS: Record<ButtonSize, string> = {
+const SIZE_CLASS = {
   sm: 'px-1.5 py-px min-h-[18px]',
   default: 'px-2.5 py-1 min-h-6',
-  lg: 'px-3.5 py-1.5 min-h-7',
   icon: 'p-0 w-6 h-6',
 }
 
 // Preflight disabled: needs explicit `border-solid`, else width-only `border` renders nothing.
-const VARIANT_CLASS: Record<ButtonVariant, string> = {
+const VARIANT_CLASS = {
   default: 'bg-brand text-white border border-solid border-brand',
-  secondary: 'bg-ga1s text-inherit border border-solid border-ga4',
   destructive: 'bg-transparent text-danger border border-solid border-danger',
   outline: 'bg-transparent text-inherit border border-solid border-ga4',
   ghost: 'bg-transparent text-inherit border border-solid border-transparent',
-  // `p-0`/`min-h-[auto]` override the size class via tailwind-merge (`p` supersedes `px`/`py`; `min-h` last-wins).
-  link: 'bg-transparent text-link border border-solid border-transparent underline underline-offset-2 p-0 min-h-[auto]',
+}
+
+// `className` re-declared as plain `string` so it flows into cn(); inherited Preact `Signalish<string | undefined>` can't.
+export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'size' | 'class' | 'className'> {
+  variant?: keyof typeof VARIANT_CLASS
+  size?: keyof typeof SIZE_CLASS
+  className?: string
 }
 
 export function Button({
   variant = 'default',
   size = 'default',
   type = 'button',
-  disabled,
   className,
   children,
   ...props
@@ -43,7 +33,6 @@ export function Button({
   return (
     <button
       type={type}
-      disabled={disabled}
       class={cn(
         'inline-flex items-center justify-center shadow-sm',
         'gap-1 rounded',

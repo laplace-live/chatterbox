@@ -1,7 +1,7 @@
 import type { SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
+import { readStringField } from '../utils'
 import { int16ToBase64 } from './audio'
-import { readStringField } from './normalize'
 import { createTranslationSocket } from './translation-socket'
 
 const ERROR_TYPES = new Set([
@@ -48,7 +48,7 @@ export function createElevenLabsTranslationEngine(params: SttSessionParams, onEv
           const text = readStringField(message, 'text')
           if (!text) return
           const isFinal = type !== 'partial_transcript'
-          controls.emit({
+          onEvent({
             type: 'transcript',
             chunks: [
               {
@@ -58,7 +58,7 @@ export function createElevenLabsTranslationEngine(params: SttSessionParams, onEv
               },
             ],
           })
-          if (type === 'translation') controls.emit({ type: 'endpoint' })
+          if (type === 'translation') onEvent({ type: 'endpoint' })
         }
         if (type && ERROR_TYPES.has(type)) {
           controls.fail(new Error(`ElevenLabs ${type}: ${readStringField(message, 'error') ?? '同传失败'}`))

@@ -1,4 +1,4 @@
-import { getPromptPreview } from '../lib/prompts'
+import { previewFirstLine } from '../lib/utils'
 import { Combobox } from './ui/combobox'
 
 export interface PromptPickerProps {
@@ -15,21 +15,15 @@ export interface PromptPickerProps {
   className?: string
   /** Native HTML title (tooltip). Useful when there's no visible label. */
   title?: string
-  /** Force-disable the picker; empty lists also disable automatically. */
-  disabled?: boolean
 
-  /** Cap on each option's first-line preview length; defaults to 24 via `getPromptPreview`. */
+  /** Cap on each option's first-line preview length; defaults to 24. */
   previewGraphemes?: number
 
   /** Trigger placeholder when `prompts` is empty. Defaults to `(空)`. */
   emptyText?: string
 }
 
-/**
- * Shared dropdown for picking the active draft from a per-feature prompt list.
- * Clamps out-of-range indices for render only; renders a disabled placeholder
- * on empty (rather than null) so layout doesn't reflow as prompts change.
- */
+/** Dropdown picking the active draft of a prompt list; an empty list renders disabled rather than null so layout doesn't reflow. */
 export function PromptPicker({
   prompts,
   activeIndex,
@@ -37,32 +31,31 @@ export function PromptPicker({
   id,
   className,
   title,
-  disabled,
-  previewGraphemes,
-  emptyText,
+  previewGraphemes = 24,
+  emptyText = '(空)',
 }: PromptPickerProps) {
-  // Clamp for render only — writing back here would re-enter during commit.
-  const safeIndex = prompts.length > 0 ? Math.min(Math.max(0, activeIndex), prompts.length - 1) : 0
   const isEmpty = prompts.length === 0
+  // Clamp for render only — writing back here would re-enter during commit.
+  const safeIndex = Math.min(Math.max(0, activeIndex), prompts.length - 1)
 
   return (
     <Combobox
       id={id}
       className={className}
       title={title}
-      disabled={disabled || isEmpty}
+      disabled={isEmpty}
       // Empty value falls back to `placeholder` instead of echoing a stale index.
       value={isEmpty ? '' : String(safeIndex)}
       options={prompts.map((p, i) => ({
         value: String(i),
         // Numeric prefix gives a stable handle even when previews look similar.
-        label: `${i + 1}: ${getPromptPreview(p, previewGraphemes)}`,
+        label: `${i + 1}: ${previewFirstLine(p, previewGraphemes)}`,
       }))}
       onChange={v => {
         const idx = parseInt(v, 10)
         if (!Number.isNaN(idx)) onActiveIndexChange(idx)
       }}
-      placeholder={emptyText ?? '(空)'}
+      placeholder={emptyText}
     />
   )
 }

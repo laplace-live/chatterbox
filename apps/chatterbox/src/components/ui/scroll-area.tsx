@@ -1,9 +1,7 @@
 import { cn } from 'cn'
 import type { HTMLAttributes } from 'preact'
 
-type ScrollAreaBase = Omit<HTMLAttributes<HTMLDivElement>, 'class' | 'className'>
-
-export interface ScrollAreaProps extends ScrollAreaBase {
+export interface ScrollAreaProps extends Omit<HTMLAttributes<HTMLDivElement>, 'class' | 'className'> {
   className?: string
 }
 
