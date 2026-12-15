@@ -322,7 +322,7 @@ describe('ElevenLabs stop', () => {
     const { engine, events, ws } = await elevenLabsAfter(steps)
     ws.deferClose = true
     await engine.stop()
-    expect(ws.sent).not.toContainEqual(COMMIT)
+    expect(ws.sent).toEqual(steps.filter(step => step === AUDIO).map(() => AUDIO_CHUNK))
     expect(ws.readyState).toBe(FakeWebSocket.CLOSING)
     ws.finishClose(1000)
     expect(events.at(-1)).toEqual({ type: 'finished' })
