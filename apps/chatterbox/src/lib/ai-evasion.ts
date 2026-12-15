@@ -3,16 +3,13 @@ import { isEmoticonUnique } from './emoticon'
 import { appendLog } from './log'
 import { enqueueDanmaku, SendPriority, type SendSource } from './send-queue'
 import { aiEvasion, danmakuMaxUnits, invisibleChar } from './store'
-import { errorMessage, getDanmakuUnits, getGraphemes, trimDanmakuByUnits } from './utils'
+import { errorMessage, getDanmakuUnits, getGraphemes, readPath, trimDanmakuByUnits } from './utils'
 import { unwrapSegment, wrapSegment, wrapSplitUnits } from './wrap'
 
-interface DetectionResult {
-  hasSensitiveContent?: boolean
-  sensitiveWords?: string[]
-}
+const isWord = (value: unknown): value is string => typeof value === 'string' && value !== ''
 
-/** Calls Laplace chat-audit API to detect sensitive words. */
-async function detectSensitiveWords(text: string): Promise<DetectionResult> {
+/** Calls Laplace chat-audit API to detect sensitive words; [] when it finds none, fails, or replies malformed. */
+async function detectSensitiveWords(text: string): Promise<string[]> {
   try {
     const resp = await fetch(BASE_URL.LAPLACE_CHAT_AUDIT, {
       method: 'POST',
@@ -22,12 +19,14 @@ async function detectSensitiveWords(text: string): Promise<DetectionResult> {
       }),
     })
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
-    const data: { completion?: DetectionResult } = await resp.json()
-    return data.completion ?? { hasSensitiveContent: false }
+    const data: unknown = await resp.json()
+    if (!readPath(data, 'completion', 'hasSensitiveContent')) return []
+    const words = readPath(data, 'completion', 'sensitiveWords')
+    return Array.isArray(words) && words.every(isWord) ? words : []
   } catch (err) {
     console.error('AI detection error:', err)
     appendLog(`⚠️ AI检测服务出错：${errorMessage(err)}`)
-    return { hasSensitiveContent: false }
+    return []
   }
 }
 
@@ -79,12 +78,12 @@ export async function tryAiEvasion(
 
   appendLog(`🤖 ${logPrefix}AI规避：正在检测敏感词…`)
 
-  const detection = await detectSensitiveWords(message)
+  const sensitiveWords = await detectSensitiveWords(message)
 
-  if (detection.hasSensitiveContent && detection.sensitiveWords && detection.sensitiveWords.length > 0) {
-    appendLog(`🤖 ${logPrefix}检测到敏感词：${detection.sensitiveWords.join(', ')}，正在尝试规避…`)
+  if (sensitiveWords.length > 0) {
+    appendLog(`🤖 ${logPrefix}检测到敏感词：${sensitiveWords.join(', ')}，正在尝试规避…`)
 
-    const evadedMessage = replaceSensitiveWords(message, detection.sensitiveWords)
+    const evadedMessage = replaceSensitiveWords(message, sensitiveWords)
     const chunks = splitEvadedMessage(evadedMessage, danmakuMaxUnits.value)
     for (let i = 0; i < chunks.length; i++) {
       const chunk = chunks[i]

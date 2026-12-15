@@ -20,13 +20,13 @@ import {
   copyNinjaSelfUid,
   copyNinjaServerUrl,
   copyNinjaServerVersion,
-  copyNinjaSources,
   copyNinjaStatus,
   copyNinjaStatusDetail,
   copyNinjaToken,
   isCopySourceEnabled,
   SOURCE_LABELS,
   setClaimedRole,
+  setCopySourceEnabled,
 } from '../lib/copy-ninja/settings'
 import { describeLlmGap, isLlmApiConfigured } from '../lib/llm-tasks'
 import { aiChatEnabled, autoBlendEnabled, llmActivePromptKanchi, llmPromptsKanchi, sendMsg } from '../lib/store'
@@ -105,7 +105,7 @@ function MirrorSettings() {
             id={`copyNinjaSource-${source}`}
             checked={isCopySourceEnabled(source)}
             onInput={e => {
-              copyNinjaSources.value = { ...copyNinjaSources.value, [source]: e.currentTarget.checked }
+              setCopySourceEnabled(source, e.currentTarget.checked)
             }}
             label={SOURCE_LABELS[source]}
           />

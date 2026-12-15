@@ -452,6 +452,33 @@ describe('automatic blend decision gate', () => {
   })
 })
 
+describe('automatic blend settings from a hand-edited import', () => {
+  // The UI clamps the count to 1–50; only an import can store these.
+  test.each([0, -1])('an avoid-repeat count of %d mutes just the latest trend', async count => {
+    const h = await createHarness()
+    h.settings.autoBlendAvoidRepeatCount.value = count
+    h.qualify('好耶')
+    await flush()
+    h.advance(2001)
+    h.qualify('好耶')
+    await flush()
+    h.qualify('另一个趋势')
+    await flush()
+    h.advance(2001)
+    h.qualify('好耶')
+    await flush()
+    expect(h.enqueue.mock.calls.map(call => call[0])).toEqual(['好耶', '另一个趋势', '好耶'])
+  })
+
+  test('a user blacklist stored as a string blocks no one', async () => {
+    const h = await createHarness()
+    h.settings.autoBlendUserBlacklist.value = JSON.parse('""')
+    h.qualify()
+    await flush()
+    expect(h.enqueue).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('automatic blend stream scene', () => {
   test('passes the fresh scene note to the decision and the YOLO polish when vision is on', async () => {
     const h = await createHarness()

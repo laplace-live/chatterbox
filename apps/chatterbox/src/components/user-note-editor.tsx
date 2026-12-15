@@ -21,9 +21,16 @@ export function UserNoteEditor({ uid }: { uid: number }) {
 
   const debounceTimer = useRef<number | null>(null)
   const savedTimer = useRef<number | null>(null)
+  // The stored version the draft last matched, so the editor's own writes never re-hydrate over newer typing.
+  const synced = useRef({ uid, updatedAt: stored?.updatedAt })
+  const markSynced = () => {
+    synced.current = { uid, updatedAt: getUserNote(uid)?.updatedAt }
+  }
 
-  // Re-hydrate on uid change or `updatedAt` shift; the latter refreshes an open editor after an import.
+  // Re-hydrate on uid change or an outside write, such as an import.
   useEffect(() => {
+    if (synced.current.uid === uid && synced.current.updatedAt === stored?.updatedAt) return
+    synced.current = { uid, updatedAt: stored?.updatedAt }
     draft.value = storedNote
   }, [uid, stored?.updatedAt])
 
@@ -44,6 +51,7 @@ export function UserNoteEditor({ uid }: { uid: number }) {
       return
     }
     setUserNote(uid, draft.value)
+    markSynced()
     saveStatus.value = 'saved'
     clearTimer(savedTimer)
     savedTimer.current = window.setTimeout(() => {
@@ -67,6 +75,7 @@ export function UserNoteEditor({ uid }: { uid: number }) {
     if (!confirm(`确定删除 UID ${uid} 的备注？此操作无法撤销。`)) return
     clearTimer(debounceTimer)
     deleteUserNote(uid)
+    markSynced()
     draft.value = ''
     saveStatus.value = 'idle'
     appendLog(`📝 已删除 UID ${uid} 的备注`)

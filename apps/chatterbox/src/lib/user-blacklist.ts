@@ -67,13 +67,13 @@ function buildMenuItem(template: HTMLElement, className: string, label: string, 
 
 /** Build a menu item that toggles `uid` in `autoBlendUserBlacklist`. */
 function buildUserToggleItem(template: HTMLElement, uid: string, uname: string | null): HTMLElement {
-  const isBlacklisted = uid in autoBlendUserBlacklist.value
+  const isBlacklisted = Object.hasOwn(autoBlendUserBlacklist.value, uid)
   const label = isBlacklisted ? '🟣 解除融入黑名单' : '🟣 添加融入黑名单'
 
   return buildMenuItem(template, USER_INJECTED_CLASS, label, () => {
     const next = { ...autoBlendUserBlacklist.value }
     const display = uname || uid
-    if (uid in next) {
+    if (Object.hasOwn(next, uid)) {
       delete next[uid]
       appendLog(`🚲 已解除融入黑名单：${display}`)
     } else {

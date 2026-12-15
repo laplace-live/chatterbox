@@ -77,6 +77,8 @@ const COOLDOWN_STEALTH_K = 300
 
 const SCENE_MAX_AGE_MS = 30_000
 
+const AVOID_REPEAT_MAX = 50
+
 const counters = new Map<string, Counter>()
 // Every non-self danmaku, candidate or not: CPM tracks ROOM activity. Pruned to `CPM_WINDOW_SEC` per read.
 const messageTimestamps: number[] = []
@@ -164,7 +166,7 @@ const messageBlacklistMatcher = computed(() => compileMessageBlacklist(Object.ke
 
 /** Whether the sender or text is blacklisted; such danmaku neither count toward trends nor reach the decision model. */
 function isBlacklisted(uid: string | null, text: string, displayText: string): boolean {
-  if (uid && uid in autoBlendUserBlacklist.value) return true
+  if (uid && Object.hasOwn(autoBlendUserBlacklist.value, uid)) return true
   // An emote also matches by its display name, which is what the chat-row menu blacklists.
   const matcher = messageBlacklistMatcher.value
   return testMessageBlacklist(matcher, text) || (displayText !== text && testMessageBlacklist(matcher, displayText))
@@ -192,7 +194,7 @@ function recordDanmaku(ev: DanmakuEvent): void {
   // @ replies target one user, never a trend.
   if (isReply) return
   // Recently triggered trends (sent, dropped or decision-skipped) stay off the leaderboard entirely.
-  if (autoBlendAvoidRepeat.value && recentTriggeredTexts.slice(-autoBlendAvoidRepeatCount.value).includes(text)) return
+  if (autoBlendAvoidRepeat.value && recentTriggeredTexts.slice(-avoidRepeatCount()).includes(text)) return
   if (isBlacklisted(uid, text, displayText)) return
   // Locked and cross-room emotes can't be auto-sent, so they'd only waste a cooldown; `triggerSend` re-checks the
   // cache-load race (`isUnavailableEmoticon` is a no-op until the cache loads).
@@ -216,10 +218,16 @@ function recordDanmaku(ev: DanmakuEvent): void {
   }
 }
 
+/** `autoBlendAvoidRepeatCount` within the UI's 1–50, as a corrupted settings import can store anything. */
+function avoidRepeatCount(): number {
+  const count = autoBlendAvoidRepeatCount.value
+  return count >= 1 ? Math.min(count, AVOID_REPEAT_MAX) : 1
+}
+
 /** Record a processed trend for the `autoBlendAvoidRepeat` last-N check. */
 function recordRecentTrigger(text: string): void {
   recentTriggeredTexts.push(text)
-  const avoidCap = autoBlendAvoidRepeatCount.value
+  const avoidCap = avoidRepeatCount()
   if (recentTriggeredTexts.length > avoidCap) recentTriggeredTexts = recentTriggeredTexts.slice(-avoidCap)
 }
 

@@ -125,7 +125,7 @@ function MemeItem({
         {meme.tags.length > 0 && (
           <div class='mb-[.2em] flex flex-wrap gap-[.2em]'>
             {meme.tags.map(tag => {
-              const bgColor = (tag.color && TAG_COLORS[tag.color]) ?? '#888'
+              const bgColor = tag.color && Object.hasOwn(TAG_COLORS, tag.color) ? TAG_COLORS[tag.color] : '#888'
               return (
                 <Button
                   type='button'

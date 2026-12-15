@@ -6,11 +6,12 @@ import * as constants from './const'
 import * as utils from './utils'
 import * as wrap from './wrap'
 
-async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: string[]; failChunkAt?: number } = {}) {
+async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: unknown; failChunkAt?: number } = {}) {
   const aiEvasion = signal(true)
   const danmakuMaxUnits = signal(opts.maxUnits ?? 80)
   const invisibleChar = signal('\u00AD')
   const sent: string[] = []
+  const logs: string[] = []
   const enqueueDanmaku = async (
     message: string,
     _roomId: number,
@@ -36,7 +37,11 @@ async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: string[
     {
       './const': constants,
       './emoticon': { isEmoticonUnique: () => false },
-      './log': { appendLog: () => {} },
+      './log': {
+        appendLog: (line: string) => {
+          logs.push(line)
+        },
+      },
       './send-queue': { enqueueDanmaku, SendPriority: { MANUAL: 2 } },
       './store': { aiEvasion, danmakuMaxUnits, invisibleChar },
       './utils': utils,
@@ -44,7 +49,7 @@ async function loadAiEvasion(opts: { maxUnits?: number; sensitiveWords?: string[
     },
     { fetch }
   )
-  return { mod, sent }
+  return { mod, sent, logs }
 }
 
 describe('splitEvadedMessage', () => {
@@ -98,5 +103,16 @@ describe('tryAiEvasion overflow splitting', () => {
     const result = await mod.tryAiEvasion(message, 100, 'csrf', '', 'manual')
     expect(result).toMatchObject({ success: false, error: 'f' })
     expect(sent).toHaveLength(1)
+  })
+})
+
+describe('tryAiEvasion audit replies', () => {
+  test('sensitiveWords that is not a list of non-empty strings detects nothing', async () => {
+    for (const sensitiveWords of ['敏感词', ['敏感词', ''], ['敏感词', 1]]) {
+      const { mod, sent, logs } = await loadAiEvasion({ sensitiveWords })
+      expect(await mod.tryAiEvasion('有敏感词', 100, 'csrf', '', 'manual')).toEqual({ success: false })
+      expect(sent).toEqual([])
+      expect(logs.at(-1)).toBe('⚠️ 无法检测到敏感词，请手动检查')
+    }
   })
 })

@@ -293,6 +293,11 @@ function isLikelySelfEcho(text: string): boolean {
   return [...recentOutgoingSends].some(mark => mark.text === text)
 }
 
+/** `aiChatViewerWindow` floored at 1 like its input; a hand-edited import can store 0 or below. */
+function viewerWindow(): number {
+  return Math.max(1, aiChatViewerWindow.value)
+}
+
 /**
  * Rolling context for the LLM user message: history (newest at the bottom), then viewer chat trimmed to its newest
  * lines within half the budget so it can't crowd out history. Budget is chars, not tokens.
@@ -433,10 +438,15 @@ function readAiChatConfig(): AiChatConfig | null {
   return { systemPrompt, provider }
 }
 
+/** Whether `provider`'s model, trimmed as requests send it, is cached as not taking images. */
+function providerRejectsImages(provider: LlmProviderProfile): boolean {
+  return modelRejectsImages(provider.models, provider.model.trim())
+}
+
 /** Whether the active model's cached entry rules out images; direct mode then attaches none. */
 export function aiChatModelRejectsImages(): boolean {
   const provider = activeLlmProvider.value
-  return !!provider && modelRejectsImages(provider.models, provider.model.trim())
+  return !!provider && providerRejectsImages(provider)
 }
 
 function mediaKey(provider: LlmProviderProfile): string {
@@ -491,7 +501,7 @@ async function gatherDirectVision(
     aiChatVisionNote.value = IMAGE_UNSUPPORTED_NOTE
     return NO_VISION
   }
-  if (modelRejectsImages(provider.models, provider.model)) {
+  if (providerRejectsImages(provider)) {
     aiChatVisionNote.value = TEXT_ONLY_MODEL_NOTE
     return NO_VISION
   }
@@ -587,7 +597,7 @@ async function callAiChatLlm(
 ): Promise<AiChatCallResult | null> {
   const { systemPrompt, provider } = config
   const maxLen = Math.max(1, aiChatMaxMessageLength.value)
-  const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-aiChatViewerWindow.value))
+  const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-viewerWindow()))
   const source = transcript
     ? { label: '主播刚刚说（语音识别，仅供参考）', text: transcript, rules: TRANSCRIPT_RULES }
     : reason === 'visual'
@@ -784,7 +794,10 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
   viewerReceivedSinceLastGen = 0
 
   // Transcript-driven runs need content; the others may proceed empty (observer-only context).
-  if (reason === 'transcript' && !transcript.trim()) return
+  if (reason === 'transcript' && !transcript.trim()) {
+    aiChatStatus.value = scheduledTimer ? 'waiting' : 'idle'
+    return
+  }
 
   inflight = true
   aiChatStatus.value = 'generating'
@@ -964,7 +977,7 @@ export function startAiChatEngine(): void {
         // Drop our own echoes, Copy Ninja group copies, and emotes (display names, not textual context).
         if (!text || isLikelySelfEcho(text) || (ev.uid && isCopyNinjaMember(ev.uid)) || ev.isEmote) return
         viewerBuffer.push({ uname: ev.uname, text })
-        const window = aiChatViewerWindow.value
+        const window = viewerWindow()
         while (viewerBuffer.length > window) viewerBuffer.shift()
         aiChatViewerCount.value++
         viewerReceivedSinceLastGen++

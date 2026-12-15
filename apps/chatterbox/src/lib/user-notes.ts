@@ -44,6 +44,8 @@ export function deleteUserNote(uid: number): void {
 /** Notes-only export file format. Bumped only on breaking shape changes. */
 const FILE_VERSION = 1
 const FILE_PREFIX = 'laplace-chatterbox-user-notes'
+/** `String(uid)` keys only; names like `__proto__` or `toString` collide with `Object.prototype`. */
+const UID_KEY = /^\d+$/
 
 /** A parsed notes file: its export time (`''` when absent) and the notes to apply. */
 export interface UserNotesFile {
@@ -85,6 +87,7 @@ export function parseUserNotesFile(text: string): UserNotesFile {
   }
   const notes: Record<string, UserNote> = {}
   for (const [key, v] of Object.entries(rawNotes)) {
+    if (!UID_KEY.test(key)) continue
     // Skip blank entries: they'd show an indicator but reveal an empty editor.
     if (!isRecord(v) || typeof v.note !== 'string' || !v.note.trim()) continue
     const updatedAt = typeof v.updatedAt === 'number' && Number.isFinite(v.updatedAt) ? v.updatedAt : Date.now()
@@ -124,7 +127,7 @@ export function applyUserNotesFile(file: UserNotesFile, mode: UserNotesImportMod
 
   const next = { ...userNotes.value }
   for (const [uid, incoming] of Object.entries(file.notes)) {
-    const existing = next[uid]
+    const existing = Object.hasOwn(next, uid) ? next[uid] : undefined
     if (!existing) {
       next[uid] = incoming
       result.added++

@@ -21,8 +21,8 @@ function settingsKeys(): string[] {
 /** Snapshot all GM storage keys to a downloaded JSON file; returns keys written. */
 export function exportSettings(): number {
   const keys = settingsKeys()
-  const data: Record<string, unknown> = {}
-  for (const key of keys) data[key] = GM_getValue(key)
+  // Own properties, so a `__proto__` key is written instead of setting the prototype.
+  const data: Record<string, unknown> = Object.fromEntries(keys.map(key => [key, GM_getValue(key)]))
   // `scriptVersion` is informational only.
   downloadJson(`laplace-chatterbox-settings-${fileTimestamp()}.json`, {
     version: FILE_VERSION,

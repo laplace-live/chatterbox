@@ -34,6 +34,7 @@ import { appendLog } from '../lib/log'
 import { applyReplacements } from '../lib/replacement'
 import { enqueueDanmaku, SendPriority } from '../lib/send-queue'
 import {
+  aiChatEnabled,
   deepgramApiKey,
   deepgramLanguage,
   deepgramModel,
@@ -394,7 +395,8 @@ export function SttTab() {
       clearTimeout(flushTimeout.current)
       if (state.value === 'running') flushTimeout.current = setTimeout(() => void flushBuffer(), STT_FLUSH_DELAY_MS)
     }
-    acc.current += newFinal
+    // One char past the 500 shown keeps the `…` marker without holding the whole session.
+    acc.current = (acc.current + newFinal).slice(-501)
     finalText.value = acc.current.length > 500 ? `…${acc.current.slice(-500)}` : acc.current
     if (!translationModeRef.current || chunks.some(chunk => chunk.kind === 'translation')) {
       nonFinalText.value = nonFinal
@@ -409,7 +411,8 @@ export function SttTab() {
     if (sttUtteranceStartedAt.peek() === null && (original.newFinal + original.nonFinal).trim()) {
       sttUtteranceStartedAt.value = Date.now()
     }
-    if (original.newFinal) sttTranscriptBuffer.value += original.newFinal
+    // Only AI 融入 reads this buffer, and it clears it on start, so skip it while off instead of growing it.
+    if (original.newFinal && aiChatEnabled.peek()) sttTranscriptBuffer.value += original.newFinal
   }
 
   const handleEndpoint = () => {

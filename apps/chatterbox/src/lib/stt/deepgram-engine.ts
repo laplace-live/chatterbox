@@ -2,7 +2,7 @@
 
 import type { SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
-import { DEEPGRAM_DEFAULT_MODEL, DEEPGRAM_WS_URL } from '../const'
+import { DEEPGRAM_DEFAULT_MODEL, DEEPGRAM_WS_URL, STT_STOP_TIMEOUT_MS } from '../const'
 import { parseDeepgramResult } from './normalize'
 import { PCM_SAMPLE_RATE } from './pcm-capture'
 import { createSocketEngine } from './socket-engine'
@@ -43,8 +43,12 @@ export function createDeepgramEngine(params: SttSessionParams, onEvent: SttEngin
       // Never opened ⇒ handshake/auth failure, which the browser surfaces only as a close.
       closeError: ({ opened, stopping }) =>
         opened || stopping ? undefined : new Error('连接失败，请检查 Deepgram API Key 或网络'),
-      // Asks Deepgram to flush any final transcript before the socket closes.
-      stopMessage: { type: 'CloseStream' },
+      // Deepgram flushes buffered audio, sends the final results and Metadata, then closes the socket itself.
+      drain: {
+        message: () => ({ type: 'CloseStream' }),
+        ms: STT_STOP_TIMEOUT_MS - 2000,
+        error: '等待 Deepgram 最终结果超时',
+      },
     },
     onEvent
   )

@@ -14,14 +14,12 @@ if (location.hostname.endsWith('.bilibili.com')) {
   const xhrUrls = new WeakMap<XMLHttpRequest, string>()
 
   XMLHttpRequest.prototype.open = function (
-    method: string,
-    url: string | URL,
-    async?: boolean,
-    username?: string | null,
-    password?: string | null
+    ...args: [method: string, url: string | URL, async?: boolean, username?: string | null, password?: string | null]
   ) {
+    const url = args[1]
     xhrUrls.set(this, typeof url === 'string' ? url : url.toString())
-    return originalOpen.call(this, method, url, async ?? true, username ?? null, password ?? null)
+    // As given: natively a passed `async` of undefined means sync; only an omitted one defaults to true.
+    return Reflect.apply(originalOpen, this, args)
   }
 
   XMLHttpRequest.prototype.send = function (body?: Document | XMLHttpRequestBodyInit | null) {

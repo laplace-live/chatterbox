@@ -10,6 +10,8 @@ export async function bundle(
     entrypoints: [entry],
     files,
     target: 'bun',
+    // The app's JSX settings sit in a referenced tsconfig Bun never reads, so TSX would otherwise compile for React.
+    jsx: { runtime: 'automatic', importSource: 'preact' },
     plugins: [
       {
         name: 'redirects',

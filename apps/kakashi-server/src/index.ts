@@ -59,8 +59,9 @@ if (args.version) {
   process.exit(0)
 }
 
-const port = Number(args.port ?? process.env.KAKASHI_PORT ?? DEFAULT_PORT)
-if (!Number.isInteger(port) || port < 1 || port > 65535) exitWithError(`Invalid port: ${args.port}`)
+const rawPort = args.port ?? process.env.KAKASHI_PORT ?? DEFAULT_PORT
+const port = Number(rawPort)
+if (!Number.isInteger(port) || port < 1 || port > 65535) exitWithError(`Invalid port: ${rawPort}`)
 
 const hostname = args.host ?? process.env.KAKASHI_HOST ?? '127.0.0.1'
 const token = args.token ?? process.env.KAKASHI_TOKEN ?? ''

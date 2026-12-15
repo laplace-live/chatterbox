@@ -1,0 +1,59 @@
+import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import type { ComponentChild } from 'preact'
+
+import { bundle, importFresh } from '../../testing/bundle'
+import { FakeNode } from '../../testing/fake-dom'
+
+type Menu = typeof import('./dropdown-menu') & Pick<typeof import('preact'), 'h' | 'render'>
+
+const ENTRY = join(import.meta.dir, '__dropdown-menu-entry__.ts')
+
+/** The menu items and Preact as one bundle, so `render` drives the same Preact the items use. */
+const code = await bundle(ENTRY, { [ENTRY]: "export * from './dropdown-menu'\nexport { h, render } from 'preact'" })
+
+// A hand-edited settings import can store 0 for these boolean settings.
+const imported = JSON.parse('{"superChatHideRead":0,"giftTabSortByPrice":0}')
+
+async function mount(build: (menu: Menu) => ComponentChild): Promise<FakeNode> {
+  const menu = await importFresh<Menu>(code)
+  const root = new FakeNode(1, 'div')
+  menu.render(build(menu), root)
+  return root
+}
+
+test('a checkbox item stored as 0 renders no stray "0"', async () => {
+  const root = await mount(({ h, DropdownMenuCheckboxItem }) =>
+    h(DropdownMenuCheckboxItem, {
+      checked: imported.superChatHideRead,
+      onCheckedChange: () => {},
+      children: '隐藏已读',
+    })
+  )
+  expect(root.textContent).toBe('隐藏已读')
+  expect(root.has('svg')).toBe(false)
+  expect(root.find('button')?.attributes.get('aria-checked')).toBe('false')
+})
+
+test('a radio item stored as 0 renders no stray "0"', async () => {
+  const root = await mount(({ h, DropdownMenuRadioItem }) =>
+    h(DropdownMenuRadioItem, { checked: imported.giftTabSortByPrice, onSelect: () => {}, children: '按价格排序' })
+  )
+  expect(root.textContent).toBe('按价格排序')
+  expect(root.has('svg')).toBe(false)
+  expect(root.find('button')?.attributes.get('aria-checked')).toBe('false')
+})
+
+test('checked items still show their mark', async () => {
+  const root = await mount(({ h, DropdownMenuCheckboxItem, DropdownMenuRadioItem }) =>
+    h('div', null, [
+      h(DropdownMenuCheckboxItem, { checked: true, onCheckedChange: () => {}, children: '倒序' }),
+      h(DropdownMenuRadioItem, { checked: true, onSelect: () => {}, children: '按时间排序' }),
+    ])
+  )
+  const [checkbox, radio] = root.childNodes[0]?.childNodes ?? []
+  expect(checkbox?.has('svg')).toBe(true)
+  expect(radio?.has('svg')).toBe(true)
+  expect(checkbox?.attributes.get('aria-checked')).toBe('true')
+  expect(radio?.attributes.get('aria-checked')).toBe('true')
+})

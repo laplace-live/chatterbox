@@ -183,13 +183,6 @@ function syncTarget(): void {
   }
 }
 
-// Re-resolve the target on a video↔audio-only flip right away: until the observer fires, the seeker would otherwise
-// keep ticking an element the native player no longer feeds, publishing misleading buffer numbers.
-effect(() => {
-  void audioOnlyActive.value // subscribe; read is the dependency trigger, value unused
-  if (autoSeekEnabled.value) syncTarget()
-})
-
 /** Drop the observer, listeners and pending tick; rates and metrics stay as they are. */
 function teardown(): void {
   containerObserver?.disconnect()
@@ -207,8 +200,11 @@ export function startAutoSeek(): void {
   if (stateEffectDispose) return
   stateEffectDispose = effect(() => {
     if (autoSeekEnabled.value) {
+      // Also re-runs on a video↔audio-only flip to re-target right away: until the observer fires, the seeker would
+      // otherwise keep ticking an element the native player no longer feeds, publishing misleading buffer numbers.
+      void audioOnlyActive.value
+      syncTarget()
       if (!containerObserver) {
-        syncTarget()
         // Document-wide, cold start included: B站 (quality/roundplay) and audio-only engage/refresh swap the target.
         containerObserver = new MutationObserver(syncTarget)
         containerObserver.observe(document.documentElement, { childList: true, subtree: true })

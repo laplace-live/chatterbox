@@ -25,7 +25,7 @@ const MAX_STATE_LAG_RETRIES = 10
 interface PlayerInfo {
   quality?: string | number
   /** Sniffed for the top `qn` rather than assuming 10000, so new tiers (e.g. 高码率 at qn=30000) keep working. */
-  qualityCandidates?: Array<{ qn?: string | number }>
+  qualityCandidates?: Array<{ qn?: string | number } | null>
 }
 
 /** Minimal shape of `window.livePlayer` we depend on. */
@@ -71,7 +71,7 @@ function tryApply(): PlayerMountStep {
 
   let maxQn = current
   for (const c of candidates) {
-    const n = Number(c.qn)
+    const n = Number(c?.qn)
     if (Number.isFinite(n) && n > maxQn) maxQn = n
   }
   if (maxQn <= current) return 'done'

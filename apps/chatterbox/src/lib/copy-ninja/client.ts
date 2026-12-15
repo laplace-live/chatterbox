@@ -176,6 +176,8 @@ export function startCopyNinja(): void {
   const onVisibility = () => {
     pageVisible.value = !isTabHidden()
   }
+  // Untracked while stopped, so the tab may have been hidden or shown since.
+  onVisibility()
   document.addEventListener('visibilitychange', onVisibility)
   disposers = [
     () => document.removeEventListener('visibilitychange', onVisibility),

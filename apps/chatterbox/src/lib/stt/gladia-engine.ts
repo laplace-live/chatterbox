@@ -99,9 +99,12 @@ export function createGladiaEngine(params: SttSessionParams, onEvent: SttEngineE
           : code === 1000
             ? undefined
             : new Error('Gladia 连接意外关闭'),
-      stopMessage: { type: 'stop_recording' },
       // Translation can arrive after end_recording; only end_session closes the stream.
-      drain: { ms: STT_STOP_TIMEOUT_MS - 2000, error: '等待 Gladia 最终结果超时' },
+      drain: {
+        message: () => ({ type: 'stop_recording' }),
+        ms: STT_STOP_TIMEOUT_MS - 2000,
+        error: '等待 Gladia 最终结果超时',
+      },
     },
     onEvent
   )

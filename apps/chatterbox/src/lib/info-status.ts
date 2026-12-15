@@ -65,8 +65,9 @@ function createInfoResource<T>(baseUrl: string): InfoResource<T> {
       if (inFlight.has(uid)) return
       loading.value = true
       error.value = null
-      void load(uid)
+      // Mark right before `load`: a synchronously throwing fetch runs its `finally` (the unmark) before it returns.
       inFlight.add(uid)
+      void load(uid)
     },
   }
 }

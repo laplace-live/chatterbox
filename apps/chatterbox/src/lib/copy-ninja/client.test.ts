@@ -30,6 +30,7 @@ interface Harness {
     calls: { feature: string; text: string; signal?: AbortSignal }[]
     rewrite: (text: string, signal?: AbortSignal) => Promise<string>
   }
+  visibility: { hidden: boolean }
   logs: string[]
 }
 
@@ -53,6 +54,7 @@ async function loadClient(uid: string, gm: Record<string, unknown>): Promise<Har
       export { emoteCache } from '../emoticon'
       export { llm } from '../llm-tasks'
       export { lines as logs } from '../log'
+      export { visibility } from '../page-visibility'
     `,
     [join(LIB, 'api.ts')]: `
       export const auth = { csrf: 'csrf' }
@@ -110,7 +112,8 @@ async function loadClient(uid: string, gm: Record<string, unknown>): Promise<Har
       export const applyReplacements = text => text.replaceAll('禁', '*')
     `,
     [join(LIB, 'page-visibility.ts')]: `
-      export const isTabHidden = () => false
+      export const visibility = { hidden: false }
+      export const isTabHidden = () => visibility.hidden
     `,
     [GM]: `
       const values = new Map(Object.entries(${JSON.stringify(gm)}))
@@ -141,7 +144,7 @@ async function until(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function setup() {
+async function setup(mirrorGm: Record<string, unknown> = {}) {
   const server = startKakashiServer({
     port: 0,
     hostname: '127.0.0.1',
@@ -158,7 +161,7 @@ async function setup() {
     copyNinjaDelayMaxSec: 0,
   }
   const master = await loadClient('1', { ...common, copyNinjaRoles: { 1: 'master' } })
-  const mirror = await loadClient('2', common)
+  const mirror = await loadClient('2', { ...common, ...mirrorGm })
   master.startCopyNinja()
   mirror.startCopyNinja()
   await until(
@@ -168,7 +171,7 @@ async function setup() {
       master.settings.copyNinjaRoster.value.length === 2,
     'both accounts to join'
   )
-  return { server, master, mirror, resultFor: (uid: string) => master.settings.copyNinjaResults.value[uid] }
+  return { server, master, mirror, common, resultFor: (uid: string) => master.settings.copyNinjaResults.value[uid] }
 }
 
 test('a master send is copied by the mirror and the result is reported back', async () => {
@@ -181,7 +184,7 @@ test('a master send is copied by the mirror and the result is reported back', as
 
 test('each mirror applies its own source toggles and decay', async () => {
   const { master, mirror, resultFor } = await setup()
-  mirror.settings.copyNinjaSources.value = { loop: false }
+  mirror.settings.setCopySourceEnabled('loop', false)
   master.sendQueue.emitSent({ message: '独轮车', roomId: ROOM, source: 'loop' })
   await until(() => resultFor('2')?.status === 'skipped', 'the toggle skip')
 
@@ -189,6 +192,16 @@ test('each mirror applies its own source toggles and decay', async () => {
   master.sendQueue.emitSent({ message: '常规发送', roomId: ROOM, source: 'manual' })
   await until(() => resultFor('2')?.status === 'dropped', 'the decay drop')
   expect(mirror.sendQueue.sent).toHaveLength(0)
+})
+
+test('an imported null role or source map reads as empty: the account mirrors and can still claim master', async () => {
+  const { master, mirror, resultFor } = await setup({ copyNinjaRoles: null, copyNinjaSources: null })
+  master.sendQueue.emitSent({ message: '独轮车', roomId: ROOM, source: 'loop' })
+  await until(() => resultFor('2')?.status === 'sent', 'the copy')
+  expect(mirror.sendQueue.sent.map(item => item.message)).toEqual(['独轮车'])
+
+  mirror.settings.setClaimedRole('master')
+  await until(() => mirror.settings.copyNinjaEffectiveRole.value === 'standby', 'the standby master claim')
 })
 
 test('copies and mirror sends are never re-broadcast, and group uids are flagged', async () => {
@@ -214,6 +227,25 @@ test('a mirror in another room is reported as skipped', async () => {
   master.sendQueue.emitSent({ message: '晚上好', roomId: ROOM, source: 'manual' })
   await until(() => resultFor('2')?.detail === '不在同一直播间', 'the room skip')
   expect(mirror.sendQueue.sent).toHaveLength(0)
+})
+
+test('a restart reports the tab visibility as it is now, so copies stay with the visible tab', async () => {
+  const { master, mirror, common, resultFor } = await setup()
+  const tabsOf = (uid: string) => master.settings.copyNinjaRoster.value.find(m => m.uid === uid)?.tabs
+  const background = await loadClient('2', common)
+  background.startCopyNinja()
+  await until(() => tabsOf('2') === 2, 'the second tab to join')
+  background.stopCopyNinja()
+  await until(() => tabsOf('2') === 1, 'the second tab to leave')
+  // Hidden while stopped, so no visibility listener saw it.
+  background.visibility.hidden = true
+  background.startCopyNinja()
+  await until(() => tabsOf('2') === 2, 'the second tab to rejoin')
+
+  master.sendQueue.emitSent({ message: '晚上好', roomId: ROOM, source: 'manual' })
+  await until(() => resultFor('2')?.status === 'sent', 'the copy')
+  expect(mirror.sendQueue.sent).toHaveLength(1)
+  expect(background.sendQueue.sent).toHaveLength(0)
 })
 
 test('a wrong token stops retrying with a readable reason', async () => {

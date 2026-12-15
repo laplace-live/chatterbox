@@ -22,7 +22,12 @@ const FATAL_MESSAGE_TYPES = new Set([
   'transcriber_error',
 ])
 
+const COMMIT_WAIT_MS = 3000
+
 export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
+  // A non-empty partial since the last committed transcript: speech VAD hasn't committed yet.
+  let partialPending = false
+
   return createSocketEngine(
     {
       deviceId: params.audioDeviceId,
@@ -53,18 +58,30 @@ export function createElevenLabsEngine(params: SttSessionParams, onEvent: SttEng
           audio_base_64: int16ToBase64(frame),
           sample_rate: PCM_SAMPLE_RATE,
         }),
-      onMessage: (message, { fail }) => {
+      onMessage: (message, { finish, fail, draining }) => {
         const messageType = readStringField(message, 'message_type')
         if (messageType === 'partial_transcript' || messageType === 'committed_transcript') {
           const text = readStringField(message, 'text')
-          if (!text) return
           const isFinal = messageType === 'committed_transcript'
-          onEvent({ type: 'transcript', chunks: [{ text, isFinal, kind: 'original' }] })
-          if (isFinal) onEvent({ type: 'endpoint' })
+          if (isFinal) partialPending = false
+          else if (text) partialPending = true
+          if (text) {
+            onEvent({ type: 'transcript', chunks: [{ text, isFinal, kind: 'original' }] })
+            if (isFinal) onEvent({ type: 'endpoint' })
+          }
+          if (isFinal && draining) finish()
         } else if (messageType && FATAL_MESSAGE_TYPES.has(messageType)) {
           const detail = readStringField(message, 'error')
           fail(new Error(detail ? `${messageType}: ${detail}` : messageType))
         }
+      },
+      // Commit pending speech on stop; ElevenLabs answers with committed_transcript but leaves closing to us.
+      drain: {
+        message: () =>
+          partialPending
+            ? { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: PCM_SAMPLE_RATE }
+            : undefined,
+        ms: COMMIT_WAIT_MS,
       },
     },
     onEvent

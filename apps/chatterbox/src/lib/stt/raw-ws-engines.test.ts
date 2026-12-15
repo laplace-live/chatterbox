@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, jest, test } from 'bun:test'
 import { join } from 'node:path'
 
 import type { CaptureState } from '../../testing/fake-pcm-capture'
 import type { SttEngineEvent, SttSessionParams } from './types'
 
 import { bundle, importFresh } from '../../testing/bundle'
-import { WEB_AUDIO_DEVICE_ID } from '../const'
+import { STT_STOP_TIMEOUT_MS, WEB_AUDIO_DEVICE_ID } from '../const'
 
 interface RawWsHarness {
   createDeepgramEngine: typeof import('./deepgram-engine').createDeepgramEngine
@@ -36,6 +36,8 @@ class FakeWebSocket {
 
   readyState = FakeWebSocket.CONNECTING
   deferClose = false
+  /** Sent frames, JSON text parsed. */
+  sent: unknown[] = []
   onopen: (() => void) | null = null
   onmessage: ((ev: { data: unknown }) => void) | null = null
   onerror: (() => void) | null = null
@@ -48,14 +50,32 @@ class FakeWebSocket {
     FakeWebSocket.instances.push(this)
   }
 
-  send(): void {}
+  send(data: unknown): void {
+    this.sent.push(typeof data === 'string' ? JSON.parse(data) : data)
+  }
 
   open(): void {
     this.readyState = FakeWebSocket.OPEN
     this.onopen?.()
   }
 
+  /** A server text frame; like a browser, dropped once the socket isn't open. */
+  receive(message: unknown): void {
+    if (this.readyState === FakeWebSocket.OPEN) this.onmessage?.({ data: JSON.stringify(message) })
+  }
+
   close(code = 1000): void {
+    if (this.readyState === FakeWebSocket.CONNECTING) {
+      // Like a browser: closing before the handshake fails the connection, firing `error`, then an abnormal `close`.
+      this.readyState = FakeWebSocket.CLOSING
+      queueMicrotask(() => {
+        this.readyState = FakeWebSocket.CLOSED
+        this.onerror?.()
+        this.onclose?.({ code: 1006 })
+      })
+      return
+    }
+    if (this.readyState !== FakeWebSocket.OPEN) return
     if (this.deferClose) {
       this.readyState = FakeWebSocket.CLOSING
       return
@@ -81,6 +101,7 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.WebSocket = origWebSocket
   globalThis.fetch = origFetch
+  jest.useRealTimers()
 })
 
 const params: SttSessionParams = {
@@ -141,9 +162,132 @@ describe('Deepgram and ElevenLabs capture abort propagation', () => {
     '%s finishes cleanly without handshake error when stopped before socket opens',
     async provider => {
       const { engine, events } = await start(provider, false)
+      expect(FakeWebSocket.instances[0].readyState).toBe(FakeWebSocket.CONNECTING)
       await engine.stop()
-      expect(events.at(-1)).toEqual({ type: 'finished' })
-      expect(events.some(ev => ev.type === 'error')).toBe(false)
+      await tick()
+      expect(events).toEqual([{ type: 'finished' }])
     }
   )
+})
+
+const deepgramResult = (transcript: string, isFinal: boolean) => ({
+  type: 'Results',
+  channel: { alternatives: [{ transcript }] },
+  is_final: isFinal,
+  speech_final: isFinal,
+})
+
+describe('Deepgram stop', () => {
+  test('keeps the socket open after CloseStream for the final results until Deepgram closes it', async () => {
+    const { engine, events } = await start('deepgram', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    ws.receive(deepgramResult('今天', false))
+    await engine.stop()
+    expect(ws.sent).toEqual([{ type: 'CloseStream' }])
+    expect(ws.readyState).toBe(FakeWebSocket.OPEN)
+
+    ws.receive(deepgramResult('今天天气不错', true))
+    ws.receive({ type: 'Metadata', request_id: 'r1', duration: 2.5, channels: 1 })
+    ws.finishClose(1000)
+    expect(events).toEqual([
+      { type: 'connected' },
+      { type: 'transcript', chunks: [{ text: '今天', isFinal: false, kind: 'original' }] },
+      { type: 'transcript', chunks: [{ text: '今天天气不错', isFinal: true, kind: 'original' }] },
+      { type: 'endpoint' },
+      { type: 'finished' },
+    ])
+  })
+
+  test('fails once Deepgram leaves the socket open past the stop deadline', async () => {
+    jest.useFakeTimers()
+    const { engine, events } = await start('deepgram', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    await engine.stop()
+    jest.advanceTimersByTime(STT_STOP_TIMEOUT_MS - 2001)
+    expect(events).toEqual([{ type: 'connected' }])
+    jest.advanceTimersByTime(1)
+    expect(events.at(-1)).toEqual({ type: 'error', error: new Error('等待 Deepgram 最终结果超时') })
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+})
+
+const COMMIT = { message_type: 'input_audio_chunk', audio_base_64: '', commit: true, sample_rate: 16000 }
+const COMMIT_WAIT_MS = 3000
+
+describe('ElevenLabs stop', () => {
+  test('commits an outstanding partial and finishes on its committed transcript', async () => {
+    const { engine, events } = await start('elevenlabs', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    ws.receive({ message_type: 'session_started', session_id: 's1' })
+    ws.receive({ message_type: 'partial_transcript', text: '晚上好' })
+    await engine.stop()
+    expect(ws.sent).toEqual([COMMIT])
+    expect(ws.readyState).toBe(FakeWebSocket.OPEN)
+
+    ws.receive({ message_type: 'committed_transcript', text: '晚上好各位' })
+    expect(events).toEqual([
+      { type: 'connected' },
+      { type: 'transcript', chunks: [{ text: '晚上好', isFinal: false, kind: 'original' }] },
+      { type: 'transcript', chunks: [{ text: '晚上好各位', isFinal: true, kind: 'original' }] },
+      { type: 'endpoint' },
+      { type: 'finished' },
+    ])
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+
+  test('an empty committed transcript also ends the commit wait', async () => {
+    const { engine, events } = await start('elevenlabs', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    ws.receive({ message_type: 'partial_transcript', text: '嗯' })
+    await engine.stop()
+    expect(ws.readyState).toBe(FakeWebSocket.OPEN)
+    ws.receive({ message_type: 'committed_transcript', text: '' })
+    expect(events.at(-1)).toEqual({ type: 'finished' })
+    expect(events.filter(ev => ev.type === 'transcript')).toHaveLength(1)
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+
+  test('finishes cleanly when the commit answer never comes', async () => {
+    jest.useFakeTimers()
+    const { engine, events } = await start('elevenlabs', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    ws.receive({ message_type: 'partial_transcript', text: '晚上好' })
+    await engine.stop()
+    jest.advanceTimersByTime(COMMIT_WAIT_MS - 1)
+    expect(events.at(-1)?.type).toBe('transcript')
+    jest.advanceTimersByTime(1)
+    expect(events.at(-1)).toEqual({ type: 'finished' })
+    expect(events.some(ev => ev.type === 'error')).toBe(false)
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
+  })
+
+  const nothingOutstanding: [string, unknown[]][] = [
+    ['no transcript yet', []],
+    [
+      'the last partial already committed',
+      [
+        { message_type: 'partial_transcript', text: '晚上' },
+        { message_type: 'committed_transcript', text: '晚上好' },
+        { message_type: 'partial_transcript', text: '' },
+      ],
+    ],
+  ]
+
+  test.each(nothingOutstanding)('closes at once without a commit when %s', async (_label, messages) => {
+    const { engine, events } = await start('elevenlabs', false)
+    const ws = FakeWebSocket.instances[0]
+    ws.open()
+    for (const message of messages) ws.receive(message)
+    ws.deferClose = true
+    await engine.stop()
+    expect(ws.sent).toEqual([])
+    expect(ws.readyState).toBe(FakeWebSocket.CLOSING)
+    ws.finishClose(1000)
+    expect(events.at(-1)).toEqual({ type: 'finished' })
+  })
 })

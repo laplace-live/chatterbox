@@ -31,6 +31,9 @@ function buildDeletedAccountProfile(mid: number) {
     name: '账号已注销',
     official: { role: 0, title: '', desc: '', type: -1 },
     profession: { name: '', department: '', title: '', is_show: 0 },
+    // Read unguarded (`sys_notice.content`, `birthday.match`); values as for no notice and a hidden birthday.
+    sys_notice: {},
+    birthday: '',
   }
 }
 
@@ -50,11 +53,12 @@ function applyTransforms(url: string, data: any): void {
     applyGetInfoByUserDanmakuLength(data, { url })
     applyGetInfoByUserMedal(data, { url })
     const forbid = data?.data?.forbid_live
-    liveForbidUnlocked.value = !!forbid?.is_forbid
+    const forbidden = !!forbid?.is_forbid
+    liveForbidUnlocked.value = forbidden
     if (forbid) {
       forbid.is_forbid = false
       forbid.forbid_text = ''
-      console.log('[LAPLACE Chatterbox] Blacklist livestream block removed')
+      if (forbidden) console.log('[LAPLACE Chatterbox] Blacklist livestream block removed')
     }
   } else if (url.includes(ACC_RELATION_PATTERN)) {
     console.log('[LAPLACE Chatterbox] Hijacking acc/relation response:', url)

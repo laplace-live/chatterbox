@@ -10,6 +10,14 @@ interface Deadline {
   error: string
 }
 
+interface Drain {
+  /** Sent on `stop()`; `undefined` closes the socket at once instead. */
+  message: () => object | undefined
+  ms: number
+  /** Fails the session once `ms` passes; without it the session finishes cleanly. */
+  error?: string
+}
+
 export interface SocketEngineSpec {
   deviceId: string
   /** Fails the session unless the socket opens within this long of `start()`. */
@@ -17,13 +25,15 @@ export interface SocketEngineSpec {
   /** Socket address, after any token mint or session setup; `signal` aborts once the session ends. */
   connect: (signal: AbortSignal) => Promise<{ url: string; protocols?: string[] }>
   encodeFrame: (frame: Int16Array<ArrayBuffer>) => string | Int16Array<ArrayBuffer>
-  /** Handles one parsed JSON text frame. */
-  onMessage: (message: unknown, controls: { finish: () => void; fail: (err: unknown) => void }) => void
+  /** Handles one parsed JSON text frame; `draining` once `stop()` sent the drain message. */
+  onMessage: (
+    message: unknown,
+    controls: { finish: () => void; fail: (err: unknown) => void; draining: boolean }
+  ) => void
   /** Error a server close fails the session with; `undefined` (or no callback) finishes it cleanly. */
   closeError?: (close: { code: number; opened: boolean; stopping: boolean }) => Error | undefined
-  /** Sent on `stop()`, then the socket closes; with `drain` it stays open until the server ends the session. */
-  stopMessage?: object
-  drain?: Deadline
+  /** Keeps the socket open after `stop()` for the server's last results; without it the socket closes at once. */
+  drain?: Drain
 }
 
 /** `fetch` a JSON body, mapping transport, HTTP and parse failures to readable errors; `label` names the body. */
@@ -49,6 +59,7 @@ export async function fetchJson(url: string, init: RequestInit, label: string): 
 export function createSocketEngine(spec: SocketEngineSpec, onEvent: SttEngineEventHandler): SttEngine {
   let settled = false
   let stopping = false
+  let draining = false
   let opened = false
   let ws: WebSocket | null = null
   // Startup deadline until the socket opens, then the drain deadline after `stop()`.
@@ -103,7 +114,7 @@ export function createSocketEngine(spec: SocketEngineSpec, onEvent: SttEngineEve
       } catch {
         return
       }
-      spec.onMessage(message, { finish, fail })
+      spec.onMessage(message, { finish, fail, draining })
     }
     socket.onerror = () => fail(new Error('WebSocket 连接错误'))
     socket.onclose = event => {
@@ -131,33 +142,28 @@ export function createSocketEngine(spec: SocketEngineSpec, onEvent: SttEngineEve
     if (settled || stopping) return
     stopping = true
     capture.stop()
-    const { drain, stopMessage } = spec
-    if (drain) {
-      if (!opened) {
-        finish()
-        return
-      }
-      try {
-        ws?.send(JSON.stringify(stopMessage))
-      } catch (err) {
-        fail(err)
-        return
-      }
-      timer = setTimeout(() => fail(new Error(drain.error)), drain.ms)
-      return
-    }
-    if (!ws) {
+    // No audio went out yet, and closing a still-connecting socket fires `error`.
+    if (!opened) {
       finish()
       return
     }
-    if (stopMessage && ws.readyState === WebSocket.OPEN) {
+    const { drain } = spec
+    const message = drain?.message()
+    if (!drain || !message) {
       try {
-        ws.send(JSON.stringify(stopMessage))
+        ws?.close()
       } catch {}
+      return
     }
     try {
-      ws.close()
-    } catch {}
+      ws?.send(JSON.stringify(message))
+    } catch (err) {
+      fail(err)
+      return
+    }
+    draining = true
+    const { error } = drain
+    timer = setTimeout(() => (error === undefined ? finish() : fail(new Error(error))), drain.ms)
   }
 
   return {

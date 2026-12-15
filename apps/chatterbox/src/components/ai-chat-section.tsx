@@ -64,7 +64,7 @@ const ADVANCED_FIELDS = [
     setting: aiChatMaxMessageLength,
     min: 1,
     max: 200,
-    fallback: 30,
+    fallback: 40,
     suffix: '字',
   },
   {

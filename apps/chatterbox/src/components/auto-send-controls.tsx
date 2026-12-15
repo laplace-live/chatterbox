@@ -39,10 +39,14 @@ const OPTION_TOGGLES = [
   { id: 'randomChar', setting: randomChar, label: '随机字符' },
 ]
 
+const PREVIEW_GRAPHEMES = 40
+
 function getPreview(template: string): string {
   const firstLine = template.split('\n')[0].trim()
   if (!firstLine) return '(空)'
-  return getGraphemes(firstLine).length > 10 ? `${trimText(firstLine, 40)[0]}…` : firstLine
+  return getGraphemes(firstLine).length > PREVIEW_GRAPHEMES
+    ? `${trimText(firstLine, PREVIEW_GRAPHEMES)[0]}…`
+    : firstLine
 }
 
 export function AutoSendControls() {

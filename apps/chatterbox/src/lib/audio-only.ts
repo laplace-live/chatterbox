@@ -161,7 +161,7 @@ async function loadMpegts(): Promise<typeof Mpegts> {
   return mpegts
 }
 
-/** Minimal shape of the `getRoomPlayInfo` response fields audio-only reads. */
+/** Minimal shape of the `getRoomPlayInfo` response fields audio-only reads; list entries can be `null`. */
 export interface RoomPlayInfoResponse {
   code?: number
   message?: string
@@ -176,10 +176,10 @@ export interface RoomPlayInfoResponse {
             codec?: Array<{
               is_pushing?: boolean
               base_url?: string
-              url_info?: Array<{ host?: string; extra?: string }>
-            }>
-          }>
-        }>
+              url_info?: Array<{ host?: string; extra?: string } | null>
+            } | null>
+          } | null>
+        } | null>
       }
     }
   }
@@ -196,9 +196,9 @@ export function extractAudioOnlyStreamUrls(data: RoomPlayInfoResponse): string[]
   const ipUrls = new Set<string>()
   const streams = data.data?.playurl_info?.playurl?.stream ?? []
   for (const stream of streams) {
-    if (stream.protocol_name !== 'http_stream') continue
+    if (stream?.protocol_name !== 'http_stream') continue
     for (const format of stream.format ?? []) {
-      if (format.format_name !== 'flv') continue
+      if (format?.format_name !== 'flv') continue
       for (const codec of format.codec ?? []) {
         // CDN edges strip video tags via ptype=1 even on qn=10000 raw streams; only is_pushing:false marks a dead slot.
         if (!codec?.base_url || !codec.url_info?.length || codec.is_pushing === false) continue

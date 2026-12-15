@@ -404,6 +404,35 @@ describe('extractAudioOnlyStreamUrls', async () => {
     expect(result).toEqual(['https://d1--cn-gotcha07b.bilivideo.com/live-bvc/alive_hevc.flv?ptype=1'])
   })
 
+  test('skips null entries at every level instead of throwing', () => {
+    const codec = flvCodec('/live-bvc/123/live_1_2.flv?')
+    const result = mod.extractAudioOnlyStreamUrls({
+      code: 0,
+      data: {
+        live_status: 1,
+        playurl_info: {
+          playurl: {
+            stream: [
+              null,
+              {
+                protocol_name: 'http_stream',
+                format: [
+                  null,
+                  { format_name: 'flv', codec: [null, { ...codec, url_info: [null, ...codec.url_info] }] },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    })
+
+    expect(result).toEqual([
+      `https://${PRIMARY_HOST}/live-bvc/123/live_1_2.flv?ptype=1&order=1`,
+      `https://${BACKUP_HOST}/live-bvc/123/live_1_2.flv?ptype=1&order=2`,
+    ])
+  })
+
   test('marks off-air, carousel, or non-pushing rooms as unavailable', () => {
     expect(mod.extractAudioOnlyStreamUrls({ code: 0, data: { live_status: 0 } })).toEqual([])
     expect(mod.extractAudioOnlyStreamUrls({ code: 0, data: { live_status: 2 } })).toEqual([])

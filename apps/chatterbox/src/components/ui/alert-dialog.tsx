@@ -14,7 +14,9 @@ interface ConfirmOptions {
 
 const pending = signal<(ConfirmOptions & { resolve: (confirmed: boolean) => void }) | null>(null)
 
+/** Show the confirm dialog; resolves `false` when cancelled or replaced by a newer confirm. */
 export function showConfirm(opts?: ConfirmOptions): Promise<boolean> {
+  pending.peek()?.resolve(false)
   return new Promise(resolve => {
     pending.value = { ...opts, resolve }
   })

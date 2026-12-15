@@ -34,6 +34,13 @@ class FakeSocket {
   }
   close() {
     this.closed++
+    // Like a browser: closing before the handshake fails the connection, firing `error`, then an abnormal `close`.
+    if (this.readyState === 0) {
+      queueMicrotask(() => {
+        this.onerror?.()
+        this.onclose?.({ code: 1006 })
+      })
+    }
     this.readyState = 3
   }
   open() {
@@ -193,6 +200,15 @@ test('stop during pending init aborts and cannot start capture later', async () 
   await tick()
   expect(sockets).toHaveLength(0)
   expect(events.filter(e => e.type === 'finished')).toHaveLength(1)
+})
+
+test('stop while the WebSocket is still connecting finishes without an error', async () => {
+  const { engine, events } = await start()
+  await engine.stop()
+  await tick()
+  expect(sockets[0].sent).toEqual([])
+  expect(sockets[0].closed).toBe(1)
+  expect(events).toEqual([{ type: 'finished' }])
 })
 
 test('stop releases a microphone acquired after the stop request', async () => {

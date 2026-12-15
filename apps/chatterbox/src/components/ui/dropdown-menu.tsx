@@ -106,8 +106,8 @@ export interface DropdownMenuCheckboxItemProps {
 export function DropdownMenuCheckboxItem({ checked, onCheckedChange, children }: DropdownMenuCheckboxItemProps) {
   const toggle = useMenuAction(() => onCheckedChange(!checked))
   return (
-    <button type='button' role='menuitemcheckbox' aria-checked={checked} class={ITEM_CLASS} onClick={toggle}>
-      <ItemSlot>{checked && <IconCheck size={14} aria-hidden='true' />}</ItemSlot>
+    <button type='button' role='menuitemcheckbox' aria-checked={!!checked} class={ITEM_CLASS} onClick={toggle}>
+      <ItemSlot>{checked ? <IconCheck size={14} aria-hidden='true' /> : null}</ItemSlot>
       {children}
     </button>
   )
@@ -139,8 +139,8 @@ export interface DropdownMenuRadioItemProps {
 export function DropdownMenuRadioItem({ checked, onSelect, children }: DropdownMenuRadioItemProps) {
   const select = useMenuAction(onSelect)
   return (
-    <button type='button' role='menuitemradio' aria-checked={checked} class={ITEM_CLASS} onClick={select}>
-      <ItemSlot>{checked && <IconCircleFilled size={7} aria-hidden='true' />}</ItemSlot>
+    <button type='button' role='menuitemradio' aria-checked={!!checked} class={ITEM_CLASS} onClick={select}>
+      <ItemSlot>{checked ? <IconCircleFilled size={7} aria-hidden='true' /> : null}</ItemSlot>
       {children}
     </button>
   )
