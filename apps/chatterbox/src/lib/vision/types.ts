@@ -21,15 +21,7 @@ export interface LabeledFrame extends VisionFrame {
 
 /** Whether frames can be read right now, or why not. */
 export type VisionAvailability =
-  | 'off'
-  | 'ok'
-  | 'hidden'
-  | 'audio-only'
-  | 'no-video'
-  | 'paused'
-  | 'stalled'
-  | 'blank'
-  | 'error'
+  'off' | 'ok' | 'hidden' | 'audio-only' | 'no-video' | 'paused' | 'stalled' | 'blank' | 'error'
 
 /** A big picture change between consecutive samples. */
 export interface SceneCutEvent {

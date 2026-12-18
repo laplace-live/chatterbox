@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",
-    "@tabler/icons-preact": "^3.57.0",
+    "@tabler/icons-preact": "^3.59.0",
     "cn": "^0.5.2",
     "preact": "^11.3.0"
   },
@@ -28,8 +28,8 @@
     "fake-indexeddb": "^6.2.9",
     "mpegts.js": "1.8.2",
     "tailwindcss": "^4.3.5",
-    "typescript": "^7.0.2",
-    "vite": "^8.4.2",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
     "vite-plugin-monkey": "^8.1.1"
   }
 }

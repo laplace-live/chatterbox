@@ -127,12 +127,7 @@ export interface ErrorMessage {
 }
 
 export type ServerMessage =
-  | WelcomeMessage
-  | RosterMessage
-  | ActionDeliveryMessage
-  | ResultDeliveryMessage
-  | FollowMessage
-  | ErrorMessage
+  WelcomeMessage | RosterMessage | ActionDeliveryMessage | ResultDeliveryMessage | FollowMessage | ErrorMessage
 
 /** Longest `detail` a result may carry; longer frames are rejected, so clients truncate. */
 export const MAX_DETAIL_LENGTH = 200
