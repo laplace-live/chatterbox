@@ -10,12 +10,16 @@
     "includes": [
       "**",
       "!node_modules",
-      "!dist",
-      "!build",
+      "!**/dist",
+      "!**/build",
       "!output",
-      "!out",
+      "!**/out",
       "!references",
       "!migrations",
+      // Written by changesets; never hand-edited.
+      "!**/CHANGELOG.md",
+      // Rewritten by every bun install.
+      "!bun.lock",
       "!CLAUDE.md"
     ]
   },
@@ -90,10 +94,19 @@
       "tailwindDirectives": true
     }
   },
+  // Biome 2.6 formats Markdown and YAML by default; leave them to the editor, as before.
   "markdown": {
-    // Opt-in: without it Biome formats YAML frontmatter as Markdown and mangles it.
+    "formatter": {
+      "enabled": false
+    },
     "parser": {
+      // Changesets open with YAML front matter, which Biome otherwise reads as a heading.
       "frontmatter": true
+    }
+  },
+  "yaml": {
+    "formatter": {
+      "enabled": false
     }
   },
   "tailwind": {

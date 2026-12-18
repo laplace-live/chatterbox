@@ -25,6 +25,7 @@ Copy Ninja (拷贝忍者) also needs [kakashi-server](apps/kakashi-server) runni
 bun install
 bun run dev          # userscript dev server
 bun run dev:server   # kakashi-server in watch mode
+bun run format       # format, sort imports and apply safe Biome fixes
 bun run lint && bun run typecheck && bun test
 bun run build        # userscript → apps/chatterbox/dist
 bun run build:sdk    # SDK → packages/chatterbox-sdk/dist (in-repo code imports its source)
