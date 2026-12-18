@@ -1,5 +1,11 @@
 # @laplace.live/kakashi-server
 
+## 0.1.3
+
+### Patch Changes
+
+- 9369637: An invalid `KAKASHI_PORT` now reports the value that was rejected, instead of `Invalid port: undefined`.
+
 ## 0.1.2
 
 ### Patch Changes
