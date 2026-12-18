@@ -139,9 +139,7 @@ export function toAbortError(signal: AbortSignal): Error {
 }
 
 type ProbeOutcome =
-  | { kind: 'acquired'; value: AcquiredPageAudio }
-  | { kind: 'fatal'; error: Error }
-  | { kind: 'pending'; error: Error }
+  { kind: 'acquired'; value: AcquiredPageAudio } | { kind: 'fatal'; error: Error } | { kind: 'pending'; error: Error }
 
 function probePageAudio(): ProbeOutcome {
   const candidates = getCandidates()
