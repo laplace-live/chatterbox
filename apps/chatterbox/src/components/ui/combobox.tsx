@@ -36,6 +36,8 @@ export interface ComboboxProps<O extends ComboboxOption = ComboboxOption> {
   missingLabel?: (value: string) => string
   /** Custom rendering for each option row; defaults to a single-line `label ?? value`, bold when selected. */
   renderItem?: (option: O) => ComponentChildren
+  /** Optional leading control rendered beside the option button so interactive controls stay outside `<button>`. */
+  renderLeading?: (option: O) => ComponentChildren
 
   disabled?: boolean
   className?: string
@@ -55,6 +57,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
   unloadedText,
   missingLabel,
   renderItem,
+  renderLeading,
   disabled,
   className,
   id,
@@ -223,6 +226,51 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
             filtered.map((opt, i) => {
               const selected = opt.value === value
               const active = i === highlight.value
+              const body = (
+                <>
+                  {/* min-w-0 lets inner content wrap inside the flex row instead of forcing the button wider. */}
+                  <div class='min-w-0 flex-1'>
+                    {renderItem ? (
+                      renderItem(opt)
+                    ) : (
+                      <span class={cn('block truncate', selected && 'font-bold')}>{opt.label ?? opt.value}</span>
+                    )}
+                  </div>
+                  <IconCheck
+                    size={12}
+                    aria-hidden='true'
+                    // invisible (not hidden) reserves the slot so rows don't shift as selection moves.
+                    class={cn('mt-0.5 shrink-0', !selected && 'invisible')}
+                  />
+                </>
+              )
+              if (renderLeading) {
+                return (
+                  <div
+                    key={opt.value}
+                    data-idx={i}
+                    class={cn(
+                      'box-border flex w-full items-start gap-1.5 px-2 py-1 leading-tight',
+                      active && 'bg-ga1s'
+                    )}
+                  >
+                    <div class='mt-0.5 shrink-0'>{renderLeading(opt)}</div>
+                    <button
+                      type='button'
+                      role='option'
+                      aria-selected={selected}
+                      title={opt.label ?? opt.value}
+                      onMouseEnter={() => {
+                        highlight.value = i
+                      }}
+                      onClick={() => select(opt.value)}
+                      class='flex min-w-0 flex-1 cursor-pointer items-start gap-2 border-none bg-transparent p-0 text-left leading-tight text-inherit'
+                    >
+                      {body}
+                    </button>
+                  </div>
+                )
+              }
               return (
                 <button
                   key={opt.value}
@@ -246,20 +294,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
                     active && 'bg-ga1s'
                   )}
                 >
-                  {/* min-w-0 lets inner content wrap inside the flex row instead of forcing the button wider. */}
-                  <div class='min-w-0 flex-1'>
-                    {renderItem ? (
-                      renderItem(opt)
-                    ) : (
-                      <span class={cn('block truncate', selected && 'font-bold')}>{opt.label ?? opt.value}</span>
-                    )}
-                  </div>
-                  <IconCheck
-                    size={12}
-                    aria-hidden='true'
-                    // invisible (not hidden) reserves the slot so rows don't shift as selection moves.
-                    class={cn('mt-0.5 shrink-0', !selected && 'invisible')}
-                  />
+                  {body}
                 </button>
               )
             })

@@ -166,6 +166,8 @@ async function createHarness() {
     fakes.scenes.push({ at, scene, source: noteSource })
   })
   let sceneCutListener: ((event: SceneCutEvent) => void) | undefined
+  const llmFallbackActive = signal<{ providerId: string; model: string } | null>(null)
+  let nextFallback: LlmProviderProfile | null = null
   const dependencies = {
     '@preact/signals': signals,
     './api': { ensureRoomId: async () => 42, getCsrfToken: () => 'csrf' },
@@ -182,9 +184,21 @@ async function createHarness() {
     './llm': {
       chatCompletion,
       classifyMediaRejection: llm.classifyMediaRejection,
+      isQuotaExhaustedError: llm.isQuotaExhaustedError,
       modelRejectsImages: llm.modelRejectsImages,
     },
-    './llm-tasks': { getActiveLlmPrompt: () => PROMPT, isLlmReady: () => true },
+    './llm-tasks': {
+      advanceLlmFallback: () => {
+        const picked = nextFallback
+        nextFallback = null
+        if (picked) llmFallbackActive.value = { providerId: picked.id, model: picked.model }
+        return picked
+      },
+      getActiveLlmPrompt: () => PROMPT,
+      isLlmReady: () => true,
+      llmFallbackActive,
+      resolveEffectiveLlmProvider: (p: LlmProviderProfile) => p,
+    },
     './log': { appendLog: log },
     './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 0 } },
     './store': settings,
@@ -326,6 +340,9 @@ async function createHarness() {
     deferSend,
     advance: (ms: number) => (now += ms),
     provider,
+    setNextFallback: (p: LlmProviderProfile | null) => {
+      nextFallback = p
+    },
     settings,
     fakes,
     visionAvailability,
@@ -1326,5 +1343,26 @@ describe('AI chat stream vision', () => {
     h.fakes.current = frame(15_000, 0)
     await h.say('画完了')
     expect(userText(h.call())).toContain('\n[画面]: 主播在画画\n[主播]: 看我画的\n[你已发送]: [候选:好看]\n')
+  })
+
+  test('switches to the fallback provider on HTTP 429 and drops images if the fallback rejects them', async () => {
+    const h = await createHarness()
+    h.settings.visionEnabled.value = true
+    h.fakes.current = frame(10_000, 120)
+    h.setNextFallback({
+      id: 'p2',
+      name: 'Backup',
+      apiBase: 'https://backup.test/v1',
+      apiKey: 'backup-key',
+      model: 'text-only-model',
+      models: [{ id: 'text-only-model', inputModalities: ['text'] }],
+    })
+    h.replies.push(new Error('HTTP 429 Too Many Requests'), reply({ message: '切过去了' }))
+    await h.say('你好')
+    expect(h.chatCompletion).toHaveBeenCalledTimes(2)
+    expect(h.call(0).model).toBe('vision-model')
+    expect(Array.isArray(h.call(0).messages[1].content)).toBe(true)
+    expect(h.call(1)).toMatchObject({ base: 'https://backup.test/v1', apiKey: 'backup-key', model: 'text-only-model' })
+    expect(typeof h.call(1).messages[1].content).toBe('string')
   })
 })

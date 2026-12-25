@@ -217,6 +217,19 @@ export function classifyMediaRejection(err: unknown): 'video' | 'image' | 'paylo
   return /image|vision|multi-?modal/.test(text) ? 'image' : null
 }
 
+/** Whether an error signals exhausted quota or rate limiting (429/402, or quota/balance wording on 400/403). */
+export function isQuotaExhaustedError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false
+  const status = /^HTTP (\d{3})\b/.exec(err.message)?.[1]
+  if (status === '429' || status === '402') return true
+  if (status === '400' || status === '403') {
+    return /insufficient[_\s-]?quota|resource[_\s-]?exhausted|\bquota\b|\bcredits?\b|\bbalance\b|rate[_\s-]?limit/i.test(
+      err.message
+    )
+  }
+  return false
+}
+
 /** POST `${base}/chat/completions` without streaming and return the first choice's `content`; throws user-readable Errors, AbortError untouched. */
 export async function chatCompletion(opts: ChatCompletionOptions): Promise<string> {
   const base = connectionBase(opts.base, opts.apiKey)

@@ -206,11 +206,29 @@ const LLM_DEFAULT_API_BASE = 'https://api.openai.com/v1'
 export const llmProviders = gmSignal<LlmProviderProfile[]>('llmProviders', [])
 export const llmActiveProviderId = gmSignal('llmActiveProviderId', '')
 
+/** One entry in the cross-provider LLM fallback list. */
+export interface LlmModelRef {
+  providerId: string
+  model: string
+}
+
+export const llmFallbackEnabled = gmSignal('llmFallbackEnabled', false)
+export const llmFallbackModels = gmSignal<LlmModelRef[]>('llmFallbackModels', [])
+
 /** Active provider profile; falls back to the first when the stored id is stale (e.g. hand-edited import), null when none exist. */
 export const activeLlmProvider = computed<LlmProviderProfile | null>(() => {
   const list = llmProviders.value
   return list.find(p => p.id === llmActiveProviderId.value) ?? list[0] ?? null
 })
+
+/** Add or remove `{ providerId, model }` in the cross-provider fallback list. */
+export function toggleLlmFallbackModel(providerId: string, model: string): void {
+  const list = llmFallbackModels.value
+  const exists = list.some(item => item.providerId === providerId && item.model === model)
+  llmFallbackModels.value = exists
+    ? list.filter(item => !(item.providerId === providerId && item.model === model))
+    : [...list, { providerId, model }]
+}
 
 /** Append a blank provider profile and make it active. */
 export function addLlmProvider(): void {
@@ -230,6 +248,7 @@ export function addLlmProvider(): void {
 export function removeLlmProvider(id: string): void {
   const rest = llmProviders.value.filter(p => p.id !== id)
   llmProviders.value = rest
+  llmFallbackModels.value = llmFallbackModels.value.filter(item => item.providerId !== id)
   if (llmActiveProviderId.value === id || rest.length === 0) {
     llmActiveProviderId.value = rest[0]?.id ?? ''
   }

@@ -14,10 +14,17 @@ import {
   type ChatCompletionResponseFormat,
   chatCompletion,
   classifyMediaRejection,
+  isQuotaExhaustedError,
   type LlmContentPart,
   modelRejectsImages,
 } from './llm'
-import { getActiveLlmPrompt, isLlmReady } from './llm-tasks'
+import {
+  advanceLlmFallback,
+  getActiveLlmPrompt,
+  isLlmReady,
+  llmFallbackActive,
+  resolveEffectiveLlmProvider,
+} from './llm-tasks'
 import { appendLog } from './log'
 import { enqueueDanmaku, SendPriority } from './send-queue'
 import {
@@ -420,6 +427,7 @@ function isResponseFormatRejection(err: unknown): boolean {
 
 interface AiChatConfig {
   systemPrompt: string
+  primaryProvider: LlmProviderProfile
   provider: LlmProviderProfile
 }
 
@@ -430,12 +438,12 @@ function readAiChatConfig(): AiChatConfig | null {
     appendLog('⚠️ [AI 融入] 未配置 AI 融入提示词')
     return null
   }
-  const provider = activeLlmProvider.value
-  if (!provider?.apiBase.trim() || !provider.apiKey.trim() || !provider.model.trim()) {
+  const primaryProvider = activeLlmProvider.value
+  if (!primaryProvider?.apiBase.trim() || !primaryProvider.apiKey.trim() || !primaryProvider.model.trim()) {
     appendLog('⚠️ [AI 融入] LLM 配置不完整，请检查「设置 → LLM 设置」')
     return null
   }
-  return { systemPrompt, provider }
+  return { systemPrompt, primaryProvider, provider: resolveEffectiveLlmProvider(primaryProvider) }
 }
 
 /** Whether `provider`'s model, trimmed as requests send it, is cached as not taking images. */
@@ -445,8 +453,9 @@ function providerRejectsImages(provider: LlmProviderProfile): boolean {
 
 /** Whether the active model's cached entry rules out images; direct mode then attaches none. */
 export function aiChatModelRejectsImages(): boolean {
-  const provider = activeLlmProvider.value
-  return !!provider && providerRejectsImages(provider)
+  const primary = activeLlmProvider.value
+  if (!primary) return false
+  return providerRejectsImages(resolveEffectiveLlmProvider(primary))
 }
 
 function mediaKey(provider: LlmProviderProfile): string {
@@ -595,7 +604,8 @@ async function callAiChatLlm(
   reason: TriggerReason,
   vision: GatheredVision
 ): Promise<AiChatCallResult | null> {
-  const { systemPrompt, provider } = config
+  const { systemPrompt, primaryProvider } = config
+  let provider = config.provider
   const maxLen = Math.max(1, aiChatMaxMessageLength.value)
   const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-viewerWindow()))
   const source = transcript
@@ -611,16 +621,18 @@ async function callAiChatLlm(
   const userBody = contextSummary
     ? `上下文（最近的发送 / 观众弹幕）：\n"""\n${contextSummary}\n"""\n\n${source.label}：\n"""\n${source.text}\n"""\n`
     : `${source.label}："${source.text}"`
-  const modeKey = `${provider.id}:${provider.apiBase}`
+  let modeKey = `${provider.id}:${provider.apiBase}`
   let rfMode = responseFormatModes.get(modeKey) ?? 'json_schema'
   let media = vision.clipParts ?? vision.frameParts
   let clip = vision.clipParts !== null
   let { note, textScene } = vision
+  const tried = new Set<string>()
   // Bound the request so a stalled fetch can't wedge the engine (see LLM_CALL_TIMEOUT_MS).
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), LLM_CALL_TIMEOUT_MS)
   try {
     while (true) {
+      tried.add(`${provider.id}:${provider.model.trim()}`)
       // A retry after 看画面 was switched off goes out as if vision had been off.
       if (!visionEnabled.value) {
         media = []
@@ -653,6 +665,23 @@ async function callAiChatLlm(
         const decision = parseDecision(content, maxLen, fields)
         return { decision, frames: withMedia ? attachedFrames(vision, clip) : [] }
       } catch (err) {
+        if (!controller.signal.aborted && isQuotaExhaustedError(err)) {
+          const next = advanceLlmFallback(primaryProvider, provider, tried)
+          if (next) {
+            provider = next
+            modeKey = `${provider.id}:${provider.apiBase}`
+            rfMode = responseFormatModes.get(modeKey) ?? 'json_schema'
+            const downgrade = mediaDowngrades.get(mediaKey(provider))
+            if (media.length > 0 && (providerRejectsImages(provider) || downgrade === 'none')) {
+              media = []
+              clip = false
+            } else if (clip && downgrade === 'frames') {
+              clip = false
+              media = vision.frameParts
+            }
+            continue
+          }
+        }
         if (isResponseFormatRejection(err)) {
           const next: ResponseFormatMode | null =
             rfMode === 'json_schema' ? 'json_object' : rfMode === 'json_object' ? 'none' : null
@@ -968,6 +997,7 @@ export function startAiChatEngine(): void {
     // A vision note belongs to the model that produced it; the next round re-checks the new one.
     effect(() => {
       void activeLlmProvider.value
+      void llmFallbackActive.value
       aiChatVisionNote.value = ''
     }),
     onSceneCut(handleSceneCut),

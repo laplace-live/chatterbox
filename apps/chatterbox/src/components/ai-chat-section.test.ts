@@ -23,7 +23,11 @@ async function renderSection() {
         aiChatVisionNote: signal(''),
         pendingCandidates: signal([]),
       },
-      '../lib/llm-tasks': { describeLlmGap: () => null },
+      '../lib/llm-tasks': {
+        activeLlmFallbackInfo: signal(null),
+        describeLlmGap: () => null,
+        resetLlmFallback: () => {},
+      },
       '../lib/store': store,
       '../lib/vision/availability': {},
       '../lib/vision/captioner': {},

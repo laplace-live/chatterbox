@@ -1,34 +1,73 @@
 import { describe, expect, mock, test } from 'bun:test'
-import { signal } from '@preact/signals'
+import { computed, effect, signal } from '@preact/signals'
 
 import type { ChatCompletionOptions, LlmChatMessage } from './llm'
-import type { LlmProviderProfile } from './store'
+import type { LlmModelRef, LlmProviderProfile } from './store'
 
+import { loadWithFakeGm } from '../testing/fake-gm'
 import { loadWithMocks } from '../testing/load-with-mocks'
 
 const FEATURE_PROMPT = '把弹幕改得更自然'
 const provider: LlmProviderProfile = {
-  id: 'test',
-  name: 'Test',
-  apiBase: 'https://llm.test/v1',
-  apiKey: 'key',
-  model: 'model',
+  id: 'p1',
+  name: 'Provider A',
+  apiBase: 'https://a.test/v1',
+  apiKey: 'key-a',
+  model: 'model-a',
+  models: [],
+}
+const providerB: LlmProviderProfile = {
+  id: 'p2',
+  name: 'Provider B',
+  apiBase: 'https://b.test/v1',
+  apiKey: 'key-b',
+  model: 'model-b',
   models: [],
 }
 
-async function loadLlmTasks() {
-  const complete = mock(async (_options: ChatCompletionOptions) => '好耶！')
+const { isQuotaExhaustedError } = await loadWithFakeGm<typeof import('./llm')>(new URL('./llm.ts', import.meta.url))
+
+interface TaskHarnessOptions {
+  providers?: LlmProviderProfile[]
+  activeProvider?: LlmProviderProfile | null
+  fallbackEnabled?: boolean
+  fallbackModels?: LlmModelRef[]
+  completeImpl?: (options: ChatCompletionOptions) => Promise<string>
+}
+
+async function loadLlmTasks({
+  providers = [provider, providerB],
+  activeProvider = provider,
+  fallbackEnabled = false,
+  fallbackModels = [],
+  completeImpl,
+}: TaskHarnessOptions = {}) {
+  const complete = mock(async (options: ChatCompletionOptions) => (completeImpl ? completeImpl(options) : '好耶！'))
+  const logs: string[] = []
+  const activeLlmProvider = signal<LlmProviderProfile | null>(activeProvider)
+  const llmProviders = signal<LlmProviderProfile[]>(providers)
+  const llmFallbackEnabled = signal(fallbackEnabled)
+  const llmFallbackModels = signal<LlmModelRef[]>(fallbackModels)
   const tasks = await loadWithMocks<typeof import('./llm-tasks')>(new URL('./llm-tasks.ts', import.meta.url), {
-    './llm': { chatCompletion: complete },
+    '@preact/signals': { computed, effect, signal },
+    './llm': { chatCompletion: complete, isQuotaExhaustedError },
+    './log': {
+      appendLog: (message: unknown) => {
+        logs.push(String(message))
+      },
+    },
     './store': {
-      activeLlmProvider: signal(provider),
+      activeLlmProvider,
+      llmProviders,
+      llmFallbackEnabled,
+      llmFallbackModels,
       llmPromptsAutoBlend: signal([FEATURE_PROMPT]),
       llmActivePromptAutoBlend: signal(0),
       llmPromptsGlobal: signal([]),
       llmActivePromptGlobal: signal(0),
     },
   })
-  return { tasks, complete }
+  return { tasks, complete, logs, activeLlmProvider, llmProviders, llmFallbackEnabled, llmFallbackModels }
 }
 
 describe('polishWithLlm', () => {
@@ -57,5 +96,109 @@ describe('polishWithLlm', () => {
       { role: 'user', content: '好耶' },
     ]
     expect(complete.mock.calls.map(([options]) => options.messages)).toEqual([plain, plain, plain, plain])
+  })
+})
+
+describe('LLM fallback list', () => {
+  test('switches across providers on quota error, remembers the fallback for the session, and resets on demand', async () => {
+    const calls: string[] = []
+    const { tasks, logs } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [
+        // Primary listed again should be deduplicated rather than retried.
+        { providerId: 'p1', model: 'model-a' },
+        { providerId: 'p2', model: 'model-b-alt' },
+        { providerId: 'p1', model: 'model-a-2' },
+      ],
+      completeImpl: async opts => {
+        calls.push(`${opts.base}|${opts.model}`)
+        if (opts.model === 'model-a') throw new Error('HTTP 429 Too Many Requests')
+        return '切换成功'
+      },
+    })
+
+    expect(await tasks.polishWithLlm('autoBlend', '好耶')).toBe('切换成功')
+    expect(calls).toEqual(['https://a.test/v1|model-a', 'https://b.test/v1|model-b-alt'])
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-b-alt' })
+    expect(logs.some(line => line.includes('已切换至 Provider B / model-b-alt'))).toBe(true)
+
+    // Subsequent requests start straight on the remembered fallback without re-hitting the exhausted primary.
+    expect(await tasks.polishWithLlm('autoBlend', '再来一条')).toBe('切换成功')
+    expect(calls).toEqual([
+      'https://a.test/v1|model-a',
+      'https://b.test/v1|model-b-alt',
+      'https://b.test/v1|model-b-alt',
+    ])
+
+    // Manual reset returns to the primary model.
+    tasks.resetLlmFallback()
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
+    expect(await tasks.polishWithLlm('autoBlend', '重置后')).toBe('切换成功')
+    expect(calls.slice(-2)).toEqual(['https://a.test/v1|model-a', 'https://b.test/v1|model-b-alt'])
+  })
+
+  test('stops after the last fallback without wrapping back to already-exhausted models', async () => {
+    const calls: string[] = []
+    const { tasks } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async opts => {
+        calls.push(opts.model)
+        throw new Error('HTTP 429 Too Many Requests')
+      },
+    })
+
+    await expect(tasks.polishWithLlm('autoBlend', '好耶')).rejects.toThrow('HTTP 429')
+    expect(calls).toEqual(['model-a', 'model-b'])
+
+    // Already at the end of the list: a follow-up tries only the last entry and errors without wrapping.
+    await expect(tasks.polishWithLlm('autoBlend', '再试')).rejects.toThrow('HTTP 429')
+    expect(calls).toEqual(['model-a', 'model-b', 'model-b'])
+  })
+
+  test('does not switch when disabled or on non-quota errors', async () => {
+    const disabled = await loadLlmTasks({
+      fallbackEnabled: false,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async () => {
+        throw new Error('HTTP 429 Too Many Requests')
+      },
+    })
+    await expect(disabled.tasks.polishWithLlm('autoBlend', '好耶')).rejects.toThrow('HTTP 429')
+    expect(disabled.complete).toHaveBeenCalledTimes(1)
+
+    const authErr = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async () => {
+        throw new Error('HTTP 401 Unauthorized')
+      },
+    })
+    await expect(authErr.tasks.polishWithLlm('autoBlend', '好耶')).rejects.toThrow('HTTP 401')
+    expect(authErr.complete).toHaveBeenCalledTimes(1)
+  })
+
+  test('auto-resets the session pointer when primary selection changes or fallback is turned off', async () => {
+    const { tasks, activeLlmProvider, llmFallbackEnabled } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async opts => {
+        if (opts.model === 'model-a') throw new Error('HTTP 402 Payment Required')
+        return 'ok'
+      },
+    })
+
+    await tasks.polishWithLlm('autoBlend', '好耶')
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-b' })
+
+    activeLlmProvider.value = { ...provider, model: 'model-a-new' }
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
+
+    activeLlmProvider.value = provider
+    await tasks.polishWithLlm('autoBlend', '好耶')
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-b' })
+
+    llmFallbackEnabled.value = false
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
   })
 })
