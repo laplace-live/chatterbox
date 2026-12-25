@@ -12,9 +12,11 @@ import {
   aiChatLastPromptTokens,
   aiChatModelRejectsImages,
   aiChatStatus,
+  aiChatSttCooldownUntil,
   aiChatViewerCount,
   aiChatVisionNote,
   clearAiChatHistory,
+  getAiChatSttCooldownSec,
   pendingCandidates,
   skipCandidate,
   TEXT_ONLY_MODEL_NOTE,
@@ -27,6 +29,8 @@ import {
   aiChatEnabled,
   aiChatMaxMessageLength,
   aiChatPanelOpen,
+  aiChatSttCooldownAuto,
+  aiChatSttCooldownSec,
   aiChatTemperature,
   aiChatViewerInterval,
   aiChatViewerWindow,
@@ -105,6 +109,16 @@ const ADVANCED_FIELDS = [
     step: 0.1,
     fallback: 0.7,
     float: true,
+  },
+  {
+    id: 'aiChatSttCooldownSec',
+    label: '语音冷却',
+    setting: aiChatSttCooldownSec,
+    min: 0,
+    max: 300,
+    fallback: 0,
+    suffix: '秒',
+    disabledWhen: aiChatSttCooldownAuto,
   },
 ]
 
@@ -201,6 +215,7 @@ export function AiChatSection() {
   const history = aiChatHistory.value
   const lastEntry = history[history.length - 1]
   const pill = STATUS_PILLS[aiChatStatus.value]
+  const sttCooldownRemaining = Math.max(0, Math.ceil((aiChatSttCooldownUntil.value - now.value) / 1000))
 
   const handleConfirmEdit = () => {
     const edited = editing.value
@@ -255,6 +270,14 @@ export function AiChatSection() {
           <Fact>转录：{sttRunning.value ? '已启动' : '未启动（可选）'}</Fact>
           <Fact>本次观众消息：{aiChatViewerCount.value}</Fact>
           <Fact>上次生成：{relativeTime(aiChatLastGenAt.value, now.value)}</Fact>
+          {sttCooldownRemaining > 0 ? (
+            <Fact>
+              <span class='text-brand'>语音冷却中 {sttCooldownRemaining} 秒</span>
+            </Fact>
+          ) : (
+            sttRunning.value &&
+            aiChatSttCooldownAuto.value && <Fact>语音冷却 {getAiChatSttCooldownSec(now.value)} 秒</Fact>
+          )}
           {visionEnabled.value && <Fact>画面：{visionFrameText()}</Fact>}
           {visionEnabled.value && visionMode.value === 'caption' && (
             <Fact>描述：{describeCaptionerStatus(captionerStatus.value)}</Fact>
@@ -406,6 +429,7 @@ export function AiChatSection() {
                     step={field.step}
                     className={field.width ?? 'w-15'}
                     value={field.setting.value}
+                    disabled={field.disabledWhen?.value}
                     onInput={e => {
                       const { value } = e.currentTarget
                       const v = field.float ? parseFloat(value) : parseInt(value, 10)
@@ -418,10 +442,14 @@ export function AiChatSection() {
                 </div>
               ))}
             </div>
+            <div class='my-2'>
+              <Checkbox id='aiChatSttCooldownAuto' bind={aiChatSttCooldownAuto} label='自动冷却（按弹幕速率）' />
+            </div>
             <div class='text-ga6'>
               观众触发：累积一定数量的新观众弹幕后自动调用 LLM。观众窗口：每次提示词中携带的最近 N
               条观众消息。上下文上限：发送到 LLM 的上下文（历史 +
-              观众）字符总数预算。未启动转录时仅由观众弹幕、「立即生成」与画面变化（需在「设置 →
+              观众）字符总数预算。语音冷却：仅对转录语音触发在发送成功后生效（0 为关闭，自动冷却按房间弹幕速率在 5–60
+              秒间调节），不影响观众弹幕触发。未启动转录时仅由观众弹幕、「立即生成」与画面变化（需在「设置 →
               画面识别」中开启）触发。
             </div>
           </AccordionContent>

@@ -4,6 +4,7 @@ import * as signals from '@preact/signals'
 import type { DanmakuEvent } from './danmaku-stream'
 
 import { loadWithMocks } from '../testing/load-with-mocks'
+import * as chatRate from './chat-rate'
 import * as blacklist from './message-blacklist'
 import * as utils from './utils'
 import * as sceneMemory from './vision/scene-memory'
@@ -82,6 +83,7 @@ async function createHarness() {
         getDedeUid: () => 'self',
         setRandomDanmakuColor: async () => {},
       },
+      './chat-rate': chatRate,
       './copy-ninja/settings': { isCopyNinjaMember: (uid: string) => uid === 'mirror' },
       './danmaku-stream': {
         subscribeDanmaku: (subscription: HarnessSubscription) => {

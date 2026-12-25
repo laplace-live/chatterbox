@@ -7,6 +7,7 @@ import type { LlmProviderProfile } from './store'
 import type { LabeledFrame, SceneCutEvent, VisionFrame } from './vision/types'
 
 import { ensureRoomId, getCsrfToken } from './api'
+import { calcAutoCooldownSec, createCpmTracker } from './chat-rate'
 import { CST_TIMEZONE } from './const'
 import { isCopyNinjaMember } from './copy-ninja/settings'
 import { subscribeDanmaku } from './danmaku-stream'
@@ -25,6 +26,8 @@ import {
   aiChatAutoSend,
   aiChatContextMaxChars,
   aiChatMaxMessageLength,
+  aiChatSttCooldownAuto,
+  aiChatSttCooldownSec,
   aiChatTemperature,
   aiChatViewerInterval,
   aiChatViewerWindow,
@@ -119,6 +122,9 @@ export const TEXT_ONLY_MODEL_NOTE = '当前模型不支持图片输入'
 /** prompt_tokens of the latest AI 融入 call, or null. */
 export const aiChatLastPromptTokens = signal<number | null>(null)
 
+/** Wall-clock ms until STT triggers resume after a sent STT reply; 0 when inactive. */
+export const aiChatSttCooldownUntil = signal(0)
+
 /** Most-recent N viewer messages, trimmed to `aiChatViewerWindow`. */
 const viewerBuffer: { uname: string | null; text: string }[] = []
 
@@ -158,10 +164,17 @@ let scheduledTimer: ReturnType<typeof setTimeout> | null = null
 let lastVisualTriggerAt: number | null = null
 /** Sample time of the latest scene cut, for checking text-only picture notes before sending. */
 let lastSceneCutAt: number | null = null
+/** Wall-clock ms of the latest STT speech archived during cooldown, so scene cuts don't mistake active speech for silence. */
+let lastCooldownSpeechAt: number | null = null
 let inflight = false
 let startCount = 0
 /** Bumped on teardown; a send from an older session is dropped, even from the send queue. */
 let session = 0
+
+const cpmTracker = createCpmTracker()
+const STT_COOLDOWN_MAX_SEC = 300
+const STT_AUTO_COOLDOWN_BOUNDS = { floorSec: 5, ceilingSec: 60, stealthK: 300 }
+const COOLDOWN_TRANSCRIPT_MAX_CHARS = 300
 
 /** Buffer looks ready (endpoint detected / sentence-final / long). */
 const DEBOUNCE_READY_MS = 500
@@ -298,6 +311,17 @@ function viewerWindow(): number {
   return Math.max(1, aiChatViewerWindow.value)
 }
 
+/** Effective STT cooldown (sec) that would engage now (0 = disabled). */
+export function getAiChatSttCooldownSec(now = Date.now()): number {
+  if (aiChatSttCooldownAuto.value) return calcAutoCooldownSec(cpmTracker.getCpm(now), STT_AUTO_COOLDOWN_BOUNDS)
+  const raw = aiChatSttCooldownSec.value
+  return Number.isFinite(raw) ? Math.max(0, Math.min(STT_COOLDOWN_MAX_SEC, Math.floor(raw))) : 0
+}
+
+function isSttCoolingDown(now = Date.now()): boolean {
+  return now < aiChatSttCooldownUntil.peek()
+}
+
 /**
  * Rolling context for the LLM user message: history (newest at the bottom), then viewer chat trimmed to its newest
  * lines within half the budget so it can't crowd out history. Budget is chars, not tokens.
@@ -320,10 +344,11 @@ function buildContextSummary(maxChars: number, viewerChats: typeof viewerBuffer)
   }
   for (let i = conversationHistory.length - 1; i >= 0; i--) {
     const { transcript, chat, unsent, scene } = conversationHistory[i]
-    const reply = `${unsent ? '[你未能发送]' : '[你已发送]'}: ${chat}`
-    // Viewer-only rounds have no transcript; an empty [主播] line just confuses the model.
-    const round = transcript.trim() ? `[主播]: ${transcript}\n${reply}` : reply
+    const reply = chat ? `${unsent ? '[你未能发送]' : '[你已发送]'}: ${chat}` : ''
+    // Viewer-only rounds have no transcript; cooldown background entries have no reply.
+    const round = transcript.trim() ? (reply ? `[主播]: ${transcript}\n${reply}` : `[主播]: ${transcript}`) : reply
     const block = scene ? `[画面]: ${scene}\n${round}` : round
+    if (!block) continue
     if (totalLength + block.length > maxChars) break
     combined.unshift(block)
     totalLength += block.length
@@ -758,6 +783,46 @@ function recordConvHistory(entry: ConversationEntry): void {
   while (conversationHistory.length > HISTORY_ENTRIES_CAP) conversationHistory.shift()
 }
 
+/** Append cooldown-period STT speech as a context-only `[主播]` tail so topic continuity survives pauses. */
+function recordCooldownTranscript(chunk: string): void {
+  if (!chunk.trim()) return
+  const cap = Math.min(COOLDOWN_TRANSCRIPT_MAX_CHARS, Math.max(60, Math.floor(aiChatContextMaxChars.value / 4)))
+  const last = conversationHistory.at(-1)
+  if (last && !last.chat && !last.scene) {
+    const merged = Array.from(last.transcript + chunk)
+    last.transcript = merged.length > cap ? merged.slice(-cap).join('') : merged.join('')
+    return
+  }
+  const chars = Array.from(chunk)
+  const transcript = chars.length > cap ? chars.slice(-cap).join('') : chars.join('')
+  recordConvHistory({ transcript, chat: '', scene: '' })
+}
+
+/** Move buffered STT speech into background history and clear trigger flags during cooldown. */
+function archiveCooldownSpeech(now: number): void {
+  const buffer = sttTranscriptBuffer.peek()
+  if (buffer.trim()) {
+    recordCooldownTranscript(buffer)
+    lastCooldownSpeechAt = now
+  } else if (sttUtteranceStartedAt.peek() !== null) {
+    lastCooldownSpeechAt = now
+  }
+  if (buffer || sttEndpointReached.peek() || sttUtteranceStartedAt.peek() !== null) {
+    batch(() => {
+      sttTranscriptBuffer.value = ''
+      sttEndpointReached.value = false
+      sttUtteranceStartedAt.value = null
+    })
+  }
+}
+
+function engageSttCooldown(now = Date.now()): void {
+  const sec = getAiChatSttCooldownSec(now)
+  if (sec <= 0) return
+  aiChatSttCooldownUntil.value = now + sec * 1000
+  archiveCooldownSpeech(now)
+}
+
 /** Record a skipped round so we don't loop on the same content. */
 function recordSkip(transcript: string, reason: string, frames: AiChatFrameThumb[], scene: string): void {
   recordConvHistory({ transcript, chat: `[跳过:${reason || '无'}]`, scene })
@@ -780,6 +845,11 @@ function isStale(decision: AiChatDecision, frames: readonly LabeledFrame[], text
 
 async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null): Promise<void> {
   if (inflight) return
+  if (reason === 'transcript' && isSttCoolingDown()) {
+    archiveCooldownSpeech(Date.now())
+    aiChatStatus.value = scheduledTimer ? 'waiting' : 'idle'
+    return
+  }
   const isCurrent = sessionGuard()
   // Snapshot + clear atomically; content landing during the await starts the next round.
   // Batched so the buffer effect can't see the cleared buffer with the endpoint still set and re-schedule.
@@ -832,6 +902,7 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
         { id: candidateId, transcript, decision, frames, stale: isStaleNow() },
       ].slice(-PENDING_CAP)
       recordConvHistory({ transcript, chat: `[候选:${decision.message}]`, scene: decision.scene, candidateId })
+      if (reason === 'transcript') engageSttCooldown()
       return
     }
     // Sends can wait in the queue behind STT and manual ones; the picture may cut away meanwhile.
@@ -856,6 +927,7 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
       frames,
       scene: decision.scene,
     })
+    if (reason === 'transcript' && ok) engageSttCooldown()
   } finally {
     // A run from a torn-down session leaves the mutex and status pill to the session that replaced it.
     if (isCurrent()) {
@@ -892,6 +964,7 @@ function handleSceneCut(event: SceneCutEvent): void {
   const within = (at: number | null, ms: number) => at !== null && now - at < ms
   // STT stamps speech on its first interim, before any final reaches the buffer.
   if (within(sttUtteranceStartedAt.value, VISUAL_SPEECH_GRACE_MS)) return
+  if (within(lastCooldownSpeechAt, VISUAL_SPEECH_GRACE_MS)) return
   if (within(aiChatLastGenAt.value, VISUAL_MIN_INTERVAL_MS)) return
   if (within(lastVisualTriggerAt, VISUAL_MIN_INTERVAL_MS)) return
   if (scheduleGeneration(DEBOUNCE_READY_MS, 'visual', { at: event.at, beforeAt: event.before?.at ?? null })) {
@@ -961,6 +1034,9 @@ export function startAiChatEngine(): void {
   sttEndpointReached.value = false
   sttUtteranceStartedAt.value = null
   lastSceneCutAt = null
+  lastCooldownSpeechAt = null
+  aiChatSttCooldownUntil.value = 0
+  cpmTracker.clear()
   // The history that saw the last upload is gone, so a new session starts with a fresh picture.
   lastUpload = null
 
@@ -970,12 +1046,27 @@ export function startAiChatEngine(): void {
       void activeLlmProvider.value
       aiChatVisionNote.value = ''
     }),
+    // Disabling cooldown mid-pause lifts it immediately rather than making the user wait it out.
+    effect(() => {
+      if (!aiChatSttCooldownAuto.value && aiChatSttCooldownSec.value <= 0) {
+        aiChatSttCooldownUntil.value = 0
+      }
+    }),
     onSceneCut(handleSceneCut),
     subscribeDanmaku({
       onMessage: ev => {
         const text = ev.text.trim()
-        // Drop our own echoes, Copy Ninja group copies, and emotes (display names, not textual context).
-        if (!text || isLikelySelfEcho(text) || (ev.uid && isCopyNinjaMember(ev.uid)) || ev.isEmote) return
+        // Drop our own echoes and Copy Ninja group copies before tracking room velocity.
+        if (
+          (!text && !ev.emoticonUnique) ||
+          (text && isLikelySelfEcho(text)) ||
+          (ev.uid && isCopyNinjaMember(ev.uid))
+        ) {
+          return
+        }
+        cpmTracker.record(Date.now())
+        // Emotes count toward room velocity but carry only display names, not textual context.
+        if (!text || ev.isEmote) return
         viewerBuffer.push({ uname: ev.uname, text })
         const window = viewerWindow()
         while (viewerBuffer.length > window) viewerBuffer.shift()
@@ -993,6 +1084,11 @@ export function startAiChatEngine(): void {
       const buffer = sttTranscriptBuffer.value
       const endpoint = sttEndpointReached.value
       if ((!buffer.trim() && !endpoint) || inflight) return
+      const now = Date.now()
+      if (isSttCoolingDown(now)) {
+        archiveCooldownSpeech(now)
+        return
+      }
       const ready = endpoint || SENTENCE_END_REGEX.test(buffer.trim()) || buffer.length > READY_BUFFER_LEN
       scheduleGeneration(ready ? DEBOUNCE_READY_MS : DEBOUNCE_FALLBACK_MS, 'transcript')
     })
@@ -1010,5 +1106,8 @@ export function stopAiChatEngine(): void {
   pendingCandidates.value = []
   for (const dispose of teardown.splice(0)) dispose()
   clearScheduled()
+  aiChatSttCooldownUntil.value = 0
+  lastCooldownSpeechAt = null
+  cpmTracker.clear()
   aiChatStatus.value = 'disabled'
 }
