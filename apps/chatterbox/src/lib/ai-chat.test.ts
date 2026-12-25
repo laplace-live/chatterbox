@@ -1369,9 +1369,19 @@ describe('AI 融入 STT cooldown', () => {
     await h.say('嗯嗯')
     expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
 
-    // Review candidate engages cooldown.
+    // Stale review candidate does not engage cooldown.
+    h.settings.visionEnabled.value = true
+    h.fakes.current = frame(10_000, 0)
+    h.fakes.latestSample = { at: 11_000, luma: new Uint8Array(LUMA_WIDTH * LUMA_HEIGHT).fill(200) }
+    h.replies.push(reply({ message: '刚刚那个画面', uses_scene: true }))
+    await h.say('看画面')
+    expect(h.engine.pendingCandidates.value.at(-1)?.stale).toBe(true)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
+    h.settings.visionEnabled.value = false
+
+    // Fresh review candidate engages cooldown.
     await h.say('讲个笑话')
-    expect(h.engine.pendingCandidates.value).toHaveLength(1)
+    expect(h.engine.pendingCandidates.value).toHaveLength(2)
     expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
 
     // Failed auto-send does not engage cooldown.
@@ -1412,6 +1422,7 @@ describe('AI 融入 STT cooldown', () => {
     expect(prompt).toContain('末尾关键话题')
     expect(prompt).not.toContain('生成中说的前半句')
     // Context-only cooldown entry must not fabricate a [你已发送] or [跳过] line.
+    expect(prompt).not.toContain('末尾关键话题\n[你已发送]')
     expect(prompt).not.toContain('[跳过:')
   })
 

@@ -897,12 +897,13 @@ async function runGeneration(reason: TriggerReason, cut: CutTimes | null = null)
     if (!aiChatAutoSend.value) {
       // Review mode: the `[候选]` marker keeps the LLM from re-proposing before the user acts.
       const candidateId = nextEntryId++
+      const stale = isStaleNow()
       pendingCandidates.value = [
         ...pendingCandidates.value,
-        { id: candidateId, transcript, decision, frames, stale: isStaleNow() },
+        { id: candidateId, transcript, decision, frames, stale },
       ].slice(-PENDING_CAP)
       recordConvHistory({ transcript, chat: `[候选:${decision.message}]`, scene: decision.scene, candidateId })
-      if (reason === 'transcript') engageSttCooldown()
+      if (reason === 'transcript' && !stale) engageSttCooldown()
       return
     }
     // Sends can wait in the queue behind STT and manual ones; the picture may cut away meanwhile.
