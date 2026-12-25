@@ -273,6 +273,8 @@ export const aiChatMaxMessageLength = gmSignal('aiChatMaxMessageLength', 40)
 export const aiChatViewerWindow = gmSignal('aiChatViewerWindow', 50)
 export const aiChatViewerInterval = gmSignal('aiChatViewerInterval', 10)
 export const aiChatTemperature = gmSignal('aiChatTemperature', 0.7)
+export const aiChatSttCooldownSec = gmSignal('aiChatSttCooldownSec', 0)
+export const aiChatSttCooldownAuto = gmSignal('aiChatSttCooldownAuto', false)
 
 /** How player frames reach AI 融入: as images (`direct`) or as notes from a caption model (`caption`). */
 export type VisionMode = 'direct' | 'caption'

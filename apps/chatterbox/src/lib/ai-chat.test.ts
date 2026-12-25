@@ -9,6 +9,7 @@ import type { LumaSample, RecentClip, SceneCutEvent, SceneNote, VisionAvailabili
 
 import { loadWithFakeGm } from '../testing/fake-gm'
 import { loadWithMocks } from '../testing/load-with-mocks'
+import * as chatRate from './chat-rate'
 import * as constants from './const'
 import { errorMessage, isRecord, parseEmbeddedJson } from './utils'
 import { describeAvailability } from './vision/availability'
@@ -99,6 +100,8 @@ async function createHarness() {
     aiChatAutoSend: signal(false),
     aiChatContextMaxChars: signal(2000),
     aiChatMaxMessageLength: signal(100),
+    aiChatSttCooldownAuto: signal(false),
+    aiChatSttCooldownSec: signal(0),
     aiChatTemperature: signal(1),
     aiChatViewerInterval: signal(1),
     aiChatViewerWindow: signal(10),
@@ -169,6 +172,7 @@ async function createHarness() {
   const dependencies = {
     '@preact/signals': signals,
     './api': { ensureRoomId: async () => 42, getCsrfToken: () => 'csrf' },
+    './chat-rate': chatRate,
     './const': constants,
     './copy-ninja/settings': { isCopyNinjaMember: () => false },
     './danmaku-stream': {
@@ -239,7 +243,7 @@ async function createHarness() {
     await flush()
   }
 
-  function message(text = '好耶') {
+  function message(text = '好耶', extra: Partial<DanmakuEvent> = {}) {
     subscriber?.onMessage?.({
       text,
       uid: 'viewer',
@@ -249,6 +253,7 @@ async function createHarness() {
       isEmote: false,
       emoticonUnique: null,
       ct: null,
+      ...extra,
     })
   }
 
@@ -1326,5 +1331,189 @@ describe('AI chat stream vision', () => {
     h.fakes.current = frame(15_000, 0)
     await h.say('画完了')
     expect(userText(h.call())).toContain('\n[画面]: 主播在画画\n[主播]: 看我画的\n[你已发送]: [候选:好看]\n')
+  })
+})
+
+describe('AI 融入 STT cooldown', () => {
+  test('fixed cooldown pauses STT after a sent reply and resumes once expired', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownSec.value = 15
+
+    await h.say('第一句')
+    expect(h.chatCompletion).toHaveBeenCalledTimes(1)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(25_000)
+
+    // Mid-cooldown STT does not schedule a generation.
+    h.advance(5_000)
+    h.settings.sttTranscriptBuffer.value = '冷却中说的话'
+    h.settings.sttEndpointReached.value = true
+    expect(h.pendingDelays()).toEqual([])
+    expect(h.settings.sttTranscriptBuffer.value).toBe('')
+    expect(h.settings.sttEndpointReached.value).toBe(false)
+
+    // Once cooldown expires, fresh speech triggers at the normal 500 ms debounce.
+    h.advance(10_000)
+    await h.say('冷却后新的一句')
+    expect(h.chatCompletion).toHaveBeenCalledTimes(2)
+    expect(userText(h.call())).toContain('[主播]: 冷却中说的话')
+    expect(userText(h.call())).toContain('冷却后新的一句')
+  })
+
+  test('review mode engages cooldown on candidate creation, while skips and failed sends do not', async () => {
+    const h = await createHarness()
+    h.settings.aiChatSttCooldownSec.value = 20
+
+    // Skip does not engage cooldown.
+    h.replies.push(reply({ send: false, message: '', reason: '没什么好说' }))
+    await h.say('嗯嗯')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
+
+    // Stale review candidate does not engage cooldown.
+    h.settings.visionEnabled.value = true
+    h.fakes.current = frame(10_000, 0)
+    h.fakes.latestSample = { at: 11_000, luma: new Uint8Array(LUMA_WIDTH * LUMA_HEIGHT).fill(200) }
+    h.replies.push(reply({ message: '刚刚那个画面', uses_scene: true }))
+    await h.say('看画面')
+    expect(h.engine.pendingCandidates.value.at(-1)?.stale).toBe(true)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
+    h.settings.visionEnabled.value = false
+
+    // Fresh review candidate engages cooldown.
+    await h.say('讲个笑话')
+    expect(h.engine.pendingCandidates.value).toHaveLength(2)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
+
+    // Failed auto-send does not engage cooldown.
+    h.advance(20_000)
+    h.settings.aiChatAutoSend.value = true
+    h.enqueue.mockResolvedValueOnce({ success: false, message: '好耶', isEmoticon: false })
+    await h.say('这句发失败')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
+  })
+
+  test('inflight and cooldown STT speech are merged into a capped context-only [主播] tail', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatContextMaxChars.value = 400
+    h.settings.aiChatSttCooldownSec.value = 20
+
+    const pending = h.deferSend()
+    h.settings.sttTranscriptBuffer.value = '触发句'
+    h.settings.sttEndpointReached.value = true
+    const runPromise = h.fire(500)
+    await flush()
+    // Speech arriving while inflight must be archived when cooldown engages rather than staying stuck.
+    h.settings.sttTranscriptBuffer.value = '生成中说的前半句，'
+    h.settings.sttEndpointReached.value = true
+    pending.resolve({ success: true, message: '好耶', isEmoticon: false })
+    await runPromise
+
+    expect(h.settings.sttTranscriptBuffer.value).toBe('')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
+
+    h.advance(5_000)
+    h.settings.sttTranscriptBuffer.value = `${'长'.repeat(120)}末尾关键话题`
+    h.settings.sttEndpointReached.value = true
+
+    h.advance(15_000)
+    await h.say('笑死我了')
+    const prompt = userText(h.call())
+    expect(prompt).toContain('末尾关键话题')
+    expect(prompt).not.toContain('生成中说的前半句')
+    // Context-only cooldown entry must not fabricate a [你已发送] or [跳过] line.
+    expect(prompt).not.toContain('末尾关键话题\n[你已发送]')
+    expect(prompt).not.toContain('[跳过:')
+  })
+
+  test('viewer danmaku trigger and manual triggerNow bypass STT cooldown, and viewer sends do not start it', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownSec.value = 30
+    h.settings.aiChatViewerInterval.value = 2
+
+    // Viewer-only send does not trigger STT cooldown.
+    h.message('观众一')
+    h.message('观众二')
+    await h.fire(3_000)
+    expect(h.chatCompletion).toHaveBeenCalledTimes(1)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
+
+    // STT send engages cooldown, yet viewer trigger and manual triggerNow still work.
+    await h.say('主播开口了')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(40_000)
+
+    h.advance(2_000)
+    h.message('观众三')
+    h.message('观众四')
+    expect(h.pendingDelays()).toEqual([3_000])
+    await h.fire(3_000)
+    expect(h.chatCompletion).toHaveBeenCalledTimes(3)
+
+    await h.triggerNow()
+    expect(h.chatCompletion).toHaveBeenCalledTimes(4)
+  })
+
+  test('auto cooldown derives duration from room CPM (including emotes) and clamps to 5-60 s', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownAuto.value = true
+    h.settings.aiChatViewerInterval.value = 100
+
+    // Quiet room (0 CPM) → 60 s ceiling.
+    expect(h.engine.getAiChatSttCooldownSec()).toBe(60)
+    await h.say('冷清房间')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(70_000)
+
+    // Busy room with emotes: 10 messages over 20 s → 30 CPM → 300 / 30 = 10 s.
+    h.advance(60_000)
+    for (let i = 0; i < 10; i++) {
+      h.message(i % 2 === 0 ? '哈哈' : '[热词]', {
+        isEmote: i % 2 === 1,
+        emoticonUnique: i % 2 === 1 ? 'emote_1' : null,
+      })
+      if (i < 9) h.advance(2_000)
+    }
+    h.advance(2_000)
+    expect(h.engine.getAiChatSttCooldownSec()).toBe(10)
+    await h.say('热闹房间')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(100_000)
+  })
+
+  test('disabling cooldown lifts an active pause immediately', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownSec.value = 30
+
+    await h.say('先发一句')
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(40_000)
+
+    h.settings.aiChatSttCooldownSec.value = 0
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(0)
+
+    await h.say('立刻能发第二句')
+    expect(h.chatCompletion).toHaveBeenCalledTimes(2)
+  })
+
+  test('active speech archived during a long (>60 s) cooldown prevents false silence scene-cut triggers', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownSec.value = 120
+    h.settings.visionEnabled.value = true
+    h.settings.visionVisualTrigger.value = true
+
+    await h.say('开场')
+    h.advance(65_000)
+    h.settings.sttTranscriptBuffer.value = '我还在说话'
+    h.settings.sttEndpointReached.value = true
+
+    const now = h.advance(3_000)
+    const event: SceneCutEvent = { at: now, before: frame(now - 2_000, 0), after: frame(now, 200) }
+    h.cut(event)
+    expect(h.pendingDelays()).toEqual([])
+
+    h.advance(8_000)
+    h.cut(event)
+    expect(h.pendingDelays()).toEqual([500])
   })
 })
