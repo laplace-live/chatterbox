@@ -1379,6 +1379,7 @@ describe('AI chat stream vision', () => {
     expect(h.call(1)).toMatchObject({ base: 'https://text.test/v1', model: 'text-only-model' })
     expect(typeof h.call(1).messages[1].content).toBe('string')
     expect(h.call(2)).toMatchObject({ base: 'https://vision.test/v1', model: 'vision-backup-model' })
-    expect(Array.isArray(h.call(2).messages[1].content)).toBe(true)
+    const thirdContent = h.call(2).messages[1].content
+    expect(Array.isArray(thirdContent) && thirdContent.some(part => part.type === 'image_url')).toBe(true)
   })
 })

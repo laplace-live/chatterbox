@@ -288,6 +288,29 @@ describe('LLM fallback list', () => {
     expect(activeModel.value).toBe('model-a')
   })
 
+  test('unchecking the active fallback clears the pointer and does not silently revive it if re-added', async () => {
+    const { tasks, llmFallbackModels } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async opts => {
+        if (opts.model === 'model-a') throw new Error('HTTP 429 Too Many Requests')
+        return 'ok'
+      },
+    })
+
+    await tasks.polishWithLlm('autoBlend', '切换')
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-b' })
+
+    llmFallbackModels.value = []
+    expect(tasks.llmFallbackActive.value).toBeNull()
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
+
+    // Re-adding the same model later must stay on primary until a new quota error occurs.
+    llmFallbackModels.value = [{ providerId: 'p2', model: 'model-b' }]
+    expect(tasks.llmFallbackActive.value).toBeNull()
+    expect(tasks.resolveEffectiveLlmProvider(provider).model).toBe('model-a')
+  })
+
   test('pruneLlmFallbackModels drops models missing from a refreshed provider list only', async () => {
     const store = await loadWithFakeGm<typeof import('./store')>(new URL('./store.ts', import.meta.url))
     store.toggleLlmFallbackModel('p1', 'kept')

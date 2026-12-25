@@ -99,8 +99,15 @@ let lastPrimaryKey: string | null = null
 effect(() => {
   const enabled = llmFallbackEnabled.value
   const primary = activeLlmProvider.value
+  const providers = llmProviders.value
+  const entries = llmFallbackModels.value
   const key = primary ? `${primary.id}:${primary.model.trim()}` : ''
-  if (!enabled || (lastPrimaryKey !== null && key !== lastPrimaryKey)) {
+  const active = llmFallbackActive.peek()
+  const activeRemoved =
+    active !== null &&
+    (!providers.some(p => p.id === active.providerId) ||
+      !entries.some(item => item.providerId === active.providerId && item.model.trim() === active.model))
+  if (!enabled || (lastPrimaryKey !== null && key !== lastPrimaryKey) || activeRemoved) {
     fallbackEpoch++
     llmFallbackActive.value = null
   }
