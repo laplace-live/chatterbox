@@ -125,6 +125,8 @@ export const giftTabSortByPrice = gmSignal('giftTabSortByPrice', false)
 export const giftTabGiftFilterByPrice = gmSignal('giftTabGiftFilterByPrice', 0)
 /** 礼物 tab: mark a 醒目留言 read once its relay has posted all of it. */
 export const giftTabAutoMarkRead = gmSignal('giftTabAutoMarkRead', true)
+/** 礼物 tab: record incoming paid events into IndexedDB. */
+export const giftTabRecordEnabled = gmSignal('giftTabRecordEnabled', true, { syncTabs: true })
 export const dialogOpen = gmSignal('dialogOpen', false)
 
 // Per-section open state for the Settings tab accordions; default closed.

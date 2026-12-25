@@ -27,7 +27,7 @@ import {
 import { onLiveMessage } from './live-messages'
 import { appendLog } from './log'
 import { relayText } from './relay-send'
-import { cachedRoomId, giftTabAutoMarkRead } from './store'
+import { cachedRoomId, giftTabAutoMarkRead, giftTabRecordEnabled } from './store'
 import { errorMessage, isRecord } from './utils'
 
 const LOG_LABEL = '醒目留言'
@@ -233,6 +233,7 @@ function onPeerMessage(event: MessageEvent): void {
 
 // Runs inside B站's JSON.parse: read the payload now (B站 renders the same object), defer the rest.
 function capture<M extends object>(msg: M, parse: Parse<M>): void {
+  if (!giftTabRecordEnabled.peek()) return
   const events = liveEventsFromMessage(msg, parse, cachedRoomId.peek())
   if (events.length === 0) return
   queueMicrotask(() => {
