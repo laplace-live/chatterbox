@@ -94,16 +94,23 @@ export function isLlmReady(feature: LlmPromptFeature): boolean {
 /** Session-only fallback pointer when quota exhaustion switched away from the primary selection; null on primary. */
 export const llmFallbackActive = signal<LlmModelRef | null>(null)
 
+let fallbackEpoch = 0
 let lastPrimaryKey: string | null = null
 effect(() => {
   const enabled = llmFallbackEnabled.value
   const primary = activeLlmProvider.value
   const key = primary ? `${primary.id}:${primary.model.trim()}` : ''
   if (!enabled || (lastPrimaryKey !== null && key !== lastPrimaryKey)) {
+    fallbackEpoch++
     llmFallbackActive.value = null
   }
   lastPrimaryKey = key
 })
+
+/** Current fallback session epoch; increments on reset, disable, or primary change so stale requests cannot write back. */
+export function getLlmFallbackEpoch(): number {
+  return fallbackEpoch
+}
 
 /** Display info for the active session fallback target, or null when using the primary selection. */
 export const activeLlmFallbackInfo = computed<{ providerName: string; model: string } | null>(() => {
@@ -117,6 +124,7 @@ export const activeLlmFallbackInfo = computed<{ providerName: string; model: str
 
 /** Reset the session fallback pointer so the next request starts from the configured primary model again. */
 export function resetLlmFallback(): void {
+  fallbackEpoch++
   if (llmFallbackActive.peek() === null) return
   llmFallbackActive.value = null
   appendLog('🔄 [LLM] 已重置备用模型切换，恢复使用当前所选模型')
@@ -131,7 +139,7 @@ function isCallableProfile(provider: LlmProviderProfile, model: string): boolean
 }
 
 /** Ordered deduplicated candidate list: primary model first, followed by checked cross-provider fallbacks. */
-function buildFallbackQueue(primary: LlmProviderProfile): LlmProviderProfile[] {
+function buildFallbackQueue(primary: LlmProviderProfile, reactive: boolean): LlmProviderProfile[] {
   const queue: LlmProviderProfile[] = []
   const seen = new Set<string>()
   const push = (provider: LlmProviderProfile, rawModel: string) => {
@@ -143,9 +151,11 @@ function buildFallbackQueue(primary: LlmProviderProfile): LlmProviderProfile[] {
     queue.push(model === provider.model ? provider : { ...provider, model })
   }
   push(primary, primary.model)
-  if (llmFallbackEnabled.peek()) {
-    const providers = llmProviders.peek()
-    for (const entry of llmFallbackModels.peek()) {
+  const enabled = reactive ? llmFallbackEnabled.value : llmFallbackEnabled.peek()
+  if (enabled) {
+    const providers = reactive ? llmProviders.value : llmProviders.peek()
+    const entries = reactive ? llmFallbackModels.value : llmFallbackModels.peek()
+    for (const entry of entries) {
       const provider = providers.find(p => p.id === entry.providerId)
       if (provider) push(provider, entry.model)
     }
@@ -153,35 +163,38 @@ function buildFallbackQueue(primary: LlmProviderProfile): LlmProviderProfile[] {
   return queue
 }
 
-/** Provider/model this request should start on: the remembered session fallback if still valid, else `primary`. */
+/** Provider/model this request should start on: the remembered session fallback if still valid, else `primary`. Reactive for UI callers. */
 export function resolveEffectiveLlmProvider(primary: LlmProviderProfile): LlmProviderProfile {
-  if (!llmFallbackEnabled.peek()) return primary
-  const active = llmFallbackActive.peek()
+  if (!llmFallbackEnabled.value) return primary
+  const active = llmFallbackActive.value
   if (!active) return primary
-  const queue = buildFallbackQueue(primary)
-  const hit = queue.find(item => item.id === active.providerId && item.model === active.model)
-  if (hit) return hit
-  llmFallbackActive.value = null
-  return queue[0] ?? primary
+  const queue = buildFallbackQueue(primary, true)
+  return queue.find(item => item.id === active.providerId && item.model === active.model) ?? queue[0] ?? primary
 }
 
-/** Step to the next untried model in the fallback list after a quota error, remembering it for the session. */
+/** Step to the next untried model in the fallback list after a quota error, remembering it for the session without moving backward or outliving `epoch`. */
 export function advanceLlmFallback(
   primary: LlmProviderProfile,
   current: LlmProviderProfile,
-  tried: ReadonlySet<string>
+  tried: ReadonlySet<string>,
+  epoch: number = fallbackEpoch
 ): LlmProviderProfile | null {
-  if (!llmFallbackEnabled.peek()) return null
-  const queue = buildFallbackQueue(primary)
+  if (epoch !== fallbackEpoch || !llmFallbackEnabled.peek()) return null
+  const queue = buildFallbackQueue(primary, false)
   const currentIdx = queue.findIndex(item => targetKey(item) === targetKey(current))
-  const start = currentIdx === -1 ? 0 : currentIdx + 1
+  const active = llmFallbackActive.peek()
+  const activeIdx = active ? queue.findIndex(item => item.id === active.providerId && item.model === active.model) : -1
+  // Never move the shared pointer backward when an overlapping older request fails late.
+  const start = Math.max(currentIdx === -1 ? 0 : currentIdx + 1, activeIdx)
   for (let i = start; i < queue.length; i++) {
     const next = queue[i]
     if (tried.has(targetKey(next))) continue
-    llmFallbackActive.value = { providerId: next.id, model: next.model }
-    appendLog(
-      `🔄 [LLM] ${current.name || '未命名'} / ${current.model} 额度不足，已切换至 ${next.name || '未命名'} / ${next.model}`
-    )
+    if (i > activeIdx) {
+      llmFallbackActive.value = { providerId: next.id, model: next.model }
+      appendLog(
+        `🔄 [LLM] ${current.name || '未命名'} / ${current.model} 额度不足，已切换至 ${next.name || '未命名'} / ${next.model}`
+      )
+    }
     return next
   }
   if (queue.length > 1) appendLog('⚠️ [LLM] 备用模型列表已全部尝试，仍触发额度限制')
@@ -221,6 +234,7 @@ export async function polishWithLlm(
     { role: 'user' as const, content: trimmedUser },
   ]
 
+  const epoch = getLlmFallbackEpoch()
   let target = resolveEffectiveLlmProvider(primary)
   const tried = new Set<string>()
   while (true) {
@@ -236,7 +250,7 @@ export async function polishWithLlm(
       return dequote(response.trim())
     } catch (err) {
       if (opts.signal?.aborted || !isQuotaExhaustedError(err)) throw err
-      const next = advanceLlmFallback(primary, target, tried)
+      const next = advanceLlmFallback(primary, target, tried, epoch)
       if (!next) throw err
       target = next
     }

@@ -230,6 +230,14 @@ export function toggleLlmFallbackModel(providerId: string, model: string): void 
     : [...list, { providerId, model }]
 }
 
+/** Drop fallback entries for `providerId` whose model id is no longer in `validModels`. */
+export function pruneLlmFallbackModels(providerId: string, validModels: readonly string[]): void {
+  const valid = new Set(validModels)
+  const list = llmFallbackModels.value
+  const next = list.filter(item => item.providerId !== providerId || valid.has(item.model))
+  if (next.length !== list.length) llmFallbackModels.value = next
+}
+
 /** Append a blank provider profile and make it active. */
 export function addLlmProvider(): void {
   const profile: LlmProviderProfile = {

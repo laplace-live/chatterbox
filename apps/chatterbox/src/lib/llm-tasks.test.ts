@@ -201,4 +201,102 @@ describe('LLM fallback list', () => {
     llmFallbackEnabled.value = false
     expect(tasks.activeLlmFallbackInfo.value).toBeNull()
   })
+
+  test('a late failure from an older request cannot undo a reset or primary model change', async () => {
+    let rejectOld!: (err: Error) => void
+    let call = 0
+    const { tasks, activeLlmProvider } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: () => {
+        call++
+        if (call === 1) {
+          return new Promise<string>((_resolve, reject) => {
+            rejectOld = reject
+          })
+        }
+        return Promise.resolve('ok')
+      },
+    })
+
+    const oldReq = tasks.polishWithLlm('autoBlend', '旧请求')
+    activeLlmProvider.value = { ...provider, model: 'model-new' }
+    rejectOld(new Error('HTTP 429 Too Many Requests'))
+    await expect(oldReq).rejects.toThrow('HTTP 429')
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
+
+    // Same guard for an explicit manual reset while a request is in flight.
+    call = 0
+    const oldReq2 = tasks.polishWithLlm('autoBlend', '旧请求2')
+    tasks.resetLlmFallback()
+    rejectOld(new Error('HTTP 429 Too Many Requests'))
+    await expect(oldReq2).rejects.toThrow('HTTP 429')
+    expect(tasks.activeLlmFallbackInfo.value).toBeNull()
+  })
+
+  test('overlapping failures never move the shared fallback pointer backward', async () => {
+    let rejectSlowA!: (err: Error) => void
+    let slowStarted = false
+    const calls: string[] = []
+    const { tasks } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [
+        { providerId: 'p2', model: 'model-b' },
+        { providerId: 'p2', model: 'model-c' },
+      ],
+      completeImpl: opts => {
+        calls.push(opts.model)
+        if (opts.model === 'model-a' && !slowStarted) {
+          slowStarted = true
+          return new Promise<string>((_resolve, reject) => {
+            rejectSlowA = reject
+          })
+        }
+        if (opts.model === 'model-a' || opts.model === 'model-b') {
+          return Promise.reject(new Error('HTTP 429 Too Many Requests'))
+        }
+        return Promise.resolve('from-c')
+      },
+    })
+
+    // First request stalls on A; second request exhausts A and B and lands on C.
+    const slowReq = tasks.polishWithLlm('autoBlend', '慢请求')
+    expect(await tasks.polishWithLlm('autoBlend', '快请求')).toBe('from-c')
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-c' })
+
+    // Delayed 429 on A jumps straight to C instead of rolling the shared pointer back to B.
+    rejectSlowA(new Error('HTTP 429 Too Many Requests'))
+    expect(await slowReq).toBe('from-c')
+    expect(tasks.activeLlmFallbackInfo.value).toEqual({ providerName: 'Provider B', model: 'model-c' })
+    expect(calls).toEqual(['model-a', 'model-a', 'model-b', 'model-c', 'model-c'])
+  })
+
+  test('resolveEffectiveLlmProvider reacts to fallback changes inside computed subscribers', async () => {
+    const { tasks } = await loadLlmTasks({
+      fallbackEnabled: true,
+      fallbackModels: [{ providerId: 'p2', model: 'model-b' }],
+      completeImpl: async opts => {
+        if (opts.model === 'model-a') throw new Error('HTTP 429 Too Many Requests')
+        return 'ok'
+      },
+    })
+    const activeModel = computed(() => tasks.resolveEffectiveLlmProvider(provider).model)
+    expect(activeModel.value).toBe('model-a')
+    await tasks.polishWithLlm('autoBlend', '触发切换')
+    expect(activeModel.value).toBe('model-b')
+    tasks.resetLlmFallback()
+    expect(activeModel.value).toBe('model-a')
+  })
+
+  test('pruneLlmFallbackModels drops models missing from a refreshed provider list only', async () => {
+    const store = await loadWithFakeGm<typeof import('./store')>(new URL('./store.ts', import.meta.url))
+    store.toggleLlmFallbackModel('p1', 'kept')
+    store.toggleLlmFallbackModel('p1', 'removed')
+    store.toggleLlmFallbackModel('p2', 'other')
+    store.pruneLlmFallbackModels('p1', ['kept', 'brand-new'])
+    expect(store.llmFallbackModels.value).toEqual([
+      { providerId: 'p1', model: 'kept' },
+      { providerId: 'p2', model: 'other' },
+    ])
+  })
 })

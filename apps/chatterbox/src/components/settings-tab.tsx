@@ -62,6 +62,7 @@ import {
   localGlobalRules,
   localRoomRules,
   optimizeLayout,
+  pruneLlmFallbackModels,
   remoteKeywords,
   remoteKeywordsLastSync,
   remoteRulesEnabled,
@@ -689,6 +690,10 @@ function LlmProviderSettings() {
         return
       }
       updateLlmProvider(p.id, { models: ids })
+      pruneLlmFallbackModels(
+        p.id,
+        ids.map(m => m.id)
+      )
       // Keep a now-missing selected id (don't auto-clobber); rendered as a stale sentinel.
       fetchStatus.value = `已获取 ${ids.length} 个模型`
       fetchStatusColor.value = '#36a185'
@@ -835,7 +840,7 @@ function LlmProviderSettings() {
               missingLabel={v => `${v}（已保存，不在当前列表中）`}
               renderLeading={
                 fallbackEnabled
-                  ? opt => {
+                  ? (opt, activate) => {
                       const checked = fallbackList.some(
                         item => item.providerId === provider.id && item.model === opt.value
                       )
@@ -846,6 +851,8 @@ function LlmProviderSettings() {
                           aria-label={`将 ${opt.value} 加入备用模型`}
                           title={checked ? '移出备用模型列表' : '加入备用模型列表'}
                           class='m-0 cursor-pointer accent-brand'
+                          onMouseEnter={activate}
+                          onFocus={activate}
                           onChange={() => toggleLlmFallbackModel(provider.id, opt.value)}
                         />
                       )

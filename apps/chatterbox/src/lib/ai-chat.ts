@@ -21,6 +21,7 @@ import {
 import {
   advanceLlmFallback,
   getActiveLlmPrompt,
+  getLlmFallbackEpoch,
   isLlmReady,
   llmFallbackActive,
   resolveEffectiveLlmProvider,
@@ -429,6 +430,7 @@ interface AiChatConfig {
   systemPrompt: string
   primaryProvider: LlmProviderProfile
   provider: LlmProviderProfile
+  fallbackEpoch: number
 }
 
 /** Active prompt and provider, or null (logged) when AI 融入 can't call the LLM. */
@@ -443,7 +445,12 @@ function readAiChatConfig(): AiChatConfig | null {
     appendLog('⚠️ [AI 融入] LLM 配置不完整，请检查「设置 → LLM 设置」')
     return null
   }
-  return { systemPrompt, primaryProvider, provider: resolveEffectiveLlmProvider(primaryProvider) }
+  return {
+    systemPrompt,
+    primaryProvider,
+    provider: resolveEffectiveLlmProvider(primaryProvider),
+    fallbackEpoch: getLlmFallbackEpoch(),
+  }
 }
 
 /** Whether `provider`'s model, trimmed as requests send it, is cached as not taking images. */
@@ -604,7 +611,7 @@ async function callAiChatLlm(
   reason: TriggerReason,
   vision: GatheredVision
 ): Promise<AiChatCallResult | null> {
-  const { systemPrompt, primaryProvider } = config
+  const { systemPrompt, primaryProvider, fallbackEpoch } = config
   let provider = config.provider
   const maxLen = Math.max(1, aiChatMaxMessageLength.value)
   const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-viewerWindow()))
@@ -666,18 +673,22 @@ async function callAiChatLlm(
         return { decision, frames: withMedia ? attachedFrames(vision, clip) : [] }
       } catch (err) {
         if (!controller.signal.aborted && isQuotaExhaustedError(err)) {
-          const next = advanceLlmFallback(primaryProvider, provider, tried)
+          const next = advanceLlmFallback(primaryProvider, provider, tried, fallbackEpoch)
           if (next) {
             provider = next
             modeKey = `${provider.id}:${provider.apiBase}`
             rfMode = responseFormatModes.get(modeKey) ?? 'json_schema'
+            // Recompute media from `vision` so a text-only intermediate fallback doesn't strip frames from a later vision model.
             const downgrade = mediaDowngrades.get(mediaKey(provider))
-            if (media.length > 0 && (providerRejectsImages(provider) || downgrade === 'none')) {
-              media = []
+            if (!visionEnabled.value || providerRejectsImages(provider) || downgrade === 'none') {
               clip = false
-            } else if (clip && downgrade === 'frames') {
+              media = []
+            } else if (downgrade === 'frames') {
               clip = false
               media = vision.frameParts
+            } else {
+              clip = vision.clipParts !== null
+              media = vision.clipParts ?? vision.frameParts
             }
             continue
           }
