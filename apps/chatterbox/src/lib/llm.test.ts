@@ -127,7 +127,7 @@ test('fetchLlmModels keeps non-empty architecture.input_modalities', async () =>
   ])
 })
 
-const { classifyMediaRejection, modelRejectsImages } = await load()
+const { classifyMediaRejection, isQuotaExhaustedError, modelRejectsImages } = await load()
 
 describe('classifyMediaRejection', () => {
   test.each([
@@ -191,4 +191,28 @@ test('modelRejectsImages only when the cached entry lists input modalities witho
     false,
     false,
   ])
+})
+
+describe('isQuotaExhaustedError', () => {
+  test.each([
+    ['HTTP 429 Too Many Requests', true],
+    ['HTTP 429 : rate limit exceeded', true],
+    ['HTTP 402 Payment Required: insufficient credits', true],
+    ['HTTP 403 Forbidden: {"error":{"code":"insufficient_quota"}}', true],
+    ['HTTP 400 Bad Request: {"error":{"status":"RESOURCE_EXHAUSTED"}}', true],
+    ['HTTP 403 Forbidden: account balance is zero', true],
+    ['HTTP 401 Unauthorized: invalid api key', false],
+    ['HTTP 400 Bad Request: image_url is not supported', false],
+    ['HTTP 400 Bad Request: response_format json_schema unsupported', false],
+    ['HTTP 500 Internal Server Error: quota check crashed', false],
+    ['网络请求失败：Failed to fetch', false],
+  ] as const)('%s → %s', (message, expected) => {
+    expect(isQuotaExhaustedError(new Error(message))).toBe(expected)
+  })
+
+  test('ignores AbortError and non-Error values', () => {
+    expect(isQuotaExhaustedError(new DOMException('aborted', 'AbortError'))).toBe(false)
+    expect(isQuotaExhaustedError('HTTP 429 Too Many Requests')).toBe(false)
+    expect(isQuotaExhaustedError(null)).toBe(false)
+  })
 })

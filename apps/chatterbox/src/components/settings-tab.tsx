@@ -10,6 +10,7 @@ import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD 
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
+import { activeLlmFallbackInfo, resetLlmFallback } from '../lib/llm-tasks'
 import { appendLog, maxLogLines } from '../lib/log'
 import { isRegexEntry, validateRegexEntry } from '../lib/message-blacklist'
 import { applySettingsFile, exportSettings, parseSettingsFile } from '../lib/settings-io'
@@ -49,6 +50,8 @@ import {
   llmActivePromptKanchi,
   llmActivePromptNormalSend,
   llmActiveProviderId,
+  llmFallbackEnabled,
+  llmFallbackModels,
   llmPromptsAiChat,
   llmPromptsAutoBlend,
   llmPromptsAutoSend,
@@ -59,6 +62,7 @@ import {
   localGlobalRules,
   localRoomRules,
   optimizeLayout,
+  pruneLlmFallbackModels,
   remoteKeywords,
   remoteKeywordsLastSync,
   remoteRulesEnabled,
@@ -73,6 +77,7 @@ import {
   settingsLogOpen,
   settingsRulesOpen,
   settingsUserNotesOpen,
+  toggleLlmFallbackModel,
   updateLlmProvider,
 } from '../lib/store'
 import { applyUserNotesFile, exportUserNotes, parseUserNotesFile, userNotes } from '../lib/user-notes'
@@ -663,6 +668,9 @@ function LlmProviderSettings() {
   const fetchStatusColor = useSignal('#666')
 
   const provider = activeLlmProvider.value
+  const fallbackEnabled = llmFallbackEnabled.value
+  const fallbackList = llmFallbackModels.value
+  const fallbackActive = activeLlmFallbackInfo.value
 
   const refreshModels = async () => {
     const p = activeLlmProvider.value
@@ -682,6 +690,10 @@ function LlmProviderSettings() {
         return
       }
       updateLlmProvider(p.id, { models: ids })
+      pruneLlmFallbackModels(
+        p.id,
+        ids.map(m => m.id)
+      )
       // Keep a now-missing selected id (don't auto-clobber); rendered as a stale sentinel.
       fetchStatus.value = `已获取 ${ids.length} 个模型`
       fetchStatusColor.value = '#36a185'
@@ -826,6 +838,27 @@ function LlmProviderSettings() {
               unloadedText='请点击「刷新」获取模型列表'
               // Surface a saved-but-missing id so the user sees it instead of a silent placeholder.
               missingLabel={v => `${v}（已保存，不在当前列表中）`}
+              renderLeading={
+                fallbackEnabled
+                  ? (opt, activate) => {
+                      const checked = fallbackList.some(
+                        item => item.providerId === provider.id && item.model === opt.value
+                      )
+                      return (
+                        <input
+                          type='checkbox'
+                          checked={checked}
+                          aria-label={`将 ${opt.value} 加入备用模型`}
+                          title={checked ? '移出备用模型列表' : '加入备用模型列表'}
+                          class='m-0 cursor-pointer accent-brand'
+                          onMouseEnter={activate}
+                          onFocus={activate}
+                          onChange={() => toggleLlmFallbackModel(provider.id, opt.value)}
+                        />
+                      )
+                    }
+                  : undefined
+              }
               renderItem={opt => (
                 <div class='flex flex-col gap-0.5'>
                   <span class={cn('break-all', opt.value === provider.model && 'font-bold')}>{opt.value}</span>
@@ -852,6 +885,28 @@ function LlmProviderSettings() {
             </Button>
           </div>
           {fetchStatus.value && <div style={{ color: fetchStatusColor.value }}>{fetchStatus.value}</div>}
+          <div class={ROW_CLASS}>
+            <Checkbox
+              id='llmFallbackEnabled'
+              bind={llmFallbackEnabled}
+              label={
+                fallbackList.length > 0
+                  ? `额度用尽时自动切换备用模型（已选 ${fallbackList.length} 个）`
+                  : '额度用尽时自动切换备用模型'
+              }
+              title='开启后可在各服务商的模型下拉框中勾选备用模型，跨服务商按勾选顺序自动切换'
+            />
+          </div>
+          {fallbackActive && (
+            <div class={`${ROW_CLASS} text-ga6`}>
+              <span class='min-w-0 flex-1 break-all'>
+                当前已切换至：{fallbackActive.providerName} / {fallbackActive.model}
+              </span>
+              <Button variant='outline' size='sm' onClick={resetLlmFallback}>
+                重置
+              </Button>
+            </div>
+          )}
         </>
       ) : (
         <div class={EMPTY_CLASS}>暂无服务商，点击「添加」创建配置</div>

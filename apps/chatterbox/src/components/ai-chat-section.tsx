@@ -20,7 +20,7 @@ import {
   TEXT_ONLY_MODEL_NOTE,
   triggerNow,
 } from '../lib/ai-chat'
-import { describeLlmGap } from '../lib/llm-tasks'
+import { activeLlmFallbackInfo, describeLlmGap, resetLlmFallback } from '../lib/llm-tasks'
 import {
   aiChatAutoSend,
   aiChatContextMaxChars,
@@ -261,6 +261,17 @@ export function AiChatSection() {
           )}
           {aiChatLastPromptTokens.value !== null && <Fact>输入 {aiChatLastPromptTokens.value} tokens</Fact>}
         </div>
+
+        {activeLlmFallbackInfo.value && (
+          <div class={`${ROW_CLASS} text-ga6`}>
+            <span class='min-w-0 flex-1 break-all'>
+              已自动切换至：{activeLlmFallbackInfo.value.providerName} / {activeLlmFallbackInfo.value.model}
+            </span>
+            <Button variant='outline' size='sm' onClick={resetLlmFallback}>
+              重置
+            </Button>
+          </div>
+        )}
 
         {/* Latest outcome inline — skips otherwise only live in the collapsed 最近决策 list. */}
         {lastEntry && (

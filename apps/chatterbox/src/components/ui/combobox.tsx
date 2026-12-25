@@ -36,6 +36,8 @@ export interface ComboboxProps<O extends ComboboxOption = ComboboxOption> {
   missingLabel?: (value: string) => string
   /** Custom rendering for each option row; defaults to a single-line `label ?? value`, bold when selected. */
   renderItem?: (option: O) => ComponentChildren
+  /** Optional leading control rendered beside the option button so interactive controls stay outside `<button>`. */
+  renderLeading?: (option: O, activate: () => void) => ComponentChildren
 
   disabled?: boolean
   className?: string
@@ -55,6 +57,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
   unloadedText,
   missingLabel,
   renderItem,
+  renderLeading,
   disabled,
   className,
   id,
@@ -67,6 +70,7 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
 
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
+  const contentBoxRef = useRef<HTMLDivElement>(null)
 
   // `searchText` wins entirely; else the value, plus the label when it differs.
   const haystack = (o: O) =>
@@ -109,6 +113,17 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
     item?.scrollIntoView({ block: 'nearest' })
   }, [highlight.value, open.value])
 
+  // When leading controls are tabbable, close once keyboard focus leaves the popover.
+  useEffect(() => {
+    if (!open.value || !renderLeading) return
+    const onFocusIn = (e: FocusEvent) => {
+      const box = contentBoxRef.current
+      if (box && !e.composedPath().includes(box)) open.value = false
+    }
+    document.addEventListener('focusin', onFocusIn)
+    return () => document.removeEventListener('focusin', onFocusIn)
+  }, [open.value, Boolean(renderLeading)])
+
   const select = (v: string) => {
     onChange(v)
     open.value = false
@@ -145,8 +160,8 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
       e.preventDefault()
       open.value = false
     } else if (e.key === 'Tab') {
-      // No preventDefault: let Tab move focus naturally; just close the popover.
-      open.value = false
+      // No preventDefault: let Tab move focus naturally; keep open on forward Tab when leading controls are tabbable.
+      if (!renderLeading || e.shiftKey) open.value = false
     }
   }
 
@@ -193,97 +208,131 @@ export function Combobox<O extends ComboboxOption = ComboboxOption>({
 
       {/* matchTriggerWidth stretches the dropdown to the trigger (content is position:fixed). */}
       <PopoverContent matchTriggerWidth>
-        <div class='p-1'>
-          <input
-            ref={inputRef}
-            type='text'
-            placeholder={searchPlaceholder}
-            value={query.value}
-            onInput={e => {
-              query.value = e.currentTarget.value
-            }}
-            onKeyDown={onInputKeyDown}
-            class={cn(
-              'box-border w-full',
-              'px-1 py-px',
-              'rounded border border-solid border-ga4',
-              'bg-bg1 text-inherit',
-              'min-h-5 leading-none outline-none',
-              'focus:border-brand'
+        <div ref={contentBoxRef}>
+          <div class='p-1'>
+            <input
+              ref={inputRef}
+              type='text'
+              placeholder={searchPlaceholder}
+              value={query.value}
+              onInput={e => {
+                query.value = e.currentTarget.value
+              }}
+              onKeyDown={onInputKeyDown}
+              class={cn(
+                'box-border w-full',
+                'px-1 py-px',
+                'rounded border border-solid border-ga4',
+                'bg-bg1 text-inherit',
+                'min-h-5 leading-none outline-none',
+                'focus:border-brand'
+              )}
+            />
+          </div>
+
+          <Separator />
+
+          <ScrollArea ref={listRef} role='listbox' className='max-h-50'>
+            {filtered.length === 0 && !showMissing ? (
+              <div class='px-2 py-1 text-ga5'>{options.length === 0 ? (unloadedText ?? emptyText) : emptyText}</div>
+            ) : (
+              filtered.map((opt, i) => {
+                const selected = opt.value === value
+                const active = i === highlight.value
+                const activate = () => {
+                  highlight.value = i
+                }
+                const body = (
+                  <>
+                    {/* min-w-0 lets inner content wrap inside the flex row instead of forcing the button wider. */}
+                    <div class='min-w-0 flex-1'>
+                      {renderItem ? (
+                        renderItem(opt)
+                      ) : (
+                        <span class={cn('block truncate', selected && 'font-bold')}>{opt.label ?? opt.value}</span>
+                      )}
+                    </div>
+                    <IconCheck
+                      size={12}
+                      aria-hidden='true'
+                      // invisible (not hidden) reserves the slot so rows don't shift as selection moves.
+                      class={cn('mt-0.5 shrink-0', !selected && 'invisible')}
+                    />
+                  </>
+                )
+                if (renderLeading) {
+                  return (
+                    <div
+                      key={opt.value}
+                      data-idx={i}
+                      class={cn(
+                        'box-border flex w-full items-start gap-1.5 px-2 py-1 leading-tight',
+                        active && 'bg-ga1s'
+                      )}
+                    >
+                      <div class='mt-0.5 shrink-0'>{renderLeading(opt, activate)}</div>
+                      <button
+                        type='button'
+                        role='option'
+                        aria-selected={selected}
+                        title={opt.label ?? opt.value}
+                        onMouseEnter={activate}
+                        onFocus={activate}
+                        onClick={() => select(opt.value)}
+                        class='flex min-w-0 flex-1 cursor-pointer items-start gap-2 border-none bg-transparent p-0 text-left leading-tight text-inherit'
+                      >
+                        {body}
+                      </button>
+                    </div>
+                  )
+                }
+                return (
+                  <button
+                    key={opt.value}
+                    type='button'
+                    role='option'
+                    aria-selected={selected}
+                    data-idx={i}
+                    title={opt.label ?? opt.value}
+                    onMouseEnter={activate}
+                    onClick={() => select(opt.value)}
+                    class={cn(
+                      'box-border w-full',
+                      'flex items-start gap-2',
+                      'px-2 py-1',
+                      'border-none bg-transparent',
+                      'text-left leading-tight text-inherit',
+                      'cursor-pointer',
+                      // Hover and keyboard share one `active` state so they never disagree.
+                      active && 'bg-ga1s'
+                    )}
+                  >
+                    {body}
+                  </button>
+                )
+              })
             )}
-          />
-        </div>
 
-        <Separator />
-
-        <ScrollArea ref={listRef} role='listbox' className='max-h-50'>
-          {filtered.length === 0 && !showMissing ? (
-            <div class='px-2 py-1 text-ga5'>{options.length === 0 ? (unloadedText ?? emptyText) : emptyText}</div>
-          ) : (
-            filtered.map((opt, i) => {
-              const selected = opt.value === value
-              const active = i === highlight.value
-              return (
-                <button
-                  key={opt.value}
-                  type='button'
-                  role='option'
-                  aria-selected={selected}
-                  data-idx={i}
-                  title={opt.label ?? opt.value}
-                  onMouseEnter={() => {
-                    highlight.value = i
-                  }}
-                  onClick={() => select(opt.value)}
+            {showMissing && (
+              <>
+                {/* Static informational row; role='option' deliberately dropped so it's not announced as selectable. */}
+                <Separator />
+                <div
+                  title={value}
                   class={cn(
                     'box-border w-full',
                     'flex items-start gap-2',
                     'px-2 py-1',
-                    'border-none bg-transparent',
-                    'text-left leading-tight text-inherit',
-                    'cursor-pointer',
-                    // Hover and keyboard share one `active` state so they never disagree.
-                    active && 'bg-ga1s'
+                    'text-left leading-tight text-ga6'
                   )}
                 >
-                  {/* min-w-0 lets inner content wrap inside the flex row instead of forcing the button wider. */}
-                  <div class='min-w-0 flex-1'>
-                    {renderItem ? (
-                      renderItem(opt)
-                    ) : (
-                      <span class={cn('block truncate', selected && 'font-bold')}>{opt.label ?? opt.value}</span>
-                    )}
-                  </div>
-                  <IconCheck
-                    size={12}
-                    aria-hidden='true'
-                    // invisible (not hidden) reserves the slot so rows don't shift as selection moves.
-                    class={cn('mt-0.5 shrink-0', !selected && 'invisible')}
-                  />
-                </button>
-              )
-            })
-          )}
-
-          {showMissing && (
-            <>
-              {/* Static informational row; role='option' deliberately dropped so it's not announced as selectable. */}
-              <Separator />
-              <div
-                title={value}
-                class={cn(
-                  'box-border w-full',
-                  'flex items-start gap-2',
-                  'px-2 py-1',
-                  'text-left leading-tight text-ga6'
-                )}
-              >
-                <span class='flex-1 break-all'>{missingLabel(value)}</span>
-                <IconCheck size={12} aria-hidden='true' class='mt-0.5 shrink-0' />
-              </div>
-            </>
-          )}
-        </ScrollArea>
+                  <span class='flex-1 break-all'>{missingLabel(value)}</span>
+                  <IconCheck size={12} aria-hidden='true' class='mt-0.5 shrink-0' />
+                </div>
+              </>
+            )}
+          </ScrollArea>
+        </div>
       </PopoverContent>
     </Popover>
   )
