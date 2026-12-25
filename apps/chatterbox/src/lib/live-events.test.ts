@@ -182,6 +182,7 @@ interface TabOptions {
   csrf?: string | null
   relay?: (text: string, options: RelayTextOptions) => RelayTextResult
   autoMarkRead?: boolean
+  recordEnabled?: boolean
   waitLoaded?: boolean
 }
 
@@ -192,6 +193,7 @@ async function loadLiveEvents({
   csrf = 'csrf',
   relay,
   autoMarkRead = true,
+  recordEnabled = true,
 }: TabOptions = {}) {
   const liveMessages = await loadWithMocks<typeof import('./live-messages')>(
     new URL('./live-messages.ts', import.meta.url),
@@ -201,6 +203,7 @@ async function loadLiveEvents({
   liveMessages.installLiveMessageTap(json)
   const cachedRoomId = signal<number | null>(roomId)
   const giftTabAutoMarkRead = signal(autoMarkRead)
+  const giftTabRecordEnabled = signal(recordEnabled)
   const logs: string[] = []
   const relayText = mock(async (text: string, options: RelayTextOptions): Promise<RelayTextResult> => {
     if (relay) return relay(text, options)
@@ -219,7 +222,7 @@ async function loadLiveEvents({
       },
     },
     './relay-send': { relayText },
-    './store': { cachedRoomId, giftTabAutoMarkRead },
+    './store': { cachedRoomId, giftTabAutoMarkRead, giftTabRecordEnabled },
     './utils': utils,
   })
   return {
@@ -228,6 +231,7 @@ async function loadLiveEvents({
     logs,
     relayText,
     cachedRoomId,
+    giftTabRecordEnabled,
     deliver: (msg: object) => {
       json.parse(JSON.stringify(msg))
     },
@@ -777,5 +781,45 @@ describe('across tabs', () => {
     await a.events.purgeLiveEvents({})
     await waitFor(() => b.ids().length === 0)
     expect(a.ids()).toEqual([])
+  })
+})
+
+describe('recording toggle', () => {
+  test('skips new events while paused, while keeping stored records readable, markable and purgeable', async () => {
+    const store = newStore()
+    const first = await openTab({ store })
+    first.deliver(scMessage(1))
+    await waitFor(async () => (await store.listRoom(ROOM)).length === 1)
+    first.events.stopLiveEvents()
+
+    const tab = await openTab({ store, recordEnabled: false })
+    expect(tab.ids()).toEqual([1])
+
+    tab.deliver(scMessage(2))
+    tab.deliver(giftMessage())
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(tab.ids()).toEqual([1])
+    expect((await store.listRoom(ROOM)).map(keyOf)).toEqual([1])
+
+    tab.events.markLiveEvents([idOf(1)], { read: true })
+    await waitFor(async () => (await store.listRoom(ROOM))[0]?.read)
+    expect(tab.events.liveEvents.value[0]?.read).toBe(true)
+
+    expect(await tab.events.purgeLiveEvents({ roomId: ROOM })).toBe(1)
+    expect(tab.ids()).toEqual([])
+  })
+
+  test('resumes capturing new events once turned back on', async () => {
+    const store = newStore()
+    const tab = await openTab({ store, recordEnabled: false })
+    tab.deliver(scMessage(1))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(tab.ids()).toEqual([])
+
+    tab.giftTabRecordEnabled.value = true
+    tab.deliver(scMessage(2))
+    await waitFor(() => tab.ids().length === 1)
+    expect(tab.ids()).toEqual([2])
+    expect((await store.listRoom(ROOM)).map(keyOf)).toEqual([2])
   })
 })

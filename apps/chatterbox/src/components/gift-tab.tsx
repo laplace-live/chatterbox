@@ -36,6 +36,7 @@ import {
   giftTabGiftFilterByPrice,
   giftTabHiddenKinds,
   giftTabHideRead,
+  giftTabRecordEnabled,
   giftTabSortByPrice,
   giftTabSortReverse,
   optimizeLayout,
@@ -710,6 +711,7 @@ export function GiftTab() {
   const list = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
+  const recording = giftTabRecordEnabled.value
   const sortByPrice = giftTabSortByPrice.value
   const giftFloor = giftTabGiftFilterByPrice.value
   const viewOptions = [
@@ -717,6 +719,7 @@ export function GiftTab() {
     giftTabSortReverse.value && '倒序',
     sortByPrice && '按价格排序',
     giftFloor > 0 && giftFloorLabel(giftFloor),
+    !recording && '已暂停记录',
   ]
     .filter(Boolean)
     .join('、')
@@ -804,6 +807,7 @@ export function GiftTab() {
             <DropdownMenuSeparator />
             <GiftPriceFilter />
             <DropdownMenuSeparator />
+            <SettingCheckbox setting={giftTabRecordEnabled}>记录新事件</SettingCheckbox>
             <SettingCheckbox setting={giftTabAutoMarkRead}>发送后自动标为已读</SettingCheckbox>
           </DropdownMenu>
         </div>
@@ -837,7 +841,9 @@ export function GiftTab() {
         ) : list.length === 0 ? (
           <ListMessage>
             {!hasRecords.value
-              ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
+              ? recording
+                ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
+                : '已暂停记录新事件，在右上角「⋯」菜单中开启后将继续保存'
               : filtering
                 ? '没有符合条件的记录'
                 : '都已读'}
