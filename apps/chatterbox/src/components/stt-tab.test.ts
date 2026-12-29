@@ -52,9 +52,12 @@ const ENGINE = `
   }
 `
 
+const WORKER = 'export default class {}'
+
 const entry = join(import.meta.dir, '__stt-tab-test-entry__.ts')
 const hooks = join(import.meta.dir, '__stt-tab-test-hooks__.ts')
 const engine = join(import.meta.dir, '__stt-tab-test-engine__.ts')
+const worker = join(import.meta.dir, '__stt-tab-test-worker__.ts')
 const code = await bundle(
   entry,
   {
@@ -66,11 +69,13 @@ const code = await bundle(
     `,
     [hooks]: HOOKS,
     [engine]: ENGINE,
+    [worker]: WORKER,
   },
   [
     [/^\$$/, join(import.meta.dir, '../testing/fake-gm-transport.ts')],
     [/^preact\/hooks$/, hooks],
     [/\/soniox-engine$/, engine],
+    [/\?worker&inline$/, worker],
   ]
 )
 

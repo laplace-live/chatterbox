@@ -116,6 +116,14 @@ const EXTERNAL_SERVICES: ExternalService[] = [
       '将音频按静音切分成片段，逐段以 WAV 上传到你在「服务地址」中填写的兼容接口。转录使用 /audio/transcriptions；开启英文翻译后，OpenAI 兼容模式使用 /audio/translations，whisper.cpp 模式使用翻译参数。默认指向本机 127.0.0.1，音频不出本机；若改为云端地址（如 Groq、OpenAI），音频将发送至该服务商。API Key 可留空。',
   },
   {
+    name: 'TinyASR 本机语音识别',
+    host: 'huggingface.co（或自定义下载源） / cdn.jsdelivr.net',
+    url: 'https://huggingface.co/TelegramMessenger/TinyASR',
+    trigger: '将转录供应商切换为 TinyASR 并开始转录时，下载尚未缓存的文件',
+    description:
+      '从 Hugging Face（或你填写的下载源）下载语音识别模型，从 jsDelivr 下载 WebAssembly 运行库，校验后缓存在浏览器中。识别在本机完成，音频不会上传。无需 API Key。',
+  },
+  {
     name: 'mpegts.js',
     host: 'unpkg.com',
     url: 'https://github.com/xqq/mpegts.js',

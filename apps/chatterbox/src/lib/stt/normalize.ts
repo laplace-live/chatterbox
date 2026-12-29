@@ -102,13 +102,13 @@ export function parseGladiaResult(value: unknown): { transcript: string; isFinal
 const CJK_CHAR = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\u30fc\uff00-\uffef]`
 const CJK_GAP = new RegExp(String.raw`(?<=${CJK_CHAR})\s+(?=${CJK_CHAR})`, 'gu')
 
-/** Drop the spaces Gemini sometimes emits between Chinese/Japanese characters (`今 天 我 们`), and lead space-separated scripts (Latin, Hangul) with a space so consecutive utterances don't glue. */
-export function tidyGeminiText(text: string): string {
+/** Drop the spaces some models emit between Chinese/Japanese characters (`今 天 我 们`), and lead space-separated scripts (Latin, Hangul) with a space so consecutive utterances don't glue. */
+export function tidySpacing(text: string): string {
   const tidy = text.replace(CJK_GAP, '')
   return /^[\p{Script=Latin}\p{Script=Hangul}\d]/u.test(tidy) ? ` ${tidy}` : tidy
 }
 
-/** The transcripts in a Gemini Live server message; texts pass through {@link tidyGeminiText}. */
+/** The transcripts in a Gemini Live server message; texts pass through {@link tidySpacing}. */
 export interface GeminiLiveMessage {
   /** `inputTranscription`: authoritative text of a finished utterance; '' if the server sent none. */
   final?: string
@@ -122,8 +122,8 @@ export function parseGeminiLiveMessage(value: unknown): GeminiLiveMessage {
   const input = readField(content, 'inputTranscription')
   const interim = readStringField(readField(content, 'interimInputTranscription'), 'text')
   return {
-    final: isRecord(input) ? tidyGeminiText(readStringField(input, 'text') ?? '') : undefined,
-    interim: interim === undefined ? undefined : tidyGeminiText(interim),
+    final: isRecord(input) ? tidySpacing(readStringField(input, 'text') ?? '') : undefined,
+    interim: interim === undefined ? undefined : tidySpacing(interim),
   }
 }
 
@@ -141,6 +141,37 @@ export function parseGeminiTranslationMessage(value: unknown): {
     complete: readField(content, 'generationComplete') === true || readField(content, 'turnComplete') === true,
     error: readStringField(readField(value, 'error'), 'message'),
   }
+}
+
+/** Text of TinyASR's `words`: spaced unless `join`; the Japanese and Cantonese models end sentences with a stray `.` after 。？！. */
+function tinyAsrText(words: unknown[]): string {
+  const text = words
+    .map(word => (readField(word, 'join') === true ? '' : ' ') + (readStringField(word, 'text') ?? ''))
+    .join('')
+  return tidySpacing(text.trim().replace(/([。？！])\.+/g, '$1'))
+}
+
+/** Parse a TinyASR event array; each `commit` is a finished sentence, so it is also an endpoint. */
+export function parseTinyAsrEvents(json: string): { chunks: SttChunk[]; endpoint: boolean } {
+  const events: unknown = JSON.parse(json)
+  const finals: SttChunk[] = []
+  // A partial replaces the one before it, and a commit clears it.
+  let partial: SttChunk | undefined
+  for (const event of Array.isArray(events) ? events : []) {
+    const words = (key: string): unknown[] => {
+      const list = readField(event, key)
+      return Array.isArray(list) ? list : []
+    }
+    const type = readStringField(event, 'type')
+    if (type === 'commit') {
+      const text = tinyAsrText(words('words'))
+      if (text) finals.push({ text, isFinal: true, kind: 'original' })
+      partial = undefined
+    } else if (type === 'partial') {
+      partial = { text: tinyAsrText([...words('open'), ...words('tail')]), isFinal: false, kind: 'original' }
+    }
+  }
+  return { chunks: partial ? [...finals, partial] : finals, endpoint: finals.length > 0 }
 }
 
 /** Picker options from what `pick` returns per entry (`undefined` skips it): first id wins, `name` only if it differs, sorted by id. */
