@@ -65,6 +65,11 @@ test('refuses and never caches a file with the wrong hash', async () => {
   expect(stored.size).toBe(0)
 })
 
+test('gives up on a file that unpacks past any real model', async () => {
+  served = () => new Response(Bun.gzipSync(new Uint8Array(65 * 1024 * 1024)))
+  await expect(loadTinyAsrAsset(asset, () => {})).rejects.toThrow('无法从 mirror.test 下载模型文件：文件大小异常')
+})
+
 test('downloads again over a damaged cache entry', async () => {
   await loadTinyAsrAsset(asset, () => {})
   for (const key of stored.keys()) stored.set(key, new Response('damaged'))

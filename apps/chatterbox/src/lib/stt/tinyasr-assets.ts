@@ -5,6 +5,20 @@ import type { TinyAsrAsset } from './tinyasr-models'
 import { errorMessage } from '../utils'
 
 const CACHE_NAME = 'laplace-chatterbox-tinyasr'
+/** Above the largest unpacked model (50 MB); stops a bad mirror's gzip bomb before it fills memory. */
+const MAX_UNPACKED_BYTES = 64 * 1024 * 1024
+
+/** Passes chunks through, reporting the running total; throwing from `onTotal` aborts the stream. */
+function countBytes(onTotal: (total: number) => void) {
+  let total = 0
+  return new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    transform(chunk, controller) {
+      total += chunk.length
+      onTotal(total)
+      controller.enqueue(chunk)
+    },
+  })
+}
 
 async function hasHash(data: ArrayBuffer, sha256: string): Promise<boolean> {
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
@@ -35,23 +49,19 @@ export async function loadTinyAsrAsset(
   if (cached && (await hasHash(cached, asset.sha256))) return cached
 
   const { host } = new URL(asset.url)
-  let received = 0
   let data: ArrayBuffer
-  onProgress(received)
+  onProgress(0)
   try {
     const response = await fetch(asset.url, { cache: 'no-store', credentials: 'omit' })
     if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`)
-    const counted = response.body.pipeThrough(
-      new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
-        transform(chunk, controller) {
-          received += chunk.length
-          onProgress(received)
-          controller.enqueue(chunk)
-        },
+    const counted = response.body.pipeThrough(countBytes(onProgress))
+    const unpacked = asset.url.endsWith('.gz') ? counted.pipeThrough(new DecompressionStream('gzip')) : counted
+    const bounded = unpacked.pipeThrough(
+      countBytes(total => {
+        if (total > MAX_UNPACKED_BYTES) throw new Error('文件大小异常')
       })
     )
-    const unpacked = asset.url.endsWith('.gz') ? counted.pipeThrough(new DecompressionStream('gzip')) : counted
-    data = await new Response(unpacked).arrayBuffer()
+    data = await new Response(bounded).arrayBuffer()
   } catch (err) {
     throw new Error(`无法从 ${host} 下载模型文件：${errorMessage(err)}`)
   }

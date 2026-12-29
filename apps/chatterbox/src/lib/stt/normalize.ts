@@ -152,7 +152,7 @@ function tinyAsrText(event: unknown, ...lists: string[]): string {
   return tidySpacing(text.trim().replace(/([。？！])\.+/g, '$1'))
 }
 
-/** Parse a TinyASR event array; each `commit` is a finished sentence, so it is also an endpoint. */
+/** Parse a TinyASR event array; each `commit` ends a sentence, or 20 s of speech without one, so it is also an endpoint. */
 export function parseTinyAsrEvents(events: unknown): { chunks: SttChunk[]; endpoint: boolean } {
   const finals: SttChunk[] = []
   // A partial replaces the one before it, and a commit clears it.
