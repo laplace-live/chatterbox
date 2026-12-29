@@ -357,6 +357,11 @@ export const openaiSttLanguage = gmSignal('openaiSttLanguage', 'zh')
 export const openaiSttApi = gmSignal<SttTranslationApi>('openaiSttApi', 'openai')
 export const openaiSttTranslationEnabled = gmSignal('openaiSttTranslationEnabled', false)
 
+// --- TinyASR, on-device (provider-specific) ---
+// '' = Hugging Face directly; otherwise a mirror root, for networks that can't reach it.
+export const tinyAsrBaseUrl = gmSignal('tinyAsrBaseUrl', '')
+export const tinyAsrLanguage = gmSignal('tinyAsrLanguage', 'zh-Hans')
+
 // --- Shared output / capture (every provider) ---
 export const sttAutoSend = gmSignal('sttAutoSend', true)
 export const sttMaxLength = gmSignal('sttMaxLength', 40)

@@ -1,6 +1,7 @@
 /** Provider-agnostic STT contract: every backend is an `SttEngine` emitting one normalized event vocabulary. */
 
-export type SttProvider = 'soniox' | 'elevenlabs' | 'deepgram' | 'gladia' | 'gemini' | 'openai' | 'openai-compat'
+export type SttProvider =
+  'soniox' | 'elevenlabs' | 'deepgram' | 'gladia' | 'gemini' | 'openai' | 'openai-compat' | 'tinyasr'
 export type SttTranslationApi = 'openai' | 'whisper-cpp'
 
 /** A selectable STT model; `id` is the value sent to the provider (e.g. Deepgram `canonical_name`). */
@@ -20,6 +21,8 @@ export interface SttChunk {
 export type SttEngineEvent =
   | { type: 'transcript'; chunks: SttChunk[] }
   | { type: 'endpoint' }
+  /** Startup progress, shown until `connected`. */
+  | { type: 'status'; text: string }
   | { type: 'connected' }
   | { type: 'finished' }
   | { type: 'error'; error: Error }
@@ -36,7 +39,7 @@ export interface SttSessionParams {
   translationApi?: SttTranslationApi
   /** Microphone device id, `''` for system default, or `WEB_AUDIO_DEVICE_ID` for live-player audio. */
   audioDeviceId: string
-  /** API root: required by `openai-compat`; optional for Gemini. */
+  /** API root: required by `openai-compat`; optional for Gemini, and for TinyASR as a Hugging Face mirror. */
   baseUrl?: string
 }
 
