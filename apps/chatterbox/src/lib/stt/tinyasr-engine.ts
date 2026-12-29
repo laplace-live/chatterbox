@@ -17,7 +17,6 @@ const STOP_GRACE_MS = STT_STOP_TIMEOUT_MS - 2000
 
 export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
   let settled = false
-  let ready = false
   let worker: Worker | null = null
   let pendingFrames = 0
   let warnedSlow = false
@@ -80,7 +79,6 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
         break
       }
       case 'ready':
-        ready = true
         capture.start(fail, () => onEvent({ type: 'connected' }))
         break
       case 'events':
@@ -113,10 +111,6 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
       if (settled) return
       capture.stop()
       // The worker answers queued audio first, so the last words still land.
-      if (!ready) {
-        finish()
-        return
-      }
       post({ type: 'finish' })
       stopTimer = setTimeout(finish, STOP_GRACE_MS)
     },
