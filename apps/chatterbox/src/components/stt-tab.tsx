@@ -143,7 +143,9 @@ interface ProviderSettings {
   model: () => string
   /** Custom API root input. */
   baseUrl?: { id: string; label: string; signal: Signal<string>; placeholder: string }
-  language?: { signal: Signal<string>; options: readonly LanguageOption[] }
+  /** Gates start on the trimmed `baseUrl` instead of the API key. */
+  baseUrlReady?: (url: string) => boolean
+  language?: { signal: Signal<string>; options: LanguageOption[] }
   /** Model-list endpoint; the others have a fixed or free-text model. */
   picker?: {
     model: Signal<string>
@@ -226,6 +228,7 @@ const PROVIDERS: Record<SttProvider, ProviderSettings> = {
       signal: openaiSttBaseUrl,
       placeholder: OPENAI_STT_DEFAULT_BASE_URL,
     },
+    baseUrlReady: isHttpUrl,
     language: { signal: openaiSttLanguage, options: AUTO_DETECT_LANGUAGES },
     translation: { enabled: openaiSttTranslationEnabled },
     engine: createOpenAiCompatEngine,
@@ -240,6 +243,7 @@ const PROVIDERS: Record<SttProvider, ProviderSettings> = {
       signal: tinyAsrBaseUrl,
       placeholder: TINYASR_DEFAULT_BASE_URL,
     },
+    baseUrlReady: url => !url || isHttpUrl(url),
     language: { signal: tinyAsrLanguage, options: TINYASR_LANGUAGES },
     engine: createTinyAsrEngine,
   },
@@ -530,7 +534,7 @@ export function SttTab() {
       : languageSettings?.signal.value
         ? [languageSettings.signal.value]
         : [],
-    ...(meta.baseUrl ? { baseUrl: activeBaseUrl } : {}),
+    baseUrl: activeBaseUrl,
     ...(isOpenAiCompat ? { translationApi: openaiSttApi.value } : {}),
     ...(translationEnabled
       ? {
@@ -575,11 +579,9 @@ export function SttTab() {
 
   const toggle = () => {
     if (state.value === 'stopped') {
-      // Local servers and TinyASR need no key, so they gate on a valid address instead; TinyASR's may be blank.
-      const addressOnly = isOpenAiCompat || isTinyAsr
-      const ready = addressOnly ? isHttpUrl(activeBaseUrl) || (isTinyAsr && !activeBaseUrl) : !!activeApiKey
-      if (!ready) {
-        const missing = addressOnly
+      const { baseUrlReady } = meta
+      if (baseUrlReady ? !baseUrlReady(activeBaseUrl) : !activeApiKey) {
+        const missing = baseUrlReady
           ? `${meta.baseUrl?.label}（http:// 或 https://）`
           : isElevenTranslation
             ? 'Authorization Token'

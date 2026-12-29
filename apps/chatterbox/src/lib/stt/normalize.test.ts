@@ -164,11 +164,10 @@ describe('parseGladiaResult', () => {
 
 describe('parseTinyAsrEvents', () => {
   const word = (text: string, join = false) => ({ text, start: 0, end: 0.1, ...(join ? { join } : {}) })
-  const parse = (events: unknown) => parseTinyAsrEvents(JSON.stringify(events))
 
   test('spaces words unless they join the one before', () => {
     expect(
-      parse([
+      parseTinyAsrEvents([
         {
           type: 'partial',
           open: [word('你'), word('们', true), word('觉', true), word('得', true)],
@@ -176,12 +175,14 @@ describe('parseTinyAsrEvents', () => {
         },
       ])
     ).toEqual({ chunks: [{ text: '你们觉得 OK', isFinal: false, kind: 'original' }], endpoint: false })
-    expect(parse([{ type: 'commit', words: [word('Good'), word('evening.')] }]).chunks[0].text).toBe(' Good evening.')
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('Good'), word('evening.')] }]).chunks[0].text).toBe(
+      ' Good evening.'
+    )
   })
 
   test('a commit is a finished sentence and drops the partial before it', () => {
     expect(
-      parse([
+      parseTinyAsrEvents([
         { type: 'partial', open: [word('晚上')], tail: [] },
         { type: 'eou', at: 3.1, p: 0.93 },
         { type: 'commit', words: [word('晚上好。')] },
@@ -195,7 +196,7 @@ describe('parseTinyAsrEvents', () => {
       endpoint: true,
     })
     expect(
-      parse([
+      parseTinyAsrEvents([
         { type: 'partial', open: [word('晚上')], tail: [] },
         { type: 'commit', words: [word('晚上好。')] },
       ])
@@ -207,15 +208,21 @@ describe('parseTinyAsrEvents', () => {
 
   // Verbatim output of the ja and yue models.
   test('drops the full stop the Japanese and Cantonese models add after their own', () => {
-    expect(parse([{ type: 'commit', words: [word('皆さんこんばんは。.')] }]).chunks[0].text).toBe('皆さんこんばんは。')
-    expect(parse([{ type: 'commit', words: [word('有咩問題可以問我？.')] }]).chunks[0].text).toBe('有咩問題可以問我？')
-    expect(parse([{ type: 'commit', words: [word('version'), word('3.5')] }]).chunks[0].text).toBe(' version 3.5')
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('皆さんこんばんは。.')] }]).chunks[0].text).toBe(
+      '皆さんこんばんは。'
+    )
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('有咩問題可以問我？.')] }]).chunks[0].text).toBe(
+      '有咩問題可以問我？'
+    )
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('version'), word('3.5')] }]).chunks[0].text).toBe(
+      ' version 3.5'
+    )
   })
 
   test('ignores batches without text', () => {
-    expect(parse([])).toEqual({ chunks: [], endpoint: false })
-    expect(parse([{ type: 'eou', at: 1, p: 0.2 }])).toEqual({ chunks: [], endpoint: false })
-    expect(parse([{ type: 'commit', words: [] }])).toEqual({ chunks: [], endpoint: false })
+    expect(parseTinyAsrEvents([])).toEqual({ chunks: [], endpoint: false })
+    expect(parseTinyAsrEvents([{ type: 'eou', at: 1, p: 0.2 }])).toEqual({ chunks: [], endpoint: false })
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [] }])).toEqual({ chunks: [], endpoint: false })
   })
 })
 

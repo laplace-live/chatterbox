@@ -15,8 +15,8 @@ export type TinyAsrResponse =
   | { type: 'progress'; received: number; total: number }
   | { type: 'ready' }
   /** Answers every `audio` request, with an empty array when nothing changed. */
-  | { type: 'events'; json: string }
-  | { type: 'finished'; json: string }
+  | { type: 'events'; events: unknown }
+  | { type: 'finished'; events: unknown }
   | { type: 'error'; message: string }
 
 const respond = (response: TinyAsrResponse): void => self.postMessage(response)
@@ -46,8 +46,8 @@ async function load(languageCode: string | undefined, baseUrl: string): Promise<
 self.onmessage = async ({ data }: MessageEvent<TinyAsrRequest>) => {
   try {
     if (data.type === 'load') await load(data.language, data.baseUrl)
-    else if (data.type === 'audio') respond({ type: 'events', json: session?.push(data.samples) ?? '[]' })
-    else respond({ type: 'finished', json: session?.finish() ?? '[]' })
+    else if (data.type === 'audio') respond({ type: 'events', events: session?.push(data.samples) })
+    else respond({ type: 'finished', events: session?.finish() })
   } catch (err) {
     respond({ type: 'error', message: errorMessage(err) })
   }

@@ -7,13 +7,13 @@ const DEFAULT_BEAM = 0
 const LOW_CPU = 1
 
 export interface TinyAsrSession {
-  /** Feed 16 kHz mono PCM; returns the resulting events as a JSON array. */
-  push: (samples: Int16Array) => string
+  /** Feed 16 kHz mono PCM; returns the resulting event array. */
+  push: (samples: Int16Array) => unknown
   /** End the audio; returns the last events. */
-  finish: () => string
+  finish: () => unknown
 }
 
-export interface TinyAsrFiles {
+interface TinyAsrFiles {
   wasm: ArrayBuffer
   vad: ArrayBuffer
   model: ArrayBuffer
@@ -35,6 +35,7 @@ export async function createTinyAsrSession(files: TinyAsrFiles, language: string
     const bytes = new Uint8Array(memory.buffer, pointer)
     return new TextDecoder().decode(bytes.subarray(0, bytes.indexOf(0)))
   }
+  const readEvents = (pointer: number): unknown => JSON.parse(readString(pointer))
   /** Run `use` on a copy of `bytes` in wasm memory. */
   const withBytes = <T>(bytes: Uint8Array, use: (pointer: number, length: number) => T): T => {
     const pointer = call('tinyasr_alloc', bytes.length)
@@ -51,13 +52,16 @@ export async function createTinyAsrSession(files: TinyAsrFiles, language: string
       return pointer
     })
 
-  const models = create(error =>
-    withBytes(new Uint8Array(files.model), (model, modelLength) =>
-      withBytes(new Uint8Array(files.vad), (vad, vadLength) =>
-        call('tinyasr_load', model, modelLength, vad, vadLength, error, ERROR_BYTES)
+  // A closure over `files` here would keep the raw model in memory for the whole session.
+  const loadModels = ({ model, vad }: TinyAsrFiles): number =>
+    create(error =>
+      withBytes(new Uint8Array(model), (modelPointer, modelLength) =>
+        withBytes(new Uint8Array(vad), (vadPointer, vadLength) =>
+          call('tinyasr_load', modelPointer, modelLength, vadPointer, vadLength, error, ERROR_BYTES)
+        )
       )
     )
-  )
+  const models = loadModels(files)
   const session = create(error =>
     withBytes(new TextEncoder().encode(`${language}\0`), code =>
       call('tinyasr_session_new', models, code, call('tinyasr_clock'), DEFAULT_BEAM, LOW_CPU, error, ERROR_BYTES)
@@ -68,9 +72,9 @@ export async function createTinyAsrSession(files: TinyAsrFiles, language: string
     push: samples => {
       const pcm = Float32Array.from(samples, sample => sample / 0x8000)
       return withBytes(new Uint8Array(pcm.buffer), pointer =>
-        readString(call('tinyasr_session_push', session, pointer, pcm.length))
+        readEvents(call('tinyasr_session_push', session, pointer, pcm.length))
       )
     },
-    finish: () => readString(call('tinyasr_session_finish', session)),
+    finish: () => readEvents(call('tinyasr_session_finish', session)),
   }
 }

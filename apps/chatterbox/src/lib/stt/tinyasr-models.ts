@@ -42,7 +42,7 @@ interface TinyAsrLanguage {
 }
 
 /** A session takes exactly one language; the model has no auto-detection. */
-export const TINYASR_LANGUAGES: readonly [TinyAsrLanguage, ...TinyAsrLanguage[]] = [
+export const TINYASR_LANGUAGES: TinyAsrLanguage[] = [
   { value: 'zh-Hans', label: '中文（简体）', pack: 'zh' },
   { value: 'zh-Hant', label: '中文（繁体）', pack: 'zh' },
   { value: 'yue', label: '粤语', pack: 'yue' },

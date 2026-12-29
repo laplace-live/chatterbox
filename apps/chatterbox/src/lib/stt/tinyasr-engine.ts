@@ -3,13 +3,17 @@
 import type { TinyAsrRequest, TinyAsrResponse } from './tinyasr.worker'
 import type { SttEngine, SttEngineEventHandler, SttSessionParams } from './types'
 
+import { STT_STOP_TIMEOUT_MS } from '../const'
 import { appendLog } from '../log'
 import { createCaptureHandle } from './capture-handle'
 import { parseTinyAsrEvents, toError } from './normalize'
+import { PCM_FRAME_SAMPLES, PCM_SAMPLE_RATE } from './pcm-capture'
 import TinyAsrWorker from './tinyasr.worker?worker&inline'
 
-/** Unanswered frames (~10 s) past which new audio is dropped, so a slow machine can't lag ever further behind. */
-const MAX_PENDING_FRAMES = 40
+/** Unanswered frames (10 s) past which new audio is dropped, so a slow machine can't lag ever further behind. */
+const MAX_PENDING_FRAMES = Math.ceil((10 * PCM_SAMPLE_RATE) / PCM_FRAME_SAMPLES)
+/** How long `stop()` lets the worker catch up; past it the session still ends as finished, so recognized text is sent. */
+const STOP_GRACE_MS = STT_STOP_TIMEOUT_MS - 2000
 
 export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngineEventHandler): SttEngine {
   let settled = false
@@ -18,11 +22,13 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
   let pendingFrames = 0
   let warnedSlow = false
   let shownStatus = ''
+  let stopTimer: ReturnType<typeof setTimeout> | undefined
 
   /** Release everything once; false when the session had already ended. */
   const settle = (): boolean => {
     if (settled) return false
     settled = true
+    clearTimeout(stopTimer)
     capture.stop()
     worker?.terminate()
     return true
@@ -58,8 +64,8 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
     },
   })
 
-  const emitTranscript = (json: string): void => {
-    const { chunks, endpoint } = parseTinyAsrEvents(json)
+  const emitTranscript = (events: unknown): void => {
+    const { chunks, endpoint } = parseTinyAsrEvents(events)
     if (chunks.length > 0) onEvent({ type: 'transcript', chunks })
     if (endpoint) onEvent({ type: 'endpoint' })
   }
@@ -79,10 +85,10 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
         break
       case 'events':
         pendingFrames--
-        emitTranscript(response.json)
+        emitTranscript(response.events)
         break
       case 'finished':
-        emitTranscript(response.json)
+        emitTranscript(response.events)
         finish()
         break
       case 'error':
@@ -107,8 +113,12 @@ export function createTinyAsrEngine(params: SttSessionParams, onEvent: SttEngine
       if (settled) return
       capture.stop()
       // The worker answers queued audio first, so the last words still land.
-      if (ready) post({ type: 'finish' })
-      else finish()
+      if (!ready) {
+        finish()
+        return
+      }
+      post({ type: 'finish' })
+      stopTimer = setTimeout(finish, STOP_GRACE_MS)
     },
     cancel: () => {
       settle()

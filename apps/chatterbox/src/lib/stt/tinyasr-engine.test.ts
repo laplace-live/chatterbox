@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, jest, test } from 'bun:test'
 import { join } from 'node:path'
 
 import type { CaptureState } from '../../testing/fake-pcm-capture'
@@ -6,6 +6,7 @@ import type { TinyAsrRequest, TinyAsrResponse } from './tinyasr.worker'
 import type { SttEngineEvent } from './types'
 
 import { bundle, importFresh } from '../../testing/bundle'
+import { STT_STOP_TIMEOUT_MS } from '../const'
 
 interface FakeWorker {
   requests: TinyAsrRequest[]
@@ -67,7 +68,7 @@ async function start() {
   return { ...mod, engine, events, worker: fake, respond, speak }
 }
 
-const commit = JSON.stringify([{ type: 'commit', words: [{ text: 'こんばんは。.' }] }])
+const commit = [{ type: 'commit', words: [{ text: 'こんばんは。.' }] }]
 const transcript: SttEngineEvent = {
   type: 'transcript',
   chunks: [{ text: 'こんばんは。', isFinal: true, kind: 'original' }],
@@ -98,7 +99,7 @@ test('a finished sentence is a final chunk and an endpoint', async () => {
   await respond({ type: 'ready' })
   speak()
   expect(worker.requests.at(-1)?.type).toBe('audio')
-  await respond({ type: 'events', json: commit })
+  await respond({ type: 'events', events: commit })
   expect(events.slice(-2)).toEqual([transcript, { type: 'endpoint' }])
 })
 
@@ -109,8 +110,22 @@ test('stop keeps the last words, then ends the session', async () => {
   expect(captureState.stops).toBe(1)
   expect(worker.requests.at(-1)).toEqual({ type: 'finish' })
   expect(events.at(-1)).toEqual({ type: 'connected' })
-  await respond({ type: 'finished', json: commit })
+  await respond({ type: 'finished', events: commit })
   expect(events.slice(-3)).toEqual([transcript, { type: 'endpoint' }, { type: 'finished' }])
+  expect(worker.terminated).toBe(true)
+})
+
+test('stop ends as finished before the tab gives up on a worker that is still catching up', async () => {
+  const { engine, events, worker, respond } = await start()
+  await respond({ type: 'ready' })
+  jest.useFakeTimers()
+  try {
+    await engine.stop()
+    jest.advanceTimersByTime(STT_STOP_TIMEOUT_MS - 1000)
+  } finally {
+    jest.useRealTimers()
+  }
+  expect(events.at(-1)).toEqual({ type: 'finished' })
   expect(worker.terminated).toBe(true)
 })
 
@@ -137,7 +152,7 @@ test('drops audio, with one warning, while the worker is about 10 s behind', asy
   const sent = () => worker.requests.filter(r => r.type === 'audio').length
   for (let i = 0; i < 45; i++) speak()
   expect(sent()).toBe(40)
-  await respond({ type: 'events', json: '[]' })
+  await respond({ type: 'events', events: [] })
   speak()
   speak()
   expect(sent()).toBe(41)

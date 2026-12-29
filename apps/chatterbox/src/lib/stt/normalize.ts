@@ -143,32 +143,28 @@ export function parseGeminiTranslationMessage(value: unknown): {
   }
 }
 
-/** Text of TinyASR's `words`: spaced unless `join`; the Japanese and Cantonese models end sentences with a stray `.` after 。？！. */
-function tinyAsrText(words: unknown[]): string {
-  const text = words
+/** Text of a TinyASR event's word `lists`: spaced unless `join`; the Japanese and Cantonese models end sentences with a stray `.` after 。？！. */
+function tinyAsrText(event: unknown, ...lists: string[]): string {
+  const text = lists
+    .flatMap(key => readField(event, key) ?? [])
     .map(word => (readField(word, 'join') === true ? '' : ' ') + (readStringField(word, 'text') ?? ''))
     .join('')
   return tidySpacing(text.trim().replace(/([。？！])\.+/g, '$1'))
 }
 
 /** Parse a TinyASR event array; each `commit` is a finished sentence, so it is also an endpoint. */
-export function parseTinyAsrEvents(json: string): { chunks: SttChunk[]; endpoint: boolean } {
-  const events: unknown = JSON.parse(json)
+export function parseTinyAsrEvents(events: unknown): { chunks: SttChunk[]; endpoint: boolean } {
   const finals: SttChunk[] = []
   // A partial replaces the one before it, and a commit clears it.
   let partial: SttChunk | undefined
   for (const event of Array.isArray(events) ? events : []) {
-    const words = (key: string): unknown[] => {
-      const list = readField(event, key)
-      return Array.isArray(list) ? list : []
-    }
     const type = readStringField(event, 'type')
     if (type === 'commit') {
-      const text = tinyAsrText(words('words'))
+      const text = tinyAsrText(event, 'words')
       if (text) finals.push({ text, isFinal: true, kind: 'original' })
       partial = undefined
     } else if (type === 'partial') {
-      partial = { text: tinyAsrText([...words('open'), ...words('tail')]), isFinal: false, kind: 'original' }
+      partial = { text: tinyAsrText(event, 'open', 'tail'), isFinal: false, kind: 'original' }
     }
   }
   return { chunks: partial ? [...finals, partial] : finals, endpoint: finals.length > 0 }
