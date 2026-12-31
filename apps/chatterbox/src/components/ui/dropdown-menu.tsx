@@ -79,7 +79,8 @@ function MenuList({ label, children }: { label: string; children: ComponentChild
     if (e.key === 'Escape') {
       // Closes only this menu, not a popover it was opened from.
       e.stopPropagation()
-      close()
+      // Mid-composition, Escape only cancels the IME's candidates, e.g. in a note field.
+      if (!e.isComposing) close()
     } else moveListFocus(e, listRef.current, ITEM_SELECTOR)
   }
 

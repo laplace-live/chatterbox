@@ -77,6 +77,23 @@ const now = signal(Date.now())
 const openWinners = signal<{ draw: Draw; anchor: HTMLElement } | null>(null)
 /** The user whose menu is showing, when their event was sent, and the name it hangs from. */
 const openUser = signal<{ user: MenuUser; at?: number; anchor: HTMLElement } | null>(null)
+/** Whether a press begun while the user menu was open is still down. */
+const pressing = signal(false)
+
+/** Sets {@link pressing} until the press has clicked, or for 1 s if its mouseup never comes, as after a drag. */
+function trackPress(): void {
+  pressing.value = true
+  const release = () => {
+    clearTimeout(timer)
+    window.removeEventListener('mouseup', release, true)
+    // The click follows its mouseup.
+    setTimeout(() => {
+      pressing.value = false
+    })
+  }
+  const timer = setTimeout(release, 1000)
+  window.addEventListener('mouseup', release, true)
+}
 
 // Kept for the page's life; the kind filter is what persists.
 const query = signal('')
@@ -729,7 +746,7 @@ function rowIdOf(target: EventTarget | null): string | null {
 /** 礼物 tab: this room's paid events kept in IndexedDB, with filters, search, read marks, cleanup and 【】 relay. */
 export function GiftTab() {
   const viewportRef = useRef<HTMLDivElement>(null)
-  const lastShown = useRef<readonly LiveEventRow[]>([])
+  const lastShown = useRef<{ list: readonly LiveEventRow[]; key: string }>({ list: [], key: '' })
   // The list polls layout and every capture rebuilds the rows, so while hidden it pauses on the rows last shown;
   // staying mounted keeps its scroll position for when it shows again.
   const visible = dialogOpen.value && activeTab.value === 'gift'
@@ -739,9 +756,13 @@ export function GiftTab() {
     if (visible) void viewportRef.current?.scrollTop
     resumed.value = visible
   }, [visible])
-  // An open user menu also holds the list, so arrivals can't move its row, or scroll it out and close the menu.
-  if (visible && resumed.value && openUser.value === null) lastShown.current = shown.value
-  const list = lastShown.current
+  // An open user menu also holds the list, so arrivals can't move its row, or scroll it out and close the menu; so
+  // does the press that closes it, or the rows would shift from under its click.
+  const menuOpen = openUser.value !== null
+  if (visible && resumed.value && !menuOpen && !pressing.value) {
+    lastShown.current = { list: shown.value, key: listKey.value }
+  }
+  const { list, key } = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
   const sortByPrice = giftTabSortByPrice.value
@@ -758,6 +779,13 @@ export function GiftTab() {
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
+
+  useEffect(() => {
+    if (!menuOpen) return
+    // Capture, to run before the popover's own mousedown listener closes the menu.
+    window.addEventListener('mousedown', trackPress, true)
+    return () => window.removeEventListener('mousedown', trackPress, true)
+  }, [menuOpen])
 
   useEffect(() => {
     if (!visible) return
@@ -879,7 +907,7 @@ export function GiftTab() {
         ) : (
           <ViewportList
             // A new filter or a re-read list makes cached row heights stale, which can blank the view; start fresh.
-            key={listKey.value}
+            key={key}
             items={list}
             viewportRef={viewportRef}
             overscan={4}
