@@ -26,6 +26,16 @@ export type StoredLiveEvent = LiveEvent & LiveEventMarks
 
 export type StoredSuperChat = SuperChat & LiveEventMarks
 
+/** A 红包 or 天选 result. */
+export type StoredDraw = (RedEnvelopeResult | LotteryResult) & LiveEventMarks
+
+/** Who won a draw: 红包 sends `[uid, name, …]` tuples, without avatars. */
+export function winnersOf(draw: StoredDraw): { uid: number; name: string; avatar?: string }[] {
+  return draw.type === 'lottery-result'
+    ? draw.list.map(winner => ({ uid: winner.uid, name: winner.uname, avatar: winner.face }))
+    : draw.list.map(winner => ({ uid: winner[0], name: winner[1] }))
+}
+
 /** What the 礼物 tab files an event under; a draw's start and result share one. */
 export type LiveEventKind = 'superchat' | 'gift' | 'toast' | 'red-envelope' | 'lottery'
 
