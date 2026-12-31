@@ -44,6 +44,18 @@ test('a radio item stored as 0 renders no stray "0"', async () => {
   expect(root.find('button')?.attributes.get('aria-checked')).toBe('false')
 })
 
+test('a link item is a menu item that opens a new tab, with an icon in the leading slot', async () => {
+  const root = await mount(({ h, DropdownMenuLinkItem }) =>
+    h(DropdownMenuLinkItem, { href: 'https://space.bilibili.com/2', children: '哔哩哔哩空间…' })
+  )
+  const link = root.find('a')
+  expect(link?.attributes.get('role')).toBe('menuitem')
+  expect(link?.attributes.get('href')).toBe('https://space.bilibili.com/2')
+  expect(link?.attributes.get('target')).toBe('_blank')
+  expect(link?.childNodes[0]?.has('svg')).toBe(true)
+  expect(root.textContent).toBe('哔哩哔哩空间…')
+})
+
 test('checked items still show their mark', async () => {
   const root = await mount(({ h, DropdownMenuCheckboxItem, DropdownMenuRadioItem }) =>
     h('div', null, [
