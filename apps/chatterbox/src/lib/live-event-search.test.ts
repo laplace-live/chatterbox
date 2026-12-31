@@ -60,6 +60,23 @@ describe('compileLiveEventSearch', () => {
     expect(search('07', events)).toEqual([longer])
   })
 
+  test('a uid also finds the draws that user won', () => {
+    const redEnvelope = storedLiveEvent({
+      type: 'red-envelope-result',
+      uid: 0,
+      list: [
+        [1, '甲'],
+        [77, '乙'],
+      ],
+    })
+    const drawn = storedLiveEvent({ type: 'lottery-result', uid: 0, list: [{ uid: 77, uname: '乙', face: '' }] })
+    const events = [sc, redEnvelope, drawn]
+    expect(search('uid:77', events)).toEqual([redEnvelope, drawn])
+    expect(search('uid:1', events)).toEqual([redEnvelope])
+    expect(search('uid:7', events)).toEqual([sc])
+    expect(search('-uid:77', events)).toEqual([sc])
+  })
+
   test('price compares numbers, skipping kinds without one', () => {
     expect(search('price:>=30')).toEqual([sc, toast])
     expect(search('price:1..30')).toEqual([sc, gift])

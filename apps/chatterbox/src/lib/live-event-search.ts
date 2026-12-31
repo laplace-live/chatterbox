@@ -1,6 +1,6 @@
 import { Facet, type NumericComparator, parseNumericComparator } from '@laplace.live/facet'
 
-import type { StoredLiveEvent } from './live-event-db'
+import { type StoredLiveEvent, winnersOf } from './live-event-db'
 
 const FIELDS = ['type', 'uid', 'origin', 'username', 'message', 'medal'] as const
 type Field = (typeof FIELDS)[number]
@@ -26,9 +26,11 @@ function fieldsOf(event: StoredLiveEvent): Record<Field, string> {
   }
 }
 
-/** Whether `field` holds `value`; a uid names one user, so only a whole one counts (`uid:2` isn't 1234). */
-function holds(key: Field, field: string, value: string): boolean {
-  return key === 'uid' ? field === value : field.includes(value)
+/** Whether one of an event's uids, its sender's or a draw's winners', is all of `value` (`uid:2` isn't 1234). */
+function involves(event: StoredLiveEvent, value: string): boolean {
+  if (String(event.uid) === value) return true
+  const drawn = event.type === 'red-envelope-result' || event.type === 'lottery-result'
+  return drawn && winnersOf(event).some(({ uid }) => String(uid) === value)
 }
 
 /**
@@ -60,8 +62,9 @@ export function compileLiveEventSearch(query: string): ((event: StoredLiveEvent)
     const price = 'priceNormalized' in event ? event.priceNormalized : undefined
     if (prices.some(({ negated, matches }) => matches(price) === negated)) return false
     const fields = fieldsOf(event)
-    for (const [key, values] of wanted) if (!values.some(value => holds(key, fields[key], value))) return false
-    for (const [key, values] of excluded) if (values.some(value => holds(key, fields[key], value))) return false
+    const holds = (key: Field, value: string) => (key === 'uid' ? involves(event, value) : fields[key].includes(value))
+    for (const [key, values] of wanted) if (!values.some(value => holds(key, value))) return false
+    for (const [key, values] of excluded) if (values.some(value => holds(key, value))) return false
     if (words.length === 0) return true
     const text = FIELDS.map(field => fields[field]).join(' ')
     return words.every(({ text: word, negated }) => text.includes(word) !== negated)

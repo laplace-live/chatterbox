@@ -10,8 +10,10 @@ import {
   LIVE_EVENT_KIND,
   type LiveEventKind,
   type LiveEventScope,
+  type StoredDraw,
   type StoredLiveEvent,
   type StoredSuperChat,
+  winnersOf,
 } from '../lib/live-event-db'
 import { type LiveEventRow, toRows } from '../lib/live-event-rows'
 import { compileLiveEventSearch } from '../lib/live-event-search'
@@ -74,7 +76,7 @@ const KINDS: readonly { id: LiveEventKind; label: string }[] = [
 /** Drives the relative times; ticks only while the list is on screen. */
 const now = signal(Date.now())
 /** The result whose winners are showing, and the button they hang from. */
-const openWinners = signal<{ draw: Draw; anchor: HTMLElement } | null>(null)
+const openWinners = signal<{ draw: StoredDraw; anchor: HTMLElement } | null>(null)
 /** The user whose menu is showing, when their event was sent, and the name it hangs from. */
 const openUser = signal<{ user: MenuUser; at?: number; anchor: HTMLElement } | null>(null)
 /** Whether a press begun while the user menu was open is still down. */
@@ -337,16 +339,7 @@ function TimeDetails({ at }: { at: number }) {
   )
 }
 
-type Draw = Extract<StoredLiveEvent, { type: 'red-envelope-result' | 'lottery-result' }>
-
-/** Who won: 红包 sends `[uid, name, …]` tuples, without avatars. */
-function winnersOf(draw: Draw): MenuUser[] {
-  return draw.type === 'lottery-result'
-    ? draw.list.map(winner => ({ uid: winner.uid, name: winner.uname, avatar: winner.face }))
-    : draw.list.map(winner => ({ uid: winner[0], name: winner[1] }))
-}
-
-function WinnersButton({ event }: { event: Draw }) {
+function WinnersButton({ event }: { event: StoredDraw }) {
   const count = event.list.length
   if (count === 0) return <span class='shrink-0'>无人中奖</span>
   const open = openWinners.value?.draw.id === event.id
