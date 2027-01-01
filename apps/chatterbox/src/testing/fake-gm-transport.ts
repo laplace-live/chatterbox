@@ -11,6 +11,8 @@ export interface FakeGmRequest {
   fail(error?: string): void
   /** Fire `ontimeout`. */
   timeOut(): void
+  /** Fire `onabort`, as when the manager cancels the request itself. */
+  abort(): void
 }
 
 export const requests: FakeGmRequest[] = []
@@ -57,6 +59,12 @@ function event(status: number, body = '', responseHeaders = ''): GmResponseEvent
 
 /** Stand-in for the manager's `GM_xmlhttpRequest`: records each call instead of sending it. */
 export function GM_xmlhttpRequest(options: GmXmlhttpRequestOption<'text', unknown>): GmAbortHandle {
+  const finalUrl = typeof options.url === 'string' ? options.url : options.url instanceof URL ? options.url.href : ''
+  const responseEvent = (status: number, body = '', responseHeaders = '') => ({
+    ...event(status, body, responseHeaders),
+    finalUrl,
+    context: options.context,
+  })
   const request: FakeGmRequest = {
     options,
     aborted: 0,
@@ -64,7 +72,7 @@ export function GM_xmlhttpRequest(options: GmXmlhttpRequestOption<'text', unknow
       const raw = Object.entries(headers)
         .map(([name, value]) => `${name}: ${value}`)
         .join('\r\n')
-      const loaded = { ...event(status, body, raw), finalUrl: options.url, context: options.context }
+      const loaded = responseEvent(status, body, raw)
       options.onload?.call(loaded, loaded)
     },
     fail(error = '') {
@@ -72,14 +80,19 @@ export function GM_xmlhttpRequest(options: GmXmlhttpRequestOption<'text', unknow
       options.onerror?.call(failed, failed)
     },
     timeOut() {
-      options.ontimeout?.()
+      const timedOut = responseEvent(0)
+      options.ontimeout?.call(timedOut, timedOut)
+    },
+    abort() {
+      const aborted = responseEvent(0)
+      options.onabort?.call(aborted, aborted)
     },
   }
   requests.push(request)
   return {
     abort() {
       request.aborted++
-      options.onabort?.()
+      request.abort()
     },
   }
 }

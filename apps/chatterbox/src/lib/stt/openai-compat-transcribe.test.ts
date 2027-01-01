@@ -56,7 +56,7 @@ test("aborts (ours or the manager's) and timeouts settle without marking the ser
   stt.requests[1].timeOut()
   expect(await timedOut).toEqual({ ok: false, unreachable: false, message: '请求超时（60 秒）' })
   const managerAborted = stt.transcribeSegment(segment, live)
-  stt.requests[2].options.onabort?.()
+  stt.requests[2].abort()
   expect(await managerAborted).toEqual({ ok: false, unreachable: false, message: '请求已中止' })
 })
 
