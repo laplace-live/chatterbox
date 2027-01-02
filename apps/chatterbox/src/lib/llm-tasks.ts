@@ -124,17 +124,21 @@ export async function withLlmFallback<T>(
   attempt: (target: LlmProviderProfile, timeout?: number) => Promise<T>,
   signal?: AbortSignal
 ): Promise<T> {
+  const tried = new Set<string>()
+  // Read live, so a backup removed while an earlier model was pending gets no request.
+  const nextBackup = () => usableBackups(main).find(({ id, model }) => !tried.has(`${id}:${model}`))
   let target = main
-  for (const next of usableBackups(main)) {
+  while (true) {
     try {
-      return await attempt(target, LLM_FALLBACK_TIMEOUT_MS)
+      return await attempt(target, nextBackup() && LLM_FALLBACK_TIMEOUT_MS)
     } catch (err) {
-      if (signal?.aborted) throw err
+      const next = signal?.aborted ? undefined : nextBackup()
+      if (!next) throw err
       appendLog(`🔁 [LLM] ${targetName(target)} 调用失败，改用备用模型 ${targetName(next)}：${errorMessage(err)}`)
+      tried.add(`${next.id}:${next.model}`)
       target = next
     }
   }
-  return attempt(target)
 }
 
 /**

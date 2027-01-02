@@ -108,7 +108,7 @@ async function requestJson(
     // AbortError is a DOMException; let it propagate so callers see "cancelled" not "network died".
     if (err instanceof DOMException && err.name === 'AbortError') throw err
     if (err instanceof DOMException && err.name === 'TimeoutError' && !signal?.aborted) {
-      throw new Error(`请求超时（${timeout / 1000} 秒）`)
+      throw new Error(`请求超时（${Math.round(timeout / 1000)} 秒）`)
     }
     // DNS / network failures and a denied @connect prompt surface as a TypeError.
     throw new Error(`网络请求失败：${errorMessage(err)}`)

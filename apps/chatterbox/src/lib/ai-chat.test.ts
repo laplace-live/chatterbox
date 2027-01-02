@@ -1397,6 +1397,35 @@ describe('AI chat fallback models', () => {
     ])
   })
 
+  test('a model’s own retries share its 25 seconds', async () => {
+    const h = await withBackups('text-backup')
+    h.chatCompletion.mockImplementationOnce(async () => {
+      h.advance(6_000)
+      throw new Error('HTTP 400 Bad Request: response_format json_schema is not supported')
+    })
+    h.replies.push(new Error('请求超时（19 秒）'), reply())
+    await h.triggerNow()
+    expect(h.chatCompletion.mock.calls.map(([options]) => [options.model, options.timeout])).toEqual([
+      ['vision-model', 25_000],
+      ['vision-model', 19_000],
+      ['text-backup', undefined],
+    ])
+  })
+
+  test('stopping the engine cancels the pending call and tries no backup', async () => {
+    const h = await withBackups('text-backup')
+    const pending = Promise.withResolvers<string>()
+    h.chatCompletion.mockImplementationOnce(() => pending.promise)
+    h.engine.triggerNow()
+    await flush()
+    h.engine.stopAiChatEngine()
+    expect(h.call(0).signal?.aborted).toBe(true)
+    pending.reject(new Error('HTTP 429 Too Many Requests'))
+    await flush()
+    expect(models(h)).toEqual(['vision-model'])
+    expect(h.log).not.toHaveBeenCalled()
+  })
+
   test('the round’s own deadline stops the chain', async () => {
     const h = await withBackups('text-backup')
     h.chatCompletion.mockImplementationOnce(

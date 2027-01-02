@@ -23,6 +23,7 @@ const backup: LlmProviderProfile = { ...provider, id: 'backup', name: 'Backup', 
 async function loadLlmTasks(refs: LlmModelRef[] = [], providers = [provider, backup]) {
   const complete = mock(async (_options: ChatCompletionOptions) => '好耶！')
   const log = mock((_line: string) => {})
+  const llmFallbackModels = signal(refs)
   const tasks = await loadWithMocks<typeof import('./llm-tasks')>(new URL('./llm-tasks.ts', import.meta.url), {
     './llm': { chatCompletion: complete },
     './log': { appendLog: log },
@@ -30,7 +31,7 @@ async function loadLlmTasks(refs: LlmModelRef[] = [], providers = [provider, bac
     './store': {
       activeLlmProvider: signal(provider),
       llmProviders: signal(providers),
-      llmFallbackModels: signal(refs),
+      llmFallbackModels,
       llmPromptsAutoBlend: signal([FEATURE_PROMPT]),
       llmActivePromptAutoBlend: signal(0),
       llmPromptsGlobal: signal([]),
@@ -40,7 +41,7 @@ async function loadLlmTasks(refs: LlmModelRef[] = [], providers = [provider, bac
   /** `provider/model` of every request so far. */
   const called = () =>
     complete.mock.calls.map(([{ base, model }]) => `${providers.find(p => p.apiBase === base)?.id}/${model}`)
-  return { tasks, complete, log, called }
+  return { tasks, complete, log, llmFallbackModels, called }
 }
 
 describe('polishWithLlm', () => {
@@ -129,6 +130,16 @@ describe('LLM fallback', () => {
     await expect(h.tasks.polishWithLlm('autoBlend', '好耶', { signal: controller.signal })).rejects.toThrow()
     expect(h.called()).toEqual(['test/model'])
     expect(h.log).not.toHaveBeenCalled()
+  })
+
+  test('a backup removed while the main model is pending gets no request', async () => {
+    const h = await loadLlmTasks(refs)
+    h.complete.mockImplementationOnce(async () => {
+      h.llmFallbackModels.value = refs.slice(1)
+      throw new Error('HTTP 429')
+    })
+    await h.tasks.polishWithLlm('autoBlend', '好耶')
+    expect(h.called()).toEqual(['test/model', 'test/b2'])
   })
 
   test('an empty reply is a refusal, not a failure', async () => {

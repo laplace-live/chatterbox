@@ -162,6 +162,8 @@ let inflight = false
 let startCount = 0
 /** Bumped on teardown; a send from an older session is dropped, even from the send queue. */
 let session = 0
+/** The latest round's LLM calls; aborted on teardown. */
+let llmCalls: AbortController | null = null
 
 /** Buffer looks ready (endpoint detected / sentence-final / long). */
 const DEBOUNCE_READY_MS = 500
@@ -613,8 +615,12 @@ async function callAiChatLlm(
     : `${source.label}："${source.text}"`
   // Bound the request so a stalled fetch can't wedge the engine (see LLM_CALL_TIMEOUT_MS).
   const controller = new AbortController()
+  llmCalls = controller
+  const isCurrent = sessionGuard()
   const timeoutId = setTimeout(() => controller.abort(), LLM_CALL_TIMEOUT_MS)
   const attempt = async (provider: LlmProviderProfile, timeout?: number): Promise<AiChatCallResult> => {
+    // Shared by this model's own retries.
+    const deadline = timeout && Date.now() + timeout
     const key = modelKey(provider)
     let rfMode = responseFormatModes.get(key) ?? 'json_schema'
     const downgrade = providerRejectsImages(provider) ? 'none' : mediaDowngrades.get(key)
@@ -646,7 +652,7 @@ async function callAiChatLlm(
           temperature: aiChatTemperature.value,
           responseFormat: buildResponseFormat(rfMode, maxLen, fields),
           signal: controller.signal,
-          timeout,
+          timeout: deadline && deadline - Date.now(),
           onPromptTokens: tokens => {
             promptTokens = tokens
           },
@@ -697,6 +703,7 @@ async function callAiChatLlm(
   try {
     return await withLlmFallback(main, attempt, controller.signal)
   } catch (err) {
+    if (!isCurrent()) return null
     if (err instanceof DOMException && err.name === 'AbortError') {
       appendLog(`⏱️ [AI 融入] LLM 调用超时（${Math.round(LLM_CALL_TIMEOUT_MS / 1000)} 秒），已跳过本次生成`)
       return null
@@ -1013,6 +1020,7 @@ export function stopAiChatEngine(): void {
   startCount--
   if (startCount > 0) return
   session++
+  llmCalls?.abort()
   // Like start: a stopped engine must not leave candidates that can still be sent.
   pendingCandidates.value = []
   for (const dispose of teardown.splice(0)) dispose()
