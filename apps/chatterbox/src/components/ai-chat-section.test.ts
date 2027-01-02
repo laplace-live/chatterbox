@@ -19,8 +19,10 @@ async function renderSection() {
         aiChatLastGenAt: signal(null),
         aiChatLastPromptTokens: signal(null),
         aiChatStatus: signal('idle'),
+        aiChatSttCooldownUntil: signal(0),
         aiChatViewerCount: signal(0),
         aiChatVisionNote: signal(''),
+        getAiChatSttCooldownSec: () => 15,
         pendingCandidates: signal([]),
       },
       '../lib/llm-tasks': { describeLlmGap: () => null },
@@ -56,6 +58,7 @@ describe('AI 融入高级设置', () => {
       aiChatViewerWindow: store.aiChatViewerWindow,
       aiChatContextMax: store.aiChatContextMaxChars,
       aiChatTemperature: store.aiChatTemperature,
+      aiChatSttCooldownSec: store.aiChatSttCooldownSec,
     }
     for (const [id, setting] of Object.entries(fields)) {
       const defaultValue = setting.value
@@ -64,5 +67,44 @@ describe('AI 融入高级设置', () => {
       typeInto(tree, id, '')
       expect({ id, value: setting.value }).toEqual({ id, value: defaultValue })
     }
+  })
+
+  test('auto cooldown disables the fixed cooldown input', async () => {
+    const store = await loadWithFakeGm<typeof import('../lib/store')>(new URL('../lib/store.ts', import.meta.url))
+    store.aiChatSttCooldownAuto.value = true
+    const Stub = () => null
+    const section = await loadWithMocks<typeof import('./ai-chat-section')>(
+      new URL('./ai-chat-section.tsx', import.meta.url),
+      {
+        '@preact/signals': { useSignal: signal },
+        'preact/hooks': { useEffect: () => {} },
+        '../lib/ai-chat': {
+          aiChatHistory: signal([]),
+          aiChatLastGenAt: signal(null),
+          aiChatLastPromptTokens: signal(null),
+          aiChatStatus: signal('idle'),
+          aiChatSttCooldownUntil: signal(0),
+          aiChatViewerCount: signal(0),
+          aiChatVisionNote: signal(''),
+          getAiChatSttCooldownSec: () => 15,
+          pendingCandidates: signal([]),
+        },
+        '../lib/llm-tasks': { describeLlmGap: () => null },
+        '../lib/store': store,
+        '../lib/vision/availability': {},
+        '../lib/vision/captioner': {},
+        '../lib/vision/frame-sampler': {},
+        './prompt-picker': { PromptPicker: Stub },
+        './ui/accordion': { AccordionContent: Stub, AccordionItem: Stub, AccordionTrigger: Stub },
+        './ui/button': { Button: Stub },
+        './ui/checkbox': { Checkbox: Stub },
+        './ui/input': { Input: Stub },
+        './ui/label': { Label: Stub },
+        './ui/scroll-area': { ScrollArea: Stub },
+      }
+    )
+    const tree = section.AiChatSection()
+    const cooldownInput = findVNodes(tree, ({ props }) => props.id === 'aiChatSttCooldownSec')[0]
+    expect(cooldownInput?.props.disabled).toBe(true)
   })
 })

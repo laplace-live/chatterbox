@@ -3,6 +3,7 @@ import { computed, signal } from '@preact/signals'
 import type { DanmakuEvent } from './danmaku-stream'
 
 import { ensureRoomId, getCsrfToken, getDedeUid, setRandomDanmakuColor } from './api'
+import { calcAutoCooldownSec, createCpmTracker } from './chat-rate'
 import { isCopyNinjaMember } from './copy-ninja/settings'
 import { subscribeDanmaku } from './danmaku-stream'
 import { autoBlendDecisionEnabled } from './decision-settings'
@@ -65,23 +66,16 @@ export interface AutoBlendStatusValue {
 export const CANDIDATE_LIMIT = 3
 const SNAPSHOT_INTERVAL_MS = 500
 
-// CPM sampling window; short enough to catch surges, long enough to smooth noise.
-const CPM_WINDOW_SEC = 30
-// Extrapolation floor: caps absurd CPMs from a fresh tracker (one msg 100 ms in → 600/min).
-const CPM_MIN_WINDOW_MS = 2000
-
-const COOLDOWN_FLOOR_SEC = 2
-const COOLDOWN_CEILING_SEC = 60
-// Stealth factor: ~K/60 other messages land between our sends at any chat speed.
-const COOLDOWN_STEALTH_K = 300
+// Stealth factor: ~300/60 = 5 other messages land between our sends at any chat speed.
+const AUTO_COOLDOWN_BOUNDS = { floorSec: 2, ceilingSec: 60, stealthK: 300 }
 
 const SCENE_MAX_AGE_MS = 30_000
 
 const AVOID_REPEAT_MAX = 50
 
 const counters = new Map<string, Counter>()
-// Every non-self danmaku, candidate or not: CPM tracks ROOM activity. Pruned to `CPM_WINDOW_SEC` per read.
-const messageTimestamps: number[] = []
+// Every non-self danmaku, candidate or not: CPM tracks room activity.
+const cpmTracker = createCpmTracker()
 // Until then every danmaku is discarded, so post-trigger noise can't stack into a back-to-back send.
 let cooldownUntil = 0
 
@@ -113,29 +107,16 @@ function pruneExpired(now: number): void {
   }
 }
 
-/** Current chats-per-minute, extrapolated from the tracked span (floored by `CPM_MIN_WINDOW_MS`). */
-function getCurrentCpm(now: number): number {
-  const cutoff = now - CPM_WINDOW_SEC * 1000
-  let stale = 0
-  while (stale < messageTimestamps.length && messageTimestamps[stale] < cutoff) stale++
-  messageTimestamps.splice(0, stale)
-  const n = messageTimestamps.length
-  if (n === 0) return 0
-  const windowMs = Math.max(CPM_MIN_WINDOW_MS, Math.min(now - messageTimestamps[0], CPM_WINDOW_SEC * 1000))
-  return Math.round((n * 60_000) / windowMs)
-}
-
-/** Cooldown (sec) a trigger engages: the fixed setting, or `K / cpm` clamped to floor/ceiling (cpm 0 → ceiling). */
+/** Cooldown (sec) a trigger engages: the fixed setting, or CPM-derived stealth cooldown. */
 function cooldownSecFor(cpm: number): number {
   if (!autoBlendCooldownAuto.value) return autoBlendCooldownSec.value
-  if (cpm <= 0) return COOLDOWN_CEILING_SEC
-  return Math.min(COOLDOWN_CEILING_SEC, Math.max(COOLDOWN_FLOOR_SEC, Math.round(COOLDOWN_STEALTH_K / cpm)))
+  return calcAutoCooldownSec(cpm, AUTO_COOLDOWN_BOUNDS)
 }
 
 /** Recompute the UI snapshot; writes `autoBlendStatus` only on change to avoid spurious re-renders. */
 function emitStatus(now: number): void {
   const cooldownRemainingSec = Math.max(0, Math.ceil((cooldownUntil - now) / 1000))
-  const chatsPerMinute = getCurrentCpm(now)
+  const chatsPerMinute = cpmTracker.getCpm(now)
   const cooldownEffectiveSec = cooldownSecFor(chatsPerMinute)
 
   const candidates: AutoBlendCandidate[] = []
@@ -182,7 +163,7 @@ function recordDanmaku(ev: DanmakuEvent): void {
   if (uid && ((myUid && uid === myUid) || isCopyNinjaMember(uid))) return
 
   const now = Date.now()
-  messageTimestamps.push(now)
+  cpmTracker.record(now)
   const displayText = ev.text.trim()
   const text = ev.emoticonUnique ?? displayText
   if (autoBlendDecisionEnabled.value && text && !unsendableEmote && !isBlacklisted(uid, text, displayText)) {
@@ -268,7 +249,7 @@ async function triggerSend(originalText: string, uniqueUsers: number, totalCount
     : []
   const scene = visionEnabled.value ? currentScene(SCENE_MAX_AGE_MS, now)?.scene : undefined
   // Freeze before the first await; a fresh (not snapshot) cooldown cools a bursty room down aggressively at once.
-  cooldownUntil = now + cooldownSecFor(getCurrentCpm(now)) * 1000
+  cooldownUntil = now + cooldownSecFor(cpmTracker.getCpm(now)) * 1000
   counters.clear()
   try {
     const csrfToken = getCsrfToken()
@@ -381,7 +362,7 @@ export function stopAutoBlend(): void {
   unsubscribe?.()
   unsubscribe = null
   counters.clear()
-  messageTimestamps.length = 0
+  cpmTracker.clear()
   cooldownUntil = 0
   recentTriggeredTexts = []
   recentDecisionMessages.length = 0
