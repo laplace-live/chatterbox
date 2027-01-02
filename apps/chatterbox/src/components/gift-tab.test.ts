@@ -178,3 +178,16 @@ test('a press whose mouseup never comes stops holding the rows after a second', 
   jest.advanceTimersByTime(2)
   expect(listed().ids).toEqual(['second', 'first'])
 })
+
+test('a paused 礼物 tab says so, and its button resumes recording', async () => {
+  const h = await importFresh<Harness>(code)
+  const notice = () =>
+    findVNodes(h.render(h.GiftTab), ({ type }) => typeof type === 'function' && type.name === 'PausedNotice')
+  expect(notice()).toEqual([])
+
+  h.store.liveEventRecordingEnabled.value = false
+  const [button] = findVNodes(renderInto(notice(), 'PausedNotice'), ({ props }) => props.onClick !== undefined)
+  handlerOf(button, 'onClick')()
+  expect(h.store.liveEventRecordingEnabled.value).toBe(true)
+  expect(notice()).toEqual([])
+})

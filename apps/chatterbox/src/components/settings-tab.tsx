@@ -42,6 +42,7 @@ import {
   invisibleCharCustom,
   invisibleCharPreset,
   laplaceChatRelayEnabled,
+  liveEventRecordingEnabled,
   llmActivePromptAiChat,
   llmActivePromptAutoBlend,
   llmActivePromptAutoSend,
@@ -1100,6 +1101,11 @@ export function SettingsTab() {
             {signalCheckbox('hideUidWatermark', hideUidWatermark, '隐藏UID标记水印')}
             {signalCheckbox('floatingInputEnabled', floatingInputEnabled, '开启悬浮弹幕输入框')}
             {signalCheckbox('forceCstTime', forceCstTime, '强制使用中国标准时间（GMT+8）')}
+            {signalCheckbox(
+              'liveEventRecordingEnabled',
+              liveEventRecordingEnabled,
+              '在「礼物」页记录付费事件（所有直播间）'
+            )}
           </div>
 
           <Separator className='my-3' />
