@@ -9,7 +9,13 @@ import type { RemoteKeywords, ReplacementRule } from '../lib/store'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
 import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD } from '../lib/auto-seek-rate'
-import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
+import {
+  BASE_URL,
+  DEFAULT_DANMAKU_USERNAME_FORMAT,
+  DEFAULT_INVISIBLE_CHAR,
+  INVISIBLE_CHAR_CUSTOM,
+  INVISIBLE_CHAR_PRESETS,
+} from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
 import { describeLlmBackupGap, LLM_FALLBACK_TIMEOUT_MS } from '../lib/llm-tasks'
@@ -34,6 +40,8 @@ import {
   danmakuDirectAlwaysShow,
   danmakuDirectConfirm,
   danmakuDirectMode,
+  danmakuUsernameEnabled,
+  danmakuUsernameFormat,
   dialogOpen,
   floatingInputEnabled,
   forceScrollDanmaku,
@@ -1213,6 +1221,27 @@ export function SettingsTab() {
             </div>
             {signalCheckbox('forceScrollDanmaku', forceScrollDanmaku, '脚本载入时强制配置弹幕位置为滚动方向')}
             {signalCheckbox('selfDanmakuBorder', selfDanmakuBorder, '为自己发送的弹幕显示边框（收到服务器回显后绘制）')}
+            {signalCheckbox('danmakuUsernameEnabled', danmakuUsernameEnabled, '在视频弹幕上显示用户名')}
+            <div class='pl-5'>
+              <div class='flex items-center gap-2'>
+                <Label htmlFor='danmakuUsernameFormat'>格式</Label>
+                <Input
+                  id='danmakuUsernameFormat'
+                  placeholder={DEFAULT_DANMAKU_USERNAME_FORMAT}
+                  className={FILL_INPUT_CLASS}
+                  disabled={!danmakuUsernameEnabled.value}
+                  value={danmakuUsernameFormat.value}
+                  onInput={e => {
+                    danmakuUsernameFormat.value = e.currentTarget.value
+                  }}
+                />
+              </div>
+              <div class='mt-1 text-ga6'>
+                可用 <code>{'{username}'}</code> 用户名、<code>{'{content}'}</code> 弹幕内容、<code>{'{level}'}</code>{' '}
+                粉丝勋章等级、<code>{'{medal}'}</code>{' '}
+                粉丝勋章名称。用户名颜色对应大航海等级，未佩戴勋章时省略勋章，留空则使用默认格式
+              </div>
+            </div>
             {signalCheckbox('optimizeLayout', optimizeLayout, '优化布局')}
             {signalCheckbox('hideUidWatermark', hideUidWatermark, '隐藏UID标记水印')}
             {signalCheckbox('floatingInputEnabled', floatingInputEnabled, '开启悬浮弹幕输入框')}

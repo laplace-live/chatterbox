@@ -54,10 +54,15 @@ async function setup(options: { enabled?: boolean; anonUid?: string } = {}) {
     LiveDanmakuEngine: { default: Engine },
     BilibiliLive: { ANON_UID: options.anonUid },
   }
+  const danmakuEngine = await loadWithMocks<typeof import('./danmaku-engine')>(
+    new URL('./danmaku-engine.ts', import.meta.url),
+    { $: { unsafeWindow: page }, './utils': { isRecord, readPath } }
+  )
   const mod = await loadWithMocks<typeof import('./self-danmaku-border')>(
     new URL('./self-danmaku-border.ts', import.meta.url),
     {
       $: { unsafeWindow: page },
+      './danmaku-engine': danmakuEngine,
       './live-messages': {
         onLiveMessage: (_cmd: string, listener: () => void) => {
           listeners.push(listener)

@@ -8,6 +8,7 @@ import type { SttModelOption, SttProvider, SttTranslationApi } from './stt/types
 import { GM_deleteValue, GM_getValue, GM_setValue } from '$'
 import {
   DEEPGRAM_DEFAULT_MODEL,
+  DEFAULT_DANMAKU_USERNAME_FORMAT,
   DEFAULT_INVISIBLE_CHAR,
   ELEVENLABS_DEFAULT_MODEL,
   GEMINI_DEFAULT_MODEL,
@@ -58,6 +59,10 @@ export const autoSendYolo = gmSignal('autoSendYolo', false)
 export const forceScrollDanmaku = gmSignal('forceScrollDanmaku', false)
 /** Box this account's danmaku on the video like B站's own sends; see `lib/self-danmaku-border.ts`. */
 export const selfDanmakuBorder = gmSignal('selfDanmakuBorder', false)
+/** Show who sent each danmaku on the video; see `lib/danmaku-username.ts`. */
+export const danmakuUsernameEnabled = gmSignal('danmakuUsernameEnabled', true)
+/** Layout for the above; blank falls back to the default. */
+export const danmakuUsernameFormat = gmSignal('danmakuUsernameFormat', DEFAULT_DANMAKU_USERNAME_FORMAT)
 export const optimizeLayout = gmSignal('optimizeLayout', false)
 export const hideUidWatermark = gmSignal('hideUidWatermark', false)
 // One-shot default flip: v4.13.0 persisted `floatingInputEnabled: false` for everyone, so enable existing users once while letting later opt-outs stick.

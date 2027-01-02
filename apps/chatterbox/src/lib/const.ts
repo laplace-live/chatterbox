@@ -61,6 +61,9 @@ export const WEB_AUDIO_DEVICE_ID = '__web_audio__'
 /** mpegts.js FLV / MPEG-TS demuxer. UMD bundle — assigns to `window.mpegts` at runtime. */
 export const MPEGTS_CDN_URL = 'https://unpkg.com/mpegts.js@1.8.2/dist/mpegts.js'
 
+/** Who sent a danmaku, on the video: a sender without a 粉丝勋章 shows as `username: content`. */
+export const DEFAULT_DANMAKU_USERNAME_FORMAT = '{level} {username}: {content}'
+
 /** Char inserted by 随机字符 (dedup-bypass) and AI规避 (splits sensitive words): U+00AD SOFT HYPHEN. */
 export const DEFAULT_INVISIBLE_CHAR = '\u00AD'
 
