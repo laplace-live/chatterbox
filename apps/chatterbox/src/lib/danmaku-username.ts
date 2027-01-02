@@ -71,6 +71,22 @@ function createLabel(template: string, sender: DanmakuSender, colors: Record<Sen
   return label
 }
 
+let canvas: CanvasRenderingContext2D | null = null
+
+/** Width of `labels` in the font B站 gave `element`, without a page layout; undefined when the font can't be read. */
+function measureLabels({ style }: HTMLElement, labels: HTMLElement[]): number | undefined {
+  canvas ??= document.createElement('canvas').getContext('2d')
+  const fontSize = Number.parseFloat(style.getPropertyValue('--fontSize'))
+  if (!canvas || !fontSize) return undefined
+  let width = 0
+  for (const node of labels.flatMap(label => [...label.childNodes])) {
+    const scale = node instanceof HTMLElement ? Number.parseFloat(node.style.fontSize) || 1 : 1
+    canvas.font = `${style.getPropertyValue('--fontWeight')} ${fontSize * scale}px ${style.getPropertyValue('--fontFamily')}`
+    width += canvas.measureText(node.textContent ?? '').width
+  }
+  return Math.ceil(width)
+}
+
 /** Add the sender to a danmaku B站 has just rendered but not yet measured; false when it's one we leave alone. */
 function labelDanmaku(render: unknown): boolean {
   if (!isRecord(render)) return false
@@ -98,21 +114,25 @@ function labelDanmaku(render: unknown): boolean {
     level: medalColor,
     medal: medalColor,
   }
-  if (before) element.prepend(createLabel(before, sender, colors))
-  if (after) element.append(createLabel(after, sender, colors))
+  const head = createLabel(before, sender, colors)
+  const tail = createLabel(after, sender, colors)
+  if (before) element.prepend(head)
+  if (after) element.append(tail)
 
-  // B站 sizes an emote's element to its image, and hides text it can measure by character count until it enters.
+  // B站 hides text it can size by character count until it enters. Measuring it on the page would cost a layout each time.
+  const labelWidth = element.style.getPropertyValue('--display') ? measureLabels(element, [head, tail]) : undefined
+  if (labelWidth === undefined) element.style.removeProperty('--display')
+  // B站 sizes an emote's element to its image.
   element.style.width = 'auto'
   element.style.overflow = 'visible'
-  element.style.removeProperty('--display')
   // Speed, lanes and removal all follow from this size, so it has to cover the label.
   render.getSize = function (this: unknown) {
     const size: unknown = Reflect.apply(getSize, this, [])
+    const width = Number(readPath(size, 'width')) || 0
+    const height = Number(readPath(size, 'height')) || 0
+    if (labelWidth !== undefined) return { width: width + labelWidth, height }
     const box = element.getBoundingClientRect()
-    return {
-      width: Math.max(Number(readPath(size, 'width')) || 0, box.width),
-      height: Math.max(Number(readPath(size, 'height')) || 0, box.height),
-    }
+    return { width: Math.max(width, box.width), height: Math.max(height, box.height) }
   }
   return true
 }

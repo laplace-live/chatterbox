@@ -13,10 +13,21 @@ class FakeElement {
     fontSize: '',
     width: '10px',
     overflow: 'hidden',
-    display: 'none',
+    getPropertyValue: (name: string) => this.variables[name] ?? '',
     removeProperty: (name: string) => {
-      if (name === '--display') this.style.display = ''
+      delete this.variables[name]
     },
+  }
+  /** What B站 sets on live text it can size by character count. */
+  variables: Record<string, string> = {
+    '--display': 'none',
+    '--fontSize': '20px',
+    '--fontWeight': 'bold',
+    '--fontFamily': 'SimHei, Arial',
+  }
+  layouts = 0
+  get childNodes(): { textContent: string }[] {
+    return this.children.map(child => (typeof child === 'string' ? { textContent: child } : child))
   }
   append(...nodes: (FakeElement | string)[]) {
     this.children.push(...nodes)
@@ -31,6 +42,7 @@ class FakeElement {
     this.children = [value]
   }
   getBoundingClientRect() {
+    this.layouts++
     return { width: this.textContent.length * 10, height: 20 }
   }
   /** Style of the element holding exactly `content`. */
@@ -44,11 +56,24 @@ class FakeElement {
   }
 }
 
+/** Text is half its font size wide per character. */
+class FakeCanvas {
+  font = ''
+  getContext() {
+    return this
+  }
+  measureText(content: string) {
+    const [, size] = /^bold ([\d.]+)px SimHei, Arial$/.exec(this.font) ?? []
+    return { width: (content.length * Number(size)) / 2 }
+  }
+}
+
 /** One danmaku on the video; `getSize` counts only B站's own text, like the engine's character table. */
 class FakeRender {
   element = new FakeElement()
   constructor(readonly textData: Record<string, unknown>) {
     this.element.append(String(textData.text))
+    Object.assign(this.element.variables, textData.variables)
   }
   getSize() {
     return { width: String(this.textData.text).length * 10, height: 18 }
@@ -106,7 +131,10 @@ async function setup(options: { enabled?: boolean; format?: string } = {}) {
       './store': { danmakuUsernameEnabled: enabled, danmakuUsernameFormat: format },
       './utils': utils,
     },
-    { HTMLElement: FakeElement, document: { createElement: () => new FakeElement() } }
+    {
+      HTMLElement: FakeElement,
+      document: { createElement: (tag: string) => (tag === 'canvas' ? new FakeCanvas() : new FakeElement()) },
+    }
   )
   mod.installDanmakuUsername()
   const engine = new Engine()
@@ -172,12 +200,25 @@ describe('installDanmakuUsername', () => {
     expect(texts()).toEqual(['小明: a', 'b（酷萨26 小明）', 'c'])
   })
 
-  test('counts the label in the size B站 lays the danmaku out with', async () => {
-    const { deliver, rendered } = await setup()
+  test('adds the label to the size B站 counts by character, without a page layout', async () => {
+    const { deliver, rendered } = await setup({ format: '{level} {username}: {content}~' })
     deliver(danmaku('好耶'))
     const [render] = rendered()
-    expect(render.getSize()).toEqual({ width: '26 小明: 好耶'.length * 10, height: 20 })
-    expect(render.element.style).toMatchObject({ width: 'auto', overflow: 'visible', display: '' })
+    // B站's own 20 for 好耶, 2 × 7.5 for the smaller level, then 10 for each of ` 小明: ` and `~`.
+    expect(render.getSize()).toEqual({ width: 20 + 15 + 50 + 10, height: 18 })
+    expect(render.element.layouts).toBe(0)
+    expect(render.element.variables['--display']).toBe('none')
+  })
+
+  test('measures on the page what B站 cannot count, or when its font is unknown', async () => {
+    const { deliver, rendered } = await setup()
+    for (const missing of ['--display', '--fontSize']) {
+      deliver(danmaku('好耶', { variables: { [missing]: '' } }))
+      const render = rendered().at(-1)
+      expect(render?.getSize()).toEqual({ width: '26 小明: 好耶'.length * 10, height: 20 })
+      expect(render?.element.variables['--display']).toBeUndefined()
+      expect(render?.element.style).toMatchObject({ width: 'auto', overflow: 'visible' })
+    }
   })
 
   test('inserts names and formats as text, never as markup', async () => {
