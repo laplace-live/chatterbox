@@ -61,7 +61,7 @@ export const forceScrollDanmaku = gmSignal('forceScrollDanmaku', false)
 export const selfDanmakuBorder = gmSignal('selfDanmakuBorder', false)
 /** Show who sent each danmaku on the video; see `lib/danmaku-username.ts`. */
 export const danmakuUsernameEnabled = gmSignal('danmakuUsernameEnabled', true)
-/** Layout for the above; blank falls back to the default. */
+/** Format for `danmakuUsernameEnabled`; blank falls back to the default. */
 export const danmakuUsernameFormat = gmSignal('danmakuUsernameFormat', DEFAULT_DANMAKU_USERNAME_FORMAT)
 export const optimizeLayout = gmSignal('optimizeLayout', false)
 export const hideUidWatermark = gmSignal('hideUidWatermark', false)

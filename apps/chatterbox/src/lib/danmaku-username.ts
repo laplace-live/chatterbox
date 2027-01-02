@@ -1,19 +1,14 @@
 import { DEFAULT_DANMAKU_USERNAME_FORMAT } from './const'
 import { createEngineHook } from './danmaku-engine'
-import { onLiveMessage } from './live-messages'
 import { danmakuUsernameEnabled, danmakuUsernameFormat } from './store'
 import { isRecord, readPath } from './utils'
 
-/** What a format can show about the sender; empty when unknown. */
-interface DanmakuSender {
-  username: string
-  /** 粉丝勋章 level. */
-  level: string
-  /** 粉丝勋章 name. */
-  medal: string
-}
+/** What a format can show about the sender; `level` and `medal` are the 粉丝勋章's level and name. */
+const FIELDS = ['username', 'level', 'medal'] as const
+type SenderField = (typeof FIELDS)[number]
+/** Each field's text; empty when unknown. */
+type DanmakuSender = Record<SenderField, string>
 
-const FIELDS = ['username', 'level', 'medal'] as const satisfies (keyof DanmakuSender)[]
 const FIELD_TOKEN = new RegExp(`(\\{(?:${FIELDS.join('|')})\\})`)
 
 // The engine's `mode`s whose element is the plain text or emote: 滚动, 底部, 顶部 and 逆向, then text with an icon before or
@@ -58,8 +53,8 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-/** Insert `template` into `element` with its fields filled in; values land as text nodes, never as HTML. */
-function createLabel(template: string, sender: DanmakuSender, colors: Record<keyof DanmakuSender, string>) {
+/** A span of `template` with its fields filled in; values land as text nodes, never as HTML. */
+function createLabel(template: string, sender: DanmakuSender, colors: Record<SenderField, string>) {
   const label = document.createElement('span')
   for (const token of template.split(FIELD_TOKEN)) {
     const field = FIELDS.find(name => token === `{${name}}`)
@@ -144,14 +139,12 @@ function patchRenderer(engine: unknown): void {
   }
 }
 
-const hook = createEngineHook((engine, _msg, handle) => {
+const hook = createEngineHook(danmakuUsernameEnabled, (engine, _msg, handle) => {
   patchRenderer(engine)
   return handle()
 })
 
 /** Show who sent each danmaku on the video, in the user's format. */
 export function installDanmakuUsername(): void {
-  onLiveMessage('DANMU_MSG', () => {
-    if (danmakuUsernameEnabled.value) hook.patch()
-  })
+  hook.install()
 }

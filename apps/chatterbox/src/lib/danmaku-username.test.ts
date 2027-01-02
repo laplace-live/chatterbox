@@ -8,7 +8,6 @@ import { isRecord, readPath } from './utils'
 /** Just enough of an element to hold a label. */
 class FakeElement {
   children: (FakeElement | string)[] = []
-  width = 0
   style = {
     color: '',
     fontSize: '',
@@ -89,18 +88,21 @@ async function setup(options: { enabled?: boolean; format?: string } = {}) {
   const utils = { isRecord, readPath }
   const danmakuEngine = await loadWithMocks<typeof import('./danmaku-engine')>(
     new URL('./danmaku-engine.ts', import.meta.url),
-    { $: { unsafeWindow: page }, './utils': utils }
+    {
+      $: { unsafeWindow: page },
+      './live-messages': {
+        onLiveMessage: (_cmd: string, listener: () => void) => {
+          listeners.push(listener)
+        },
+      },
+      './utils': utils,
+    }
   )
   const mod = await loadWithMocks<typeof import('./danmaku-username')>(
     new URL('./danmaku-username.ts', import.meta.url),
     {
       './const': { DEFAULT_DANMAKU_USERNAME_FORMAT },
       './danmaku-engine': danmakuEngine,
-      './live-messages': {
-        onLiveMessage: (_cmd: string, listener: () => void) => {
-          listeners.push(listener)
-        },
-      },
       './store': { danmakuUsernameEnabled: enabled, danmakuUsernameFormat: format },
       './utils': utils,
     },

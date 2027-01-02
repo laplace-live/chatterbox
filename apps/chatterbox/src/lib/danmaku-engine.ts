@@ -1,4 +1,7 @@
+import type { Signal } from '@preact/signals'
+
 import { unsafeWindow } from '$'
+import { onLiveMessage } from './live-messages'
 import { isRecord, readPath } from './utils'
 
 // B站 page global; narrowed where read.
@@ -11,11 +14,8 @@ declare global {
 /** Replaces the engine's handling of one socket message; calls `handle` to run B站's own and returns its result. */
 type AroundMessage = (engine: unknown, msg: unknown, handle: () => unknown) => unknown
 
-/**
- * A wrap of `handleSocketMessage` on B站's video danmaku engine. The engine loads late and may be reloaded, so call `patch`
- * while a DANMU_MSG is parsed, right before the engine handles that message; each engine build is wrapped once.
- */
-export function createEngineHook(around: AroundMessage) {
+/** A wrap of `handleSocketMessage` on B站's video danmaku engine, for a feature that `enabled` switches. */
+export function createEngineHook(enabled: Signal<boolean>, around: AroundMessage) {
   const patchedPrototypes = new WeakSet<object>()
   const status = {
     patched: false,
@@ -34,9 +34,17 @@ export function createEngineHook(around: AroundMessage) {
     patchedPrototypes.add(proto)
     status.patched = true
     proto.handleSocketMessage = function (this: unknown, ...args: unknown[]) {
-      return around(this, args[0], () => Reflect.apply(handleSocketMessage, this, args))
+      const handle = () => Reflect.apply(handleSocketMessage, this, args)
+      return enabled.value ? around(this, args[0], handle) : handle()
     }
   }
 
-  return { status, patch }
+  /** The engine loads late and may be reloaded, so patch as each DANMU_MSG is parsed, right before the engine handles it. */
+  function install(): void {
+    onLiveMessage('DANMU_MSG', () => {
+      if (enabled.value) patch()
+    })
+  }
+
+  return { status, install }
 }

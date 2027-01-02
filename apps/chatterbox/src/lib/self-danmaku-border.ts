@@ -1,6 +1,5 @@
 import { unsafeWindow } from '$'
 import { createEngineHook } from './danmaku-engine'
-import { onLiveMessage } from './live-messages'
 import { selfDanmakuBorder } from './store'
 import { isRecord, readPath } from './utils'
 
@@ -64,7 +63,7 @@ function isOwnEcho(opts: Record<string, unknown>, msg: unknown): boolean {
 /** The engine's danmaku layer when `msg` should be boxed. Never throws, so B站's handler always runs. */
 function boxTarget(engine: unknown, msg: unknown): Record<string, unknown> | undefined {
   try {
-    if (!selfDanmakuBorder.value || !isRecord(engine) || !isRecord(engine.opts)) return undefined
+    if (!isRecord(engine) || !isRecord(engine.opts)) return undefined
     return isRecord(engine.danmaku) && isOwnEcho(engine.opts, msg) ? engine.danmaku : undefined
   } catch {
     return undefined
@@ -94,7 +93,7 @@ function interceptAdds(layer: Record<string, unknown>): boolean {
 }
 
 /** Makes the items the engine adds for an own echo carry B站's self box. */
-const hook = createEngineHook((engine, msg, handle) => {
+const hook = createEngineHook(selfDanmakuBorder, (engine, msg, handle) => {
   const layer = boxTarget(engine, msg)
   if (layer) layerIncompatible = !interceptAdds(layer)
   if (!layer || layerIncompatible) return handle()
@@ -108,7 +107,5 @@ const hook = createEngineHook((engine, msg, handle) => {
 
 /** Box this viewer's danmaku on the video the way B站 boxes its own sends, drawn when the echo arrives. */
 export function installSelfDanmakuBorder(): void {
-  onLiveMessage('DANMU_MSG', () => {
-    if (selfDanmakuBorder.value) hook.patch()
-  })
+  hook.install()
 }
