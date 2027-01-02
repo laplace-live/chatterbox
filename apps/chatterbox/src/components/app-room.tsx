@@ -62,7 +62,7 @@ export function AppRoom() {
 
   useModule(startLaplaceChatRelay, stopLaplaceChatRelay, laplaceChatRelayEnabled.value)
 
-  // Always on: the 礼物 tab lists every paid event seen in this room, even while the panel is closed.
+  // Always on: it records while the panel is closed, and keeps stored events listed while recording is paused.
   useModule(startLiveEvents, stopLiveEvents)
   // Always on so users can pre-blacklist spammers via the chat-item menu even while 自动融入 is off.
   useModule(startUserBlacklistHijack, stopUserBlacklistHijack)

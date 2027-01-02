@@ -75,6 +75,8 @@ export const danmakuDirectConfirm = gmSignal('danmakuDirectConfirm', false)
 export const danmakuDirectAlwaysShow = gmSignal('danmakuDirectAlwaysShow', false)
 /** 允许 LAPLACE Chat 控制台发送弹幕; synced so the dashboard bridge and every room tab agree. */
 export const laplaceChatRelayEnabled = gmSignal('laplaceChatRelayEnabled', false, { syncTabs: true })
+/** Record paid events for the 礼物 tab, in every room; synced because all room tabs write to one database. */
+export const liveEventRecordingEnabled = gmSignal('liveEventRecordingEnabled', true, { syncTabs: true })
 // Audio-only mode (`lib/audio-only.ts`): stops the native HLS pull and plays an `only_audio=1` FLV stream (~180 vs ~1700 kbps).
 /** 'off' = 视频, 'on' = 仅音频, 'auto' = 自适应音频 (audio-only just while the tab is hidden). */
 export type AudioOnlyMode = 'off' | 'on' | 'auto'

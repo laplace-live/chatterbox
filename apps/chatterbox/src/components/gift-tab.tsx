@@ -40,6 +40,7 @@ import {
   giftTabHideRead,
   giftTabSortByPrice,
   giftTabSortReverse,
+  liveEventRecordingEnabled,
   optimizeLayout,
 } from '../lib/store'
 import { errorMessage } from '../lib/utils'
@@ -725,6 +726,26 @@ function SettingCheckbox({ setting, children }: { setting: Signal<boolean>; chil
   )
 }
 
+/** Shown while recording is off in 设置, since events sent meanwhile can't be recovered later. */
+function PausedNotice() {
+  return (
+    <div class='flex items-center gap-1.5 rounded bg-ga1 px-1.5 py-1 text-[11px] text-ga6'>
+      <span class='min-w-0 flex-1'>已暂停记录，新的付费事件不会保存</span>
+      <Button
+        size='sm'
+        variant='outline'
+        className='shrink-0'
+        title='所有直播间恢复记录，也可在「设置」中切换'
+        onClick={() => {
+          liveEventRecordingEnabled.value = true
+        }}
+      >
+        恢复记录
+      </Button>
+    </div>
+  )
+}
+
 function ListMessage({ children }: { children: string }) {
   return <div class='py-6 text-center text-ga5'>{children}</div>
 }
@@ -772,6 +793,7 @@ export function GiftTab() {
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
+  const recording = liveEventRecordingEnabled.value
 
   useEffect(() => {
     if (!menuOpen) return
@@ -866,6 +888,8 @@ export function GiftTab() {
 
       {visible && <KindFilter />}
 
+      {!recording && <PausedNotice />}
+
       {storageError !== null && (
         <div class='text-[11px] text-danger'>无法写入浏览器数据库（{storageError}），记录只保留到刷新页面</div>
       )}
@@ -891,11 +915,13 @@ export function GiftTab() {
           <ListMessage>加载中…</ListMessage>
         ) : list.length === 0 ? (
           <ListMessage>
-            {!hasRecords.value
-              ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
-              : filtering
-                ? '没有符合条件的记录'
-                : '都已读'}
+            {!hasRecords.value && !recording
+              ? '本直播间还没有记录'
+              : !hasRecords.value
+                ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
+                : filtering
+                  ? '没有符合条件的记录'
+                  : '都已读'}
           </ListMessage>
         ) : (
           <ViewportList
