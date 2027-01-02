@@ -4,7 +4,7 @@ import * as signals from '@preact/signals'
 import type { SendDanmakuResult } from './api'
 import type { DanmakuEvent } from './danmaku-stream'
 import type { ChatCompletionOptions, LlmContentPart } from './llm'
-import type { LlmProviderProfile, VisionMode } from './store'
+import type { LlmModelRef, LlmProviderProfile, VisionMode } from './store'
 import type { LumaSample, RecentClip, SceneCutEvent, SceneNote, VisionAvailability, VisionFrame } from './vision/types'
 
 import { loadWithFakeGm } from '../testing/fake-gm'
@@ -96,6 +96,8 @@ async function createHarness() {
   }
   const settings = {
     activeLlmProvider: signal<LlmProviderProfile | null>(provider),
+    llmProviders: signal([provider]),
+    llmFallbackModels: signal<LlmModelRef[]>([]),
     aiChatAutoSend: signal(false),
     aiChatContextMaxChars: signal(2000),
     aiChatMaxMessageLength: signal(100),
@@ -166,6 +168,10 @@ async function createHarness() {
     fakes.scenes.push({ at, scene, source: noteSource })
   })
   let sceneCutListener: ((event: SceneCutEvent) => void) | undefined
+  const { withLlmFallback } = await loadWithMocks<typeof import('./llm-tasks')>(
+    new URL('./llm-tasks.ts', import.meta.url),
+    { './llm': { chatCompletion }, './log': { appendLog: log }, './store': settings, './utils': { errorMessage } }
+  )
   const dependencies = {
     '@preact/signals': signals,
     './api': { ensureRoomId: async () => 42, getCsrfToken: () => 'csrf' },
@@ -184,7 +190,7 @@ async function createHarness() {
       classifyMediaRejection: llm.classifyMediaRejection,
       modelRejectsImages: llm.modelRejectsImages,
     },
-    './llm-tasks': { getActiveLlmPrompt: () => PROMPT, isLlmReady: () => true },
+    './llm-tasks': { getActiveLlmPrompt: () => PROMPT, isLlmReady: () => true, withLlmFallback },
     './log': { appendLog: log },
     './send-queue': { enqueueDanmaku: enqueue, SendPriority: { AUTO: 0 } },
     './store': settings,
@@ -623,6 +629,7 @@ describe('AI chat stream vision', () => {
       'responseFormat',
       'signal',
       'temperature',
+      'timeout',
     ])
     expect([options.base, options.apiKey, options.model, options.temperature]).toEqual([
       'https://llm.test/v1',
@@ -1326,5 +1333,111 @@ describe('AI chat stream vision', () => {
     h.fakes.current = frame(15_000, 0)
     await h.say('画完了')
     expect(userText(h.call())).toContain('\n[画面]: 主播在画画\n[主播]: 看我画的\n[你已发送]: [候选:好看]\n')
+  })
+})
+
+describe('AI chat fallback models', () => {
+  const vision = { id: 'vision-backup', inputModalities: ['text', 'image'] }
+  const textOnly = { id: 'text-backup', inputModalities: ['text'] }
+
+  async function withBackups(...models: string[]) {
+    const h = await createHarness()
+    h.settings.llmProviders.value = [{ ...h.provider, models: [vision, textOnly] }]
+    h.settings.llmFallbackModels.value = models.map(model => ({ providerId: h.provider.id, model }))
+    return h
+  }
+  const models = (h: Awaited<ReturnType<typeof createHarness>>) =>
+    h.chatCompletion.mock.calls.map(([options]) => options.model)
+
+  test('a failed or unparsable main reply goes to the backup, and the next round starts with the main model', async () => {
+    const h = await withBackups('text-backup')
+    h.replies.push(new Error('HTTP 429 Too Many Requests'), reply({ message: '备用' }), '不是 JSON', reply())
+    await h.triggerNow()
+    expect(h.engine.pendingCandidates.value).toMatchObject([{ decision: { message: '备用' } }])
+    await h.triggerNow()
+    expect(models(h)).toEqual(['vision-model', 'text-backup', 'vision-model', 'text-backup'])
+  })
+
+  test('a text-only backup gets no pictures, and a later vision backup still does', async () => {
+    const h = await withBackups('text-backup', 'vision-backup')
+    h.settings.visionEnabled.value = true
+    h.fakes.current = frame(10_000, 120)
+    h.replies.push(new Error('HTTP 429'), new Error('HTTP 503'), reply({ scene: '主播在打 Boss' }))
+    await h.triggerNow()
+    expect(models(h)).toEqual(['vision-model', 'text-backup', 'vision-backup'])
+    expect(h.call(1).messages[1].content).toBe(VIEWER_ONLY)
+    expect(systemText(h.call(1))).not.toContain(VISION_RULES)
+    expect(userParts(h.call(2))).toContainEqual(image(10_000))
+    expect(h.recordScene).toHaveBeenCalledTimes(1)
+  })
+
+  test('a backup that rejects images leaves the main model’s vision note alone', async () => {
+    const h = await withBackups('vision-backup')
+    h.settings.visionEnabled.value = true
+    h.fakes.current = frame(10_000, 120)
+    h.replies.push(new Error('HTTP 429'), new Error(IMAGE_REJECTION), reply())
+    await h.triggerNow()
+    expect(models(h)).toEqual(['vision-model', 'vision-backup', 'vision-backup'])
+    expect(h.engine.aiChatVisionNote.value).toBe('')
+    await h.triggerNow()
+    expect(userParts(h.call())).toContainEqual(image(10_000))
+  })
+
+  test('a backup without structured output leaves the main model’s own format alone', async () => {
+    const h = await withBackups('text-backup')
+    const rejection = new Error('HTTP 400 Bad Request: response_format json_schema is not supported')
+    h.replies.push(new Error('HTTP 429'), rejection, reply())
+    await h.triggerNow()
+    await h.triggerNow()
+    expect(h.chatCompletion.mock.calls.map(([options]) => [options.model, options.responseFormat?.type])).toEqual([
+      ['vision-model', 'json_schema'],
+      ['text-backup', 'json_schema'],
+      ['text-backup', 'json_object'],
+      ['vision-model', 'json_schema'],
+    ])
+  })
+
+  test('a model’s own retries share its 25 seconds', async () => {
+    const h = await withBackups('text-backup')
+    h.chatCompletion.mockImplementationOnce(async () => {
+      h.advance(6_000)
+      throw new Error('HTTP 400 Bad Request: response_format json_schema is not supported')
+    })
+    h.replies.push(new Error('请求超时（19 秒）'), reply())
+    await h.triggerNow()
+    expect(h.chatCompletion.mock.calls.map(([options]) => [options.model, options.timeout])).toEqual([
+      ['vision-model', 25_000],
+      ['vision-model', 19_000],
+      ['text-backup', undefined],
+    ])
+  })
+
+  test('stopping the engine cancels the pending call and tries no backup', async () => {
+    const h = await withBackups('text-backup')
+    const pending = Promise.withResolvers<string>()
+    h.chatCompletion.mockImplementationOnce(() => pending.promise)
+    h.engine.triggerNow()
+    await flush()
+    h.engine.stopAiChatEngine()
+    expect(h.call(0).signal?.aborted).toBe(true)
+    pending.reject(new Error('HTTP 429 Too Many Requests'))
+    await flush()
+    expect(models(h)).toEqual(['vision-model'])
+    expect(h.log).not.toHaveBeenCalled()
+  })
+
+  test('the round’s own deadline stops the chain', async () => {
+    const h = await withBackups('text-backup')
+    h.chatCompletion.mockImplementationOnce(
+      ({ signal }) =>
+        new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason))
+        })
+    )
+    h.engine.triggerNow()
+    await flush()
+    await h.fire(45_000)
+    expect(models(h)).toEqual(['vision-model'])
+    expect(h.engine.pendingCandidates.value).toEqual([])
   })
 })

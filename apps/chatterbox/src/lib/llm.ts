@@ -108,7 +108,7 @@ async function requestJson(
     // AbortError is a DOMException; let it propagate so callers see "cancelled" not "network died".
     if (err instanceof DOMException && err.name === 'AbortError') throw err
     if (err instanceof DOMException && err.name === 'TimeoutError' && !signal?.aborted) {
-      throw new Error(`请求超时（${timeout / 1000} 秒）`)
+      throw new Error(`请求超时（${Math.round(timeout / 1000)} 秒）`)
     }
     // DNS / network failures and a denied @connect prompt surface as a TypeError.
     throw new Error(`网络请求失败：${errorMessage(err)}`)
@@ -198,6 +198,8 @@ export interface ChatCompletionOptions {
   responseFormat?: ChatCompletionResponseFormat
   /** Abort signal to cancel in-flight requests. */
   signal?: AbortSignal
+  /** Give up after this many ms; defaults to `CHAT_TIMEOUT_MS`. */
+  timeout?: number
   /** Receives `usage.prompt_tokens` when the response reports it. */
   onPromptTokens?: (tokens: number) => void
 }
@@ -234,7 +236,7 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<strin
   const json = await requestJson(base, '/chat/completions', opts.apiKey, {
     body,
     signal: opts.signal,
-    timeout: CHAT_TIMEOUT_MS,
+    timeout: opts.timeout ?? CHAT_TIMEOUT_MS,
   })
 
   const promptTokens = readPath(json, 'usage', 'prompt_tokens')
