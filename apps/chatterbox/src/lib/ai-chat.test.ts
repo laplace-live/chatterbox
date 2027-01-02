@@ -1220,9 +1220,11 @@ describe('AI chat stream vision', () => {
     await h.settle()
     h.advance(60_000)
     h.cut(event)
-    expect(h.pendingDelays()).toEqual([])
+    // Only the speech round is pending.
+    expect(h.pendingDelays()).toEqual([8_000])
 
-    h.settings.sttTranscriptBuffer.value = ''
+    await h.fire(8_000)
+    h.advance(60_000)
     h.cut(event)
     expect(h.pendingDelays()).toEqual([500])
   })
@@ -1344,20 +1346,15 @@ describe('AI 融入 STT cooldown', () => {
     expect(h.chatCompletion).toHaveBeenCalledTimes(1)
     expect(h.engine.aiChatSttCooldownUntil.value).toBe(25_000)
 
-    // Mid-cooldown STT does not schedule a generation.
+    // Mid-cooldown speech stays buffered and is answered once the cooldown ends, without waiting for more speech.
     h.advance(5_000)
     h.settings.sttTranscriptBuffer.value = '冷却中说的话'
     h.settings.sttEndpointReached.value = true
-    expect(h.pendingDelays()).toEqual([])
-    expect(h.settings.sttTranscriptBuffer.value).toBe('')
-    expect(h.settings.sttEndpointReached.value).toBe(false)
-
-    // Once cooldown expires, fresh speech triggers at the normal 500 ms debounce.
+    expect(h.pendingDelays()).toEqual([10_000])
     h.advance(10_000)
-    await h.say('冷却后新的一句')
+    await h.fire(10_000)
     expect(h.chatCompletion).toHaveBeenCalledTimes(2)
-    expect(userText(h.call())).toContain('[主播]: 冷却中说的话')
-    expect(userText(h.call())).toContain('冷却后新的一句')
+    expect(userText(h.call())).toContain('主播刚刚说（语音识别，仅供参考）：\n"""\n冷却中说的话\n"""')
   })
 
   test('review mode engages cooldown on candidate creation, while skips and failed sends do not', async () => {
@@ -1392,38 +1389,28 @@ describe('AI 融入 STT cooldown', () => {
     expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
   })
 
-  test('inflight and cooldown STT speech are merged into a capped context-only [主播] tail', async () => {
+  test('speech heard during a round waits out the cooldown, keeps its newest part, and holds viewer rounds back', async () => {
     const h = await createHarness()
     h.settings.aiChatAutoSend.value = true
-    h.settings.aiChatContextMaxChars.value = 400
     h.settings.aiChatSttCooldownSec.value = 20
 
     const pending = h.deferSend()
     h.settings.sttTranscriptBuffer.value = '触发句'
     h.settings.sttEndpointReached.value = true
-    const runPromise = h.fire(500)
+    const round = h.fire(500)
     await flush()
-    // Speech arriving while inflight must be archived when cooldown engages rather than staying stuck.
     h.settings.sttTranscriptBuffer.value = '生成中说的前半句，'
-    h.settings.sttEndpointReached.value = true
     pending.resolve({ success: true, message: '好耶', isEmoticon: false })
-    await runPromise
+    await round
+    expect(h.pendingDelays()).toEqual([20_000])
 
-    expect(h.settings.sttTranscriptBuffer.value).toBe('')
-    expect(h.engine.aiChatSttCooldownUntil.value).toBe(30_000)
+    h.message('观众一')
+    expect(h.pendingDelays()).toEqual([20_000])
 
-    h.advance(5_000)
-    h.settings.sttTranscriptBuffer.value = `${'长'.repeat(120)}末尾关键话题`
-    h.settings.sttEndpointReached.value = true
-
-    h.advance(15_000)
-    await h.say('笑死我了')
-    const prompt = userText(h.call())
-    expect(prompt).toContain('末尾关键话题')
-    expect(prompt).not.toContain('生成中说的前半句')
-    // Context-only cooldown entry must not fabricate a [你已发送] or [跳过] line.
-    expect(prompt).not.toContain('末尾关键话题\n[你已发送]')
-    expect(prompt).not.toContain('[跳过:')
+    h.settings.sttTranscriptBuffer.value += `${'长'.repeat(300)}末尾关键话题`
+    await h.fire(20_000)
+    expect(userText(h.call())).toContain('末尾关键话题')
+    expect(userText(h.call())).not.toContain('生成中说的前半句')
   })
 
   test('viewer danmaku trigger and manual triggerNow bypass STT cooldown, and viewer sends do not start it', async () => {
@@ -1495,7 +1482,38 @@ describe('AI 融入 STT cooldown', () => {
     expect(h.chatCompletion).toHaveBeenCalledTimes(2)
   })
 
-  test('active speech archived during a long (>60 s) cooldown prevents false silence scene-cut triggers', async () => {
+  test('speech heard during a skipped round is answered even if the streamer then goes quiet', async () => {
+    const h = await createHarness()
+    h.settings.aiChatSttCooldownSec.value = 15
+    h.chatCompletion.mockImplementationOnce(async () => {
+      h.settings.sttTranscriptBuffer.value = '你们觉得怎么样？'
+      h.settings.sttEndpointReached.value = true
+      return reply({ send: false, message: '' })
+    })
+    await h.say('大家好')
+    expect(h.pendingDelays()).toEqual([3_000])
+    await h.fire(3_000)
+    expect(userText(h.call())).toContain('你们觉得怎么样？')
+  })
+
+  test('an end-of-speech marker landing during a round leaves viewer rounds free to run', async () => {
+    for (const cooldown of [0, 30]) {
+      const h = await createHarness()
+      h.settings.aiChatSttCooldownSec.value = cooldown
+      h.settings.aiChatViewerInterval.value = 2
+      h.chatCompletion.mockImplementationOnce(async () => {
+        h.message('观众一')
+        h.settings.sttEndpointReached.value = true
+        return reply()
+      })
+      await h.say('大家好。')
+      expect(h.pendingDelays()).toEqual([])
+      h.message('观众二')
+      expect(h.pendingDelays()).toEqual([3_000])
+    }
+  })
+
+  test('speech held by a long cooldown is not silence for a scene cut', async () => {
     const h = await createHarness()
     h.settings.aiChatAutoSend.value = true
     h.settings.aiChatSttCooldownSec.value = 120
@@ -1506,14 +1524,19 @@ describe('AI 融入 STT cooldown', () => {
     h.advance(65_000)
     h.settings.sttTranscriptBuffer.value = '我还在说话'
     h.settings.sttEndpointReached.value = true
-
     const now = h.advance(3_000)
-    const event: SceneCutEvent = { at: now, before: frame(now - 2_000, 0), after: frame(now, 200) }
-    h.cut(event)
-    expect(h.pendingDelays()).toEqual([])
+    h.cut({ at: now, before: frame(now - 2_000, 0), after: frame(now, 200) })
+    expect(h.pendingDelays()).toEqual([55_000])
+  })
 
-    h.advance(8_000)
-    h.cut(event)
+  test('disabling cooldown releases held speech at once', async () => {
+    const h = await createHarness()
+    h.settings.aiChatAutoSend.value = true
+    h.settings.aiChatSttCooldownSec.value = 30
+    await h.say('先发一句')
+    h.settings.sttTranscriptBuffer.value = '等着的一句。'
+    expect(h.pendingDelays()).toEqual([30_000])
+    h.settings.aiChatSttCooldownSec.value = 0
     expect(h.pendingDelays()).toEqual([500])
   })
 })
