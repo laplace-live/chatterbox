@@ -79,20 +79,33 @@ function createLabel(template: string, sender: DanmakuSender, colors: Record<Sen
   return label
 }
 
-let canvas: CanvasRenderingContext2D | null = null
+// Offscreen, because setting a `<canvas>` element's font makes the page recalculate its styles.
+const canvas = new OffscreenCanvas(1, 1).getContext('2d')
+const CHAR_PX = 100
+/** Width in em of each character seen in `charFont`. Measuring whole names costs more than the page layout it saves. */
+const charWidths = new Map<string, number>()
+let charFont = ''
 
 /** Width of `labels` in the font B站 gave `element`, without a page layout; undefined when the font can't be read. */
 function measureLabels({ style }: HTMLElement, labels: HTMLElement[]): number | undefined {
-  canvas ??= document.createElement('canvas').getContext('2d')
   const fontSize = Number.parseFloat(style.getPropertyValue('--fontSize'))
   if (!canvas || !fontSize) return undefined
-  let width = 0
+  const font = `${style.getPropertyValue('--fontWeight')} ${CHAR_PX}px ${style.getPropertyValue('--fontFamily')}`
+  if (font !== charFont) {
+    charFont = font
+    canvas.font = font
+    charWidths.clear()
+  }
+  let em = 0
   for (const node of labels.flatMap(label => [...label.childNodes])) {
     const scale = node instanceof HTMLElement ? Number.parseFloat(node.style.fontSize) || 1 : 1
-    canvas.font = `${style.getPropertyValue('--fontWeight')} ${fontSize * scale}px ${style.getPropertyValue('--fontFamily')}`
-    width += canvas.measureText(node.textContent ?? '').width
+    for (const char of node.textContent ?? '') {
+      const width = charWidths.get(char) ?? canvas.measureText(char).width / CHAR_PX
+      charWidths.set(char, width)
+      em += width * scale
+    }
   }
-  return Math.ceil(width)
+  return Math.ceil(em * fontSize)
 }
 
 /** Add the sender to a danmaku B站 has just rendered but not yet measured; false when it's one we leave alone. */

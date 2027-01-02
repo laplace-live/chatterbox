@@ -56,15 +56,15 @@ class FakeElement {
   }
 }
 
-/** Text is half its font size wide per character. */
-class FakeCanvas {
+/** A character is half its font size wide, or all of it in Arial. */
+class FakeOffscreenCanvas {
   font = ''
   getContext() {
     return this
   }
   measureText(content: string) {
-    const [, size] = /^bold ([\d.]+)px SimHei, Arial$/.exec(this.font) ?? []
-    return { width: (content.length * Number(size)) / 2 }
+    const [, size, family] = /^bold ([\d.]+)px (SimHei, Arial|Arial)$/.exec(this.font) ?? []
+    return { width: content.length * Number(size) * (family === 'Arial' ? 1 : 0.5) }
   }
 }
 
@@ -133,7 +133,8 @@ async function setup(options: { enabled?: boolean; format?: string } = {}) {
     },
     {
       HTMLElement: FakeElement,
-      document: { createElement: (tag: string) => (tag === 'canvas' ? new FakeCanvas() : new FakeElement()) },
+      OffscreenCanvas: FakeOffscreenCanvas,
+      document: { createElement: () => new FakeElement() },
     }
   )
   mod.installDanmakuUsername()
@@ -226,6 +227,8 @@ describe('installDanmakuUsername', () => {
     expect(render.getSize()).toEqual({ width: 20 + 15 + 50 + 10, height: 18 })
     expect(render.element.layouts).toBe(0)
     expect(render.element.variables['--display']).toBe('none')
+    deliver(danmaku('好耶', { variables: { '--fontFamily': 'Arial' } }))
+    expect(rendered()[1].getSize().width).toBe(20 + 30 + 100 + 20)
   })
 
   test('measures on the page what B站 cannot count, or when its font is unknown', async () => {
