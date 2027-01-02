@@ -104,7 +104,7 @@ function danmaku(text: string, overrides: Record<string, unknown> = {}) {
   return { text, uname: '小明', mode: 1, rawMode: 1, modeInfo: { user: { ...GUARD, medal: MEDAL } }, ...overrides }
 }
 
-async function setup(options: { enabled?: boolean; format?: string } = {}) {
+async function setup(options: { enabled?: boolean; format?: string; offscreenCanvas?: boolean } = {}) {
   const enabled = signal(options.enabled ?? true)
   const format = signal(options.format ?? DEFAULT_DANMAKU_USERNAME_FORMAT)
   const listeners: (() => void)[] = []
@@ -133,7 +133,7 @@ async function setup(options: { enabled?: boolean; format?: string } = {}) {
     },
     {
       HTMLElement: FakeElement,
-      OffscreenCanvas: FakeOffscreenCanvas,
+      OffscreenCanvas: options.offscreenCanvas === false ? undefined : FakeOffscreenCanvas,
       document: { createElement: () => new FakeElement() },
     }
   )
@@ -240,6 +240,12 @@ describe('installDanmakuUsername', () => {
       expect(render?.element.variables['--display']).toBeUndefined()
       expect(render?.element.style).toMatchObject({ width: 'auto', overflow: 'visible' })
     }
+  })
+
+  test('still loads in a browser without OffscreenCanvas, measuring on the page', async () => {
+    const { deliver, rendered } = await setup({ offscreenCanvas: false })
+    deliver(danmaku('好耶'))
+    expect(rendered()[0].getSize()).toEqual({ width: '26 小明: 好耶'.length * 10, height: 20 })
   })
 
   test('inserts names and formats as text, never as markup', async () => {

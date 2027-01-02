@@ -80,13 +80,13 @@ function createLabel(template: string, sender: DanmakuSender, colors: Record<Sen
 }
 
 // Offscreen, because setting a `<canvas>` element's font makes the page recalculate its styles.
-const canvas = new OffscreenCanvas(1, 1).getContext('2d')
+const canvas = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
 const CHAR_PX = 100
 /** Width in em of each character seen in `charFont`. Measuring whole names costs more than the page layout it saves. */
 const charWidths = new Map<string, number>()
 let charFont = ''
 
-/** Width of `labels` in the font B站 gave `element`, without a page layout; undefined when the font can't be read. */
+/** Width of `labels` in the font B站 gave `element`, without a page layout; undefined when it can't tell. */
 function measureLabels({ style }: HTMLElement, labels: HTMLElement[]): number | undefined {
   const fontSize = Number.parseFloat(style.getPropertyValue('--fontSize'))
   if (!canvas || !fontSize) return undefined
