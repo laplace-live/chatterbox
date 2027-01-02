@@ -1441,7 +1441,7 @@ describe('AI 融入 STT cooldown', () => {
     expect(h.chatCompletion).toHaveBeenCalledTimes(4)
   })
 
-  test('auto cooldown derives duration from room CPM (including emotes) and clamps to 5-60 s', async () => {
+  test('auto cooldown derives duration from room CPM (including emotes) and clamps to 10-60 s', async () => {
     const h = await createHarness()
     h.settings.aiChatAutoSend.value = true
     h.settings.aiChatSttCooldownAuto.value = true
@@ -1452,19 +1452,23 @@ describe('AI 融入 STT cooldown', () => {
     await h.say('冷清房间')
     expect(h.engine.aiChatSttCooldownUntil.value).toBe(70_000)
 
-    // Busy room with emotes: 10 messages over 20 s → 30 CPM → 300 / 30 = 10 s.
+    // Steady room with emotes: 10 messages over 30 s → 20 CPM → 300 / 20 = 15 s.
     h.advance(60_000)
     for (let i = 0; i < 10; i++) {
       h.message(i % 2 === 0 ? '哈哈' : '[热词]', {
         isEmote: i % 2 === 1,
         emoticonUnique: i % 2 === 1 ? 'emote_1' : null,
       })
-      if (i < 9) h.advance(2_000)
+      if (i < 9) h.advance(3_000)
     }
-    h.advance(2_000)
-    expect(h.engine.getAiChatSttCooldownSec()).toBe(10)
+    h.advance(3_000)
+    expect(h.engine.getAiChatSttCooldownSec()).toBe(15)
     await h.say('热闹房间')
-    expect(h.engine.aiChatSttCooldownUntil.value).toBe(100_000)
+    expect(h.engine.aiChatSttCooldownUntil.value).toBe(115_000)
+
+    // Chat flood: 60 CPM would give 5 s → 10 s floor.
+    for (let i = 0; i < 20; i++) h.message('哈哈')
+    expect(h.engine.getAiChatSttCooldownSec()).toBe(10)
   })
 
   test('disabling cooldown lifts an active pause immediately', async () => {

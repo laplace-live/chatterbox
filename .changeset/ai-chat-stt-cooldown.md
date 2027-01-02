@@ -1,5 +1,7 @@
 ---
-'laplace-chatterbox': patch
+'laplace-chatterbox': minor
 ---
 
-Add optional fixed and room-CPM-adaptive cooldown for AI 融入 STT triggers while archiving cooldown-period speech as context
+Add 语音冷却 to AI 融入高级设置, to keep AI 融入 from answering nearly every sentence while the streamer keeps talking. After it answers something the streamer said (or proposes a candidate for it), it waits that many seconds before the next answer (0, the default, turns this off). 自动冷却（按弹幕速率） picks 10 to 60 seconds from how fast chat is moving instead, shorter in busier rooms. What the streamer says during the cooldown is kept (the newest 200 characters) and answered when it ends, and answers triggered by 每 N 条弹幕触发 wait for that too; 立即生成 doesn't wait. The status line counts the cooldown down.
+
+AI 融入 also no longer misses what the streamer says while an answer is being generated if they then go quiet.

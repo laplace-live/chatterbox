@@ -170,7 +170,7 @@ let startCount = 0
 let session = 0
 
 const cpmTracker = createCpmTracker()
-const STT_AUTO_COOLDOWN_BOUNDS = { floorSec: 5, ceilingSec: 60, stealthK: 300 }
+const STT_AUTO_COOLDOWN_BOUNDS = { floorSec: 10, ceilingSec: 60, stealthK: 300 }
 /** Newest speech one round answers (about 45 s of talking), so a long cooldown doesn't bring up old topics. */
 const TRANSCRIPT_MAX_CHARS = 200
 
