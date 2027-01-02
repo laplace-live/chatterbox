@@ -1,9 +1,11 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { join } from 'node:path'
 import type { ComponentChild } from 'preact'
 
 import { bundle, importFresh } from '../../testing/bundle'
 import { FakeNode } from '../../testing/fake-dom'
+import { loadWithMocks } from '../../testing/load-with-mocks'
+import { findVNodes } from '../../testing/vnodes'
 
 type Menu = typeof import('./dropdown-menu') & Pick<typeof import('preact'), 'h' | 'render'>
 
@@ -44,6 +46,18 @@ test('a radio item stored as 0 renders no stray "0"', async () => {
   expect(root.find('button')?.attributes.get('aria-checked')).toBe('false')
 })
 
+test('a link item is a menu item that opens a new tab, with an icon in the leading slot', async () => {
+  const root = await mount(({ h, DropdownMenuLinkItem }) =>
+    h(DropdownMenuLinkItem, { href: 'https://space.bilibili.com/2', children: '哔哩哔哩空间…' })
+  )
+  const link = root.find('a')
+  expect(link?.attributes.get('role')).toBe('menuitem')
+  expect(link?.attributes.get('href')).toBe('https://space.bilibili.com/2')
+  expect(link?.attributes.get('target')).toBe('_blank')
+  expect(link?.childNodes[0]?.has('svg')).toBe(true)
+  expect(root.textContent).toBe('哔哩哔哩空间…')
+})
+
 test('checked items still show their mark', async () => {
   const root = await mount(({ h, DropdownMenuCheckboxItem, DropdownMenuRadioItem }) =>
     h('div', null, [
@@ -56,4 +70,33 @@ test('checked items still show their mark', async () => {
   expect(radio?.has('svg')).toBe(true)
   expect(checkbox?.attributes.get('aria-checked')).toBe('true')
   expect(radio?.attributes.get('aria-checked')).toBe('true')
+})
+
+test('Escape closes only this menu, and only once an IME has nothing left to cancel', async () => {
+  const onClose = mock(() => {})
+  const Stub = () => null
+  const menu = await loadWithMocks<typeof import('./dropdown-menu')>(new URL('./dropdown-menu.tsx', import.meta.url), {
+    '@tabler/icons-preact': { IconCheck: Stub, IconCircleFilled: Stub, IconExternalLink: Stub },
+    cn: { cn: () => '' },
+    preact: { cloneElement: () => null, createContext: () => ({ Provider: Stub }) },
+    'preact/hooks': { useContext: () => onClose, useEffect: () => {}, useRef: () => ({ current: null }) },
+    '../../lib/list-focus': { moveListFocus: () => {} },
+    './popover': { Popover: Stub, PopoverContent: Stub, PopoverTrigger: Stub },
+    './separator': { Separator: Stub },
+  })
+  const [list] = findVNodes(
+    menu.DropdownMenuContent({ label: '用户菜单', onClose, children: null }),
+    ({ props }) => props.label === '用户菜单'
+  )
+  if (typeof list?.type !== 'function') throw new Error('menu rendered no list')
+  const onKeyDown = findVNodes(list.type(list.props), ({ props }) => props.role === 'menu')[0]?.props.onKeyDown
+  if (typeof onKeyDown !== 'function') throw new Error('menu handles no keys')
+
+  const stopPropagation = mock(() => {})
+  onKeyDown({ key: 'Escape', isComposing: true, stopPropagation })
+  expect(onClose).not.toHaveBeenCalled()
+  onKeyDown({ key: 'Escape', isComposing: false, stopPropagation })
+  expect(onClose).toHaveBeenCalledTimes(1)
+  // A popover it was opened from closes on Escape too, from a document listener.
+  expect(stopPropagation).toHaveBeenCalledTimes(2)
 })

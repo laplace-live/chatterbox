@@ -100,11 +100,7 @@ const transportFailures: [string, (request: FakeGmRequest) => void, string][] = 
     'Refused to connect to "a.test"',
   ],
   ['a failure without a message', request => request.fail(), 'Failed to fetch'],
-  [
-    'an abort the manager starts itself',
-    request => request.options.onabort?.(),
-    'Request aborted by the userscript manager',
-  ],
+  ['an abort the manager starts itself', request => request.abort(), 'Request aborted by the userscript manager'],
   ['status 0', request => request.respond(0), 'Failed to fetch'],
   ['a non-numeric status', request => request.respond(Number.NaN), 'Failed to fetch'],
 ]

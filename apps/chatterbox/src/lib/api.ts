@@ -1,3 +1,5 @@
+import type { BilibiliInternal } from '@laplace.live/internal'
+
 import type { BilibiliGetEmoticonsResponse } from '../types'
 
 import { BASE_URL } from './const'
@@ -64,6 +66,29 @@ async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, { method: 'GET', credentials: 'include', ...init })
   if (!resp.ok) throw new Error(`HTTP ${resp.status}: ${resp.statusText}`)
   return resp.json()
+}
+
+/** A user's name, avatar, gender, sign, verification and follow counts. */
+export type UserCard = BilibiliInternal.HTTPS.Prod.Card['data']
+
+const userCards = new Map<number, Promise<UserCard>>()
+
+async function loadUserCard(uid: number): Promise<UserCard> {
+  const json = await getJson<BilibiliInternal.HTTPS.Prod.Card>(`${BASE_URL.BILIBILI_USER_CARD}?mid=${uid}`, {
+    signal: AbortSignal.timeout(5000),
+  })
+  if (json.code !== 0) throw new Error(json.message || `code ${json.code}`)
+  return json.data
+}
+
+/** The profile card of a real uid (> 0), cached for the page's lifetime unless loading it failed. */
+export function fetchUserCard(uid: number): Promise<UserCard> {
+  const cached = userCards.get(uid)
+  if (cached) return cached
+  const card = loadUserCard(uid)
+  userCards.set(uid, card)
+  card.catch(() => userCards.delete(uid))
+  return card
 }
 
 /** Returns the cached room ID, else fetches (and caches) the real one for the URL's room number. */

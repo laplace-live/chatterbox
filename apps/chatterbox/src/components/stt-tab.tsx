@@ -78,6 +78,8 @@ import {
   sttTranscriptBuffer,
   sttUtteranceStartedAt,
   sttWrapBrackets,
+  tinyAsrBaseUrl,
+  tinyAsrLanguage,
 } from '../lib/store'
 import { translationCapabilities } from '../lib/stt/capabilities'
 import { createDeepgramEngine } from '../lib/stt/deepgram-engine'
@@ -90,6 +92,8 @@ import { reduceChunks } from '../lib/stt/normalize'
 import { createOpenAiCompatEngine } from '../lib/stt/openai-compat-engine'
 import { createOpenAiTranslationEngine } from '../lib/stt/openai-translation-engine'
 import { createSonioxEngine } from '../lib/stt/soniox-engine'
+import { createTinyAsrEngine } from '../lib/stt/tinyasr-engine'
+import { TINYASR_DEFAULT_BASE_URL, TINYASR_LANGUAGES, tinyAsrLanguageOf } from '../lib/stt/tinyasr-models'
 import { errorMessage, isHttpUrl, splitTextSmart, stripTrailingPunctuation } from '../lib/utils'
 import { wrapSegment, wrapSplitLen } from '../lib/wrap'
 import { Button } from './ui/button'
@@ -133,11 +137,14 @@ const GEMINI_LANGUAGES = [
 interface ProviderSettings {
   label: string
   signupUrl: string
-  apiKey: Signal<string>
+  /** Absent when the provider needs none. */
+  apiKey?: Signal<string>
   /** Model id the session uses. */
   model: () => string
   /** Custom API root input. */
   baseUrl?: { id: string; label: string; signal: Signal<string>; placeholder: string }
+  /** Gates start on the trimmed `baseUrl` instead of the API key. */
+  baseUrlReady?: (url: string) => boolean
   language?: { signal: Signal<string>; options: LanguageOption[] }
   /** Model-list endpoint; the others have a fixed or free-text model. */
   picker?: {
@@ -221,9 +228,24 @@ const PROVIDERS: Record<SttProvider, ProviderSettings> = {
       signal: openaiSttBaseUrl,
       placeholder: OPENAI_STT_DEFAULT_BASE_URL,
     },
+    baseUrlReady: isHttpUrl,
     language: { signal: openaiSttLanguage, options: AUTO_DETECT_LANGUAGES },
     translation: { enabled: openaiSttTranslationEnabled },
     engine: createOpenAiCompatEngine,
+  },
+  tinyasr: {
+    label: 'TinyASR（本机识别）',
+    signupUrl: 'https://huggingface.co/TelegramMessenger/TinyASR',
+    model: () => tinyAsrLanguageOf(tinyAsrLanguage.value).pack,
+    baseUrl: {
+      id: 'tinyAsrBaseUrl',
+      label: '下载源',
+      signal: tinyAsrBaseUrl,
+      placeholder: TINYASR_DEFAULT_BASE_URL,
+    },
+    baseUrlReady: url => !url || isHttpUrl(url),
+    language: { signal: tinyAsrLanguage, options: TINYASR_LANGUAGES },
+    engine: createTinyAsrEngine,
   },
 }
 
@@ -469,6 +491,7 @@ export function SttTab() {
   const handleEngineEvent = (event: SttEngineEvent) => {
     if (event.type === 'transcript') handleTranscript(event.chunks)
     else if (event.type === 'endpoint') handleEndpoint()
+    else if (event.type === 'status') statusText.value = event.text
     else if (event.type === 'connected') handleConnected()
     else if (event.type === 'finished') void handleFinished()
     else handleError(event.error)
@@ -480,11 +503,12 @@ export function SttTab() {
   // Batch provider: no realtime socket, no interim transcripts, key optional.
   const isOpenAiCompat = provider === 'openai-compat'
   const isGemini = provider === 'gemini'
+  const isTinyAsr = provider === 'tinyasr'
   const isElevenTranslation = provider === 'elevenlabs' && elevenLabsMode.value === ELEVENLABS_TRANSLATION_MODE
   const apiKeySignal = isElevenTranslation ? elevenLabsTranslationToken : meta.apiKey
   const modelPicker = meta.picker
-  const activeApiKey = apiKeySignal.value.trim()
-  const activeBaseUrl = openaiSttBaseUrl.value.trim()
+  const activeApiKey = apiKeySignal?.value.trim() ?? ''
+  const activeBaseUrl = meta.baseUrl?.signal.value.trim() ?? ''
 
   // Fall back to default if the saved device is gone; the persisted reset is deferred to toggle() to avoid a store write during render.
   const devices = audioDevices.value
@@ -510,8 +534,8 @@ export function SttTab() {
       : languageSettings?.signal.value
         ? [languageSettings.signal.value]
         : [],
-    ...(isGemini ? { baseUrl: geminiBaseUrl.value.trim() } : {}),
-    ...(isOpenAiCompat ? { baseUrl: activeBaseUrl, translationApi: openaiSttApi.value } : {}),
+    baseUrl: activeBaseUrl,
+    ...(isOpenAiCompat ? { translationApi: openaiSttApi.value } : {}),
     ...(translationEnabled
       ? {
           translation: {
@@ -528,7 +552,7 @@ export function SttTab() {
   }
 
   const refreshModels = async () => {
-    if (!modelPicker || modelFetch.value?.kind === 'loading') return
+    if (!modelPicker || !apiKeySignal || modelFetch.value?.kind === 'loading') return
     const key = apiKeySignal.value
     const baseUrl = geminiBaseUrl.value
     // A custom Gemini host's @connect prompt can hold the request while the key or address is edited; drop that outcome.
@@ -555,10 +579,10 @@ export function SttTab() {
 
   const toggle = () => {
     if (state.value === 'stopped') {
-      // Local servers need no key, so this provider gates on a valid endpoint instead.
-      if (isOpenAiCompat ? !isHttpUrl(activeBaseUrl) : !activeApiKey) {
-        const missing = isOpenAiCompat
-          ? '服务地址（http:// 或 https://）'
+      const { baseUrlReady } = meta
+      if (baseUrlReady ? !baseUrlReady(activeBaseUrl) : !activeApiKey) {
+        const missing = baseUrlReady
+          ? `${meta.baseUrl?.label}（http:// 或 https://）`
           : isElevenTranslation
             ? 'Authorization Token'
             : 'API Key'
@@ -689,35 +713,37 @@ export function SttTab() {
       <Separator />
 
       <div class='my-2'>
-        <div class={HEADING_CLASS}>{meta.label} API 设置</div>
+        <div class={HEADING_CLASS}>{isTinyAsr ? 'TinyASR 设置' : `${meta.label} API 设置`}</div>
         {meta.baseUrl && <TextRow {...meta.baseUrl} disabled={locked} className='min-w-37.5 flex-1' />}
-        <div class={ROW_CLASS}>
-          <Input
-            type={apiKeyVisible.value ? 'text' : 'password'}
-            disabled={locked}
-            placeholder={
-              isOpenAiCompat
-                ? 'API Key（本地服务可留空）'
-                : isElevenTranslation
-                  ? 'ElevenLabs Authorization Token'
-                  : `输入 ${meta.label} API Key`
-            }
-            className='min-w-37.5 flex-1'
-            value={apiKeySignal.value}
-            onInput={e => {
-              apiKeySignal.value = e.currentTarget.value
-            }}
-          />
-          <Button
-            variant='outline'
-            size='sm'
-            onClick={() => {
-              apiKeyVisible.value = !apiKeyVisible.value
-            }}
-          >
-            {apiKeyVisible.value ? '隐藏' : '显示'}
-          </Button>
-        </div>
+        {apiKeySignal && (
+          <div class={ROW_CLASS}>
+            <Input
+              type={apiKeyVisible.value ? 'text' : 'password'}
+              disabled={locked}
+              placeholder={
+                isOpenAiCompat
+                  ? 'API Key（本地服务可留空）'
+                  : isElevenTranslation
+                    ? 'ElevenLabs Authorization Token'
+                    : `输入 ${meta.label} API Key`
+              }
+              className='min-w-37.5 flex-1'
+              value={apiKeySignal.value}
+              onInput={e => {
+                apiKeySignal.value = e.currentTarget.value
+              }}
+            />
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                apiKeyVisible.value = !apiKeyVisible.value
+              }}
+            >
+              {apiKeyVisible.value ? '隐藏' : '显示'}
+            </Button>
+          </div>
+        )}
         <div class='my-2 text-ga6'>
           {isOpenAiCompat ? (
             <>
@@ -728,6 +754,16 @@ export function SttTab() {
               ，无需 API Key；填写云端地址（如 Groq、OpenAI）时才需要。whisper-server 需以{' '}
               <code>--request-path /v1 --inference-path /audio/transcriptions</code> 参数启动以匹配默认地址。 使用
               whisper.cpp 时，请将「接口类型」设为「whisper.cpp（多语言模型）」后再启用翻译。
+            </>
+          ) : isTinyAsr ? (
+            <>
+              使用{' '}
+              <a href={meta.signupUrl} target='_blank' class='text-link' rel='noopener'>
+                TinyASR
+              </a>{' '}
+              模型在浏览器内识别，音频不会上传，也无需 API Key。每种语言首次使用时需下载约 40
+              MB，之后从浏览器缓存加载。无法直连 Hugging Face 时，可在「下载源」填写镜像地址（如{' '}
+              <code>https://hf-mirror.com</code>）。
             </>
           ) : isElevenTranslation ? (
             <>填写企业 Realtime Translation 的 Authorization Token；Scribe API Key 不适用于此处。</>
@@ -816,7 +852,7 @@ export function SttTab() {
                 <Button
                   variant='outline'
                   size='sm'
-                  disabled={modelFetching || !apiKeySignal.value.trim()}
+                  disabled={modelFetching || !activeApiKey}
                   onClick={() => void refreshModels()}
                 >
                   {modelFetching ? '加载中…' : '刷新'}

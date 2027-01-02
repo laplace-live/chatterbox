@@ -64,6 +64,26 @@ test('an unreadable response fails without counting as a rejection', async () =>
   expect(result.rejected).toBeUndefined()
 })
 
+test('fetchUserCard asks once per uid and keeps the card', async () => {
+  const { api, fetch } = await loadApi({ code: 0, message: 'OK', data: { card: { name: '观众' }, follower: 3 } })
+  const [first, second] = await Promise.all([api.fetchUserCard(42), api.fetchUserCard(42)])
+  expect(first).toBe(second)
+  expect(first.follower).toBe(3)
+  await api.fetchUserCard(43)
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(
+    [42, 43].map(uid => `${constants.BASE_URL.BILIBILI_USER_CARD}?mid=${uid}`)
+  )
+  // Without a timeout, a stalled request would stay cached.
+  expect(fetch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal)
+})
+
+test('fetchUserCard rejects with B站’s message and asks again next time', async () => {
+  const { api, fetch } = await loadApi({ code: -404, message: '啥都木有' })
+  await expect(api.fetchUserCard(42)).rejects.toThrow('啥都木有')
+  await expect(api.fetchUserCard(42)).rejects.toThrow('啥都木有')
+  expect(fetch).toHaveBeenCalledTimes(2)
+})
+
 test('fetchDanmakuMaxLength populates roomDanmakuUnits and the room medal from getInfoByUser', async () => {
   danmakuLimit.resetRoomDanmakuLimits()
   medalRoom.resetRoomDisplayedMedals()

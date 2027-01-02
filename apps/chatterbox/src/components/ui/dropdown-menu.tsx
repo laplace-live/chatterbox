@@ -1,8 +1,10 @@
-import { IconCheck, IconCircleFilled } from '@tabler/icons-preact'
+import { IconCheck, IconCircleFilled, IconExternalLink } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import type { ComponentChildren, VNode } from 'preact'
 import { cloneElement, createContext } from 'preact'
 import { useContext, useEffect, useRef, useState } from 'preact/hooks'
+
+import type { PopoverAlign } from '../../lib/popover-position'
 
 import { moveListFocus } from '../../lib/list-focus'
 import { Popover, PopoverContent, PopoverTrigger } from './popover'
@@ -21,25 +23,14 @@ export interface DropdownMenuProps {
   children: ComponentChildren
 }
 
-/** An end-aligned {@link Popover} holding a list of actions: arrow keys move between items, and running one closes the menu. */
+/** An end-aligned {@link Popover} holding a {@link DropdownMenuContent}. */
 export function DropdownMenu({ trigger, label, children }: DropdownMenuProps) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLSpanElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-
-  // Focus the first item on open so arrow keys work straight away.
-  useEffect(() => {
-    if (open) listRef.current?.querySelector<HTMLElement>(ITEM_SELECTOR)?.focus()
-  }, [open])
 
   const close = () => {
     setOpen(false)
     triggerRef.current?.querySelector('button')?.focus()
-  }
-
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') close()
-    else moveListFocus(e, listRef.current, ITEM_SELECTOR)
   }
 
   return (
@@ -49,14 +40,62 @@ export function DropdownMenu({ trigger, label, children }: DropdownMenuProps) {
           {cloneElement(trigger, { 'aria-haspopup': 'menu', 'aria-expanded': open })}
         </span>
       </PopoverTrigger>
-      <PopoverContent align='end' className='min-w-32 p-1 text-[13px]'>
-        <CloseMenu.Provider value={close}>
-          <div ref={listRef} role='menu' aria-label={label} onKeyDown={onKeyDown} class='flex flex-col select-none'>
-            {children}
-          </div>
-        </CloseMenu.Provider>
-      </PopoverContent>
+      <DropdownMenuContent label={label} align='end' onClose={close}>
+        {children}
+      </DropdownMenuContent>
     </Popover>
+  )
+}
+
+export interface DropdownMenuContentProps {
+  /** Accessible name of the menu. */
+  label: string
+  align?: PopoverAlign
+  /** Runs after an item or Escape; closes the {@link Popover} and returns focus to what opened it. */
+  onClose: () => void
+  className?: string
+  children: ComponentChildren
+}
+
+/** The menu inside a {@link Popover}: arrow keys move between items, and running one calls `onClose`. */
+export function DropdownMenuContent({ label, align, onClose, className, children }: DropdownMenuContentProps) {
+  return (
+    <PopoverContent align={align} className={cn('min-w-32 p-1 text-[13px]', className)}>
+      <CloseMenu.Provider value={onClose}>
+        <MenuList label={label}>{children}</MenuList>
+      </CloseMenu.Provider>
+    </PopoverContent>
+  )
+}
+
+/** Mounts with the open menu, so its first item takes focus and arrow keys work straight away. */
+function MenuList({ label, children }: { label: string; children: ComponentChildren }) {
+  const close = useContext(CloseMenu)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => listRef.current?.querySelector<HTMLElement>(ITEM_SELECTOR)?.focus(), [])
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      // Closes only this menu, not a popover it was opened from.
+      e.stopPropagation()
+      // Mid-composition, Escape only cancels the IME's candidates, e.g. in a note field.
+      if (!e.isComposing) close()
+    } else moveListFocus(e, listRef.current, ITEM_SELECTOR)
+  }
+
+  return (
+    // Focusable so a click on its plain text keeps focus, and so Escape, in this menu.
+    <div
+      ref={listRef}
+      role='menu'
+      aria-label={label}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
+      class='flex flex-col outline-none select-none'
+    >
+      {children}
+    </div>
   )
 }
 
@@ -76,24 +115,51 @@ function useMenuAction(action: () => void): () => void {
   }
 }
 
-/** The leading slot every item keeps so labels line up; checked items show their mark in it. */
+/** The leading slot every item keeps so labels line up; it holds an icon or a checked item's mark. */
 function ItemSlot({ children }: { children?: ComponentChildren }) {
   return <span class='flex size-3.5 shrink-0 items-center justify-center'>{children}</span>
 }
 
 export interface DropdownMenuItemProps {
   onSelect: () => void
+  /** A 14px icon. */
+  icon?: ComponentChildren
   disabled?: boolean
   children: ComponentChildren
 }
 
-export function DropdownMenuItem({ onSelect, disabled, children }: DropdownMenuItemProps) {
+export function DropdownMenuItem({ onSelect, icon, disabled, children }: DropdownMenuItemProps) {
   const select = useMenuAction(onSelect)
   return (
     <button type='button' role='menuitem' disabled={disabled} class={ITEM_CLASS} onClick={select}>
-      <ItemSlot />
+      <ItemSlot>{icon}</ItemSlot>
       {children}
     </button>
+  )
+}
+
+export interface DropdownMenuLinkItemProps {
+  href: string
+  children: ComponentChildren
+}
+
+/** An item that opens `href` in a new tab. */
+export function DropdownMenuLinkItem({ href, children }: DropdownMenuLinkItemProps) {
+  const close = useContext(CloseMenu)
+  return (
+    <a
+      role='menuitem'
+      href={href}
+      target='_blank'
+      rel='noopener'
+      class={cn(ITEM_CLASS, 'no-underline')}
+      onClick={close}
+    >
+      <ItemSlot>
+        <IconExternalLink size={14} aria-hidden='true' />
+      </ItemSlot>
+      {children}
+    </a>
   )
 }
 
@@ -113,14 +179,14 @@ export function DropdownMenuCheckboxItem({ checked, onCheckedChange, children }:
   )
 }
 
-export interface DropdownMenuRadioGroupProps {
+export interface DropdownMenuGroupProps {
   /** Heading above the items; also names the group for assistive tech. */
   label: string
   children: ComponentChildren
 }
 
-/** Mutually exclusive {@link DropdownMenuRadioItem}s under a small heading, laid out like LAPLACE Chat's menus. */
-export function DropdownMenuRadioGroup({ label, children }: DropdownMenuRadioGroupProps) {
+/** Related items under a small heading, laid out like LAPLACE Chat's menus. */
+export function DropdownMenuGroup({ label, children }: DropdownMenuGroupProps) {
   return (
     <fieldset class='m-0 min-w-0 border-0 p-0'>
       <legend class='px-2 pt-1.5 pb-1 text-[11px] leading-none text-ga5'>{label}</legend>

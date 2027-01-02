@@ -25,9 +25,9 @@ const toast = storedLiveEvent({ type: 'toast', uid: 9, username: '卡萝', messa
 const lottery = storedLiveEvent({ type: 'lottery-start', uid: 0, username: '', message: '天选：周边' })
 const all = [sc, gift, toast, lottery]
 
-function search(query: string): StoredLiveEvent[] {
+function search(query: string, events = all): StoredLiveEvent[] {
   const match = compileLiveEventSearch(query)
-  return match ? all.filter(match) : all
+  return match ? events.filter(match) : events
 }
 
 describe('compileLiveEventSearch', () => {
@@ -50,12 +50,45 @@ describe('compileLiveEventSearch', () => {
     expect(search('username:鲍')).toEqual([gift])
   })
 
+  test('a uid matches whole, masked viewers’ negative ones too; a bare number still matches part of one', () => {
+    const longer = storedLiveEvent({ type: 'gift', uid: 1078 })
+    const masked = storedLiveEvent({ type: 'gift', uid: -7 })
+    const events = [sc, longer, masked]
+    expect(search('uid:7', events)).toEqual([sc])
+    expect(search('uid:-7', events)).toEqual([masked])
+    expect(search('-uid:7', events)).toEqual([longer, masked])
+    expect(search('07', events)).toEqual([longer])
+  })
+
+  test('a uid also finds the draws that user won', () => {
+    const redEnvelope = storedLiveEvent({
+      type: 'red-envelope-result',
+      uid: 0,
+      list: [
+        [1, '甲'],
+        [77, '乙'],
+      ],
+    })
+    const drawn = storedLiveEvent({ type: 'lottery-result', uid: 0, list: [{ uid: 77, uname: '乙', face: '' }] })
+    const events = [sc, redEnvelope, drawn]
+    expect(search('uid:77', events)).toEqual([redEnvelope, drawn])
+    expect(search('uid:1', events)).toEqual([redEnvelope])
+    expect(search('uid:7', events)).toEqual([sc])
+    expect(search('-uid:77', events)).toEqual([sc])
+  })
+
   test('price compares numbers, skipping kinds without one', () => {
     expect(search('price:>=30')).toEqual([sc, toast])
     expect(search('price:1..30')).toEqual([sc, gift])
     expect(search('-price:<100')).toEqual([toast, lottery])
     // Half-typed: no filter rather than nothing.
     expect(search('price:>')).toEqual(all)
+  })
+
+  test('a field without a value yet is no filter', () => {
+    expect(search('uid:')).toEqual(all)
+    expect(search('-type:')).toEqual(all)
+    expect(search('type:sc,')).toEqual([sc])
   })
 
   test('unknown keywords are ignored', () => {

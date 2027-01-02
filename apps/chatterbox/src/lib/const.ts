@@ -100,6 +100,9 @@ export const BASE_URL = {
   /** Logged-in user info (`data.uname`, `data.mid`). GET with credentials. */
   BILIBILI_NAV: 'https://api.bilibili.com/x/web-interface/nav',
 
+  /** A user's profile card, as B站's own hover cards load it. GET, param: mid. */
+  BILIBILI_USER_CARD: 'https://api.bilibili.com/x/web-interface/card',
+
   /** Send chat. POST, params: web_location, w_rid, wts. */
   BILIBILI_MSG_SEND: 'https://api.live.bilibili.com/msg/send',
 

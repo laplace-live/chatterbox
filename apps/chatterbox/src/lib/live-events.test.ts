@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import * as chatSdk from '@laplace.live/chat-sdk'
 import { SendGiftV2 } from '@laplace.live/chat-sdk/protobuf'
-import { computed, effect, signal } from '@preact/signals'
+import { computed, effect, type Signal, signal } from '@preact/signals'
 import { IDBFactory, IDBKeyRange } from 'fake-indexeddb'
 
 import type { RelayTextOptions, RelayTextResult } from './relay-send'
@@ -182,6 +182,8 @@ interface TabOptions {
   csrf?: string | null
   relay?: (text: string, options: RelayTextOptions) => RelayTextResult
   autoMarkRead?: boolean
+  /** The 设置 switch; pass one signal to several tabs to sync them. */
+  recording?: Signal<boolean>
   waitLoaded?: boolean
 }
 
@@ -192,6 +194,7 @@ async function loadLiveEvents({
   csrf = 'csrf',
   relay,
   autoMarkRead = true,
+  recording = signal(true),
 }: TabOptions = {}) {
   const liveMessages = await loadWithMocks<typeof import('./live-messages')>(
     new URL('./live-messages.ts', import.meta.url),
@@ -219,7 +222,7 @@ async function loadLiveEvents({
       },
     },
     './relay-send': { relayText },
-    './store': { cachedRoomId, giftTabAutoMarkRead },
+    './store': { cachedRoomId, giftTabAutoMarkRead, liveEventRecordingEnabled: recording },
     './utils': utils,
   })
   return {
@@ -777,5 +780,50 @@ describe('across tabs', () => {
     await a.events.purgeLiveEvents({})
     await waitFor(() => b.ids().length === 0)
     expect(a.ids()).toEqual([])
+  })
+})
+
+describe('pausing recording', () => {
+  test('drops every kind of paid event while off, and records again once back on', async () => {
+    const store = newStore()
+    const recording = signal(true)
+    const tab = await openTab({ store, recording })
+    recording.value = false
+    const paid = [
+      scMessage(1),
+      giftMessage(),
+      toastMessage,
+      redPocketMessage,
+      redPocketWinnersMessage,
+      lotteryMessage,
+      lotteryWinnersMessage,
+    ]
+    for (const msg of paid) tab.deliver(msg)
+
+    recording.value = true
+    tab.deliver(scMessage(2))
+    await waitFor(async () => (await store.listRoom(ROOM)).length > 0)
+    expect(tab.ids()).toEqual([2])
+    expect((await store.listRoom(ROOM)).map(keyOf)).toEqual([2])
+  })
+
+  test('keeps stored events listed, and still applies marks, B站 deletions and purges', async () => {
+    const store = newStore()
+    const recording = signal(true)
+    const tab = await openTab({ store, recording })
+    tab.deliver(scMessage(1))
+    await waitFor(async () => (await store.listRoom(ROOM)).length === 1)
+
+    recording.value = false
+    const reloaded = await openTab({ store, recording })
+    expect(reloaded.ids()).toEqual([1])
+    reloaded.events.markLiveEvents([idOf(1)], { read: true })
+    reloaded.deliver({ cmd: 'SUPER_CHAT_MESSAGE_DELETE', roomid: ROOM, data: { ids: [1] } })
+    await waitFor(async () => {
+      const [stored] = await store.listRoom(ROOM)
+      return stored.read && stored.deleted
+    })
+    expect(await reloaded.events.purgeLiveEvents({ roomId: ROOM })).toBe(1)
+    expect(await store.listRoom(ROOM)).toEqual([])
   })
 })

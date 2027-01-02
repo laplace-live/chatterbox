@@ -18,7 +18,7 @@ import {
   type LlmContentPart,
   modelRejectsImages,
 } from './llm'
-import { getActiveLlmPrompt, isLlmReady } from './llm-tasks'
+import { getActiveLlmPrompt, isLlmReady, withLlmFallback } from './llm-tasks'
 import { appendLog } from './log'
 import { enqueueDanmaku, SendPriority } from './send-queue'
 import {
@@ -168,6 +168,8 @@ let inflight = false
 let startCount = 0
 /** Bumped on teardown; a send from an older session is dropped, even from the send queue. */
 let session = 0
+/** The latest round's LLM calls; aborted on teardown. */
+let llmCalls: AbortController | null = null
 
 const cpmTracker = createCpmTracker()
 /** Same as the input's maximum; an import can store more. */
@@ -186,7 +188,7 @@ const DEBOUNCE_AFTER_GEN_MS = 3_000
 const SENTENCE_END_REGEX = /[。.！!？?]$/
 const READY_BUFFER_LEN = 200
 
-/** Hard cap on one LLM call; a stalled fetch would leave `inflight` stuck true forever. */
+/** Hard cap on one round's LLM calls, backups included: a later reply is stale, and a stalled fetch would leave `inflight` stuck true. */
 const LLM_CALL_TIMEOUT_MS = 45_000
 
 const TRANSCRIPT_VISION_WINDOW_MS = 20_000
@@ -376,7 +378,7 @@ function parseDecision(content: string, maxLen: number, fields: SceneFields): Ai
 }
 
 // Structured-output support varies (DeepSeek's native API 400s on `json_schema`), so the best working mode per
-// provider is remembered for the session, downgrading json_schema → json_object → none on rejection.
+// model is remembered for the session, downgrading json_schema → json_object → none on rejection.
 type ResponseFormatMode = 'json_schema' | 'json_object' | 'none'
 const responseFormatModes = new Map<string, ResponseFormatMode>()
 
@@ -469,7 +471,7 @@ export function aiChatModelRejectsImages(): boolean {
   return !!provider && providerRejectsImages(provider)
 }
 
-function mediaKey(provider: LlmProviderProfile): string {
+function modelKey(provider: LlmProviderProfile): string {
   return `${provider.id}:${provider.apiBase}:${provider.model}`
 }
 
@@ -516,7 +518,7 @@ async function gatherDirectVision(
   utteranceStartedAt: number | null,
   cut: CutTimes | null
 ): Promise<GatheredVision> {
-  const downgrade = mediaDowngrades.get(mediaKey(provider))
+  const downgrade = mediaDowngrades.get(modelKey(provider))
   if (downgrade === 'none') {
     aiChatVisionNote.value = IMAGE_UNSUPPORTED_NOTE
     return NO_VISION
@@ -615,7 +617,7 @@ async function callAiChatLlm(
   reason: TriggerReason,
   vision: GatheredVision
 ): Promise<AiChatCallResult | null> {
-  const { systemPrompt, provider } = config
+  const { systemPrompt, provider: main } = config
   const maxLen = Math.max(1, aiChatMaxMessageLength.value)
   const contextSummary = buildContextSummary(aiChatContextMaxChars.value, viewerBuffer.slice(-viewerWindow()))
   const source = transcript
@@ -631,15 +633,21 @@ async function callAiChatLlm(
   const userBody = contextSummary
     ? `上下文（最近的发送 / 观众弹幕）：\n"""\n${contextSummary}\n"""\n\n${source.label}：\n"""\n${source.text}\n"""\n`
     : `${source.label}："${source.text}"`
-  const modeKey = `${provider.id}:${provider.apiBase}`
-  let rfMode = responseFormatModes.get(modeKey) ?? 'json_schema'
-  let media = vision.clipParts ?? vision.frameParts
-  let clip = vision.clipParts !== null
-  let { note, textScene } = vision
   // Bound the request so a stalled fetch can't wedge the engine (see LLM_CALL_TIMEOUT_MS).
   const controller = new AbortController()
+  llmCalls = controller
+  const isCurrent = sessionGuard()
   const timeoutId = setTimeout(() => controller.abort(), LLM_CALL_TIMEOUT_MS)
-  try {
+  const attempt = async (provider: LlmProviderProfile, timeout?: number): Promise<AiChatCallResult> => {
+    // Shared by this model's own retries.
+    const deadline = timeout && Date.now() + timeout
+    const key = modelKey(provider)
+    let rfMode = responseFormatModes.get(key) ?? 'json_schema'
+    const downgrade = providerRejectsImages(provider) ? 'none' : mediaDowngrades.get(key)
+    const clipParts = downgrade ? null : vision.clipParts
+    let clip = clipParts !== null
+    let media = downgrade === 'none' ? [] : (clipParts ?? vision.frameParts)
+    let { note, textScene } = vision
     while (true) {
       // A retry after 看画面 was switched off goes out as if vision had been off.
       if (!visionEnabled.value) {
@@ -664,6 +672,7 @@ async function callAiChatLlm(
           temperature: aiChatTemperature.value,
           responseFormat: buildResponseFormat(rfMode, maxLen, fields),
           signal: controller.signal,
+          timeout: deadline && deadline - Date.now(),
           onPromptTokens: tokens => {
             promptTokens = tokens
           },
@@ -678,7 +687,7 @@ async function callAiChatLlm(
             rfMode === 'json_schema' ? 'json_object' : rfMode === 'json_object' ? 'none' : null
           if (next === null) throw err
           rfMode = next
-          responseFormatModes.set(modeKey, next)
+          responseFormatModes.set(key, next)
           appendLog(`ℹ️ [AI 融入] 服务商不支持当前结构化输出格式，已降级为 ${next === 'none' ? '纯提示词' : next} 重试`)
           continue
         }
@@ -692,7 +701,7 @@ async function callAiChatLlm(
             // Too large isn't unsupported: later rounds still send clips.
             appendLog('⚠️ [AI 融入] 视频片段过大被服务商拒绝（HTTP 413），本轮改用截图')
           } else {
-            mediaDowngrades.set(mediaKey(provider), 'frames')
+            mediaDowngrades.set(key, 'frames')
             appendLog('ℹ️ [AI 融入] 当前模型不支持视频片段，已改用截图')
           }
         } else if (rejection === 'payload') {
@@ -703,13 +712,18 @@ async function callAiChatLlm(
           )
         } else {
           media = []
-          mediaDowngrades.set(mediaKey(provider), 'none')
-          aiChatVisionNote.value = IMAGE_UNSUPPORTED_NOTE
+          mediaDowngrades.set(key, 'none')
+          // The note describes the main model only.
+          if (provider === main) aiChatVisionNote.value = IMAGE_UNSUPPORTED_NOTE
           appendLog(`⚠️ [AI 融入] ${IMAGE_UNSUPPORTED_NOTE}`)
         }
       }
     }
+  }
+  try {
+    return await withLlmFallback(main, attempt, controller.signal)
   } catch (err) {
+    if (!isCurrent()) return null
     if (err instanceof DOMException && err.name === 'AbortError') {
       appendLog(`⏱️ [AI 融入] LLM 调用超时（${Math.round(LLM_CALL_TIMEOUT_MS / 1000)} 秒），已跳过本次生成`)
       return null
@@ -1060,6 +1074,7 @@ export function stopAiChatEngine(): void {
   startCount--
   if (startCount > 0) return
   session++
+  llmCalls?.abort()
   // Like start: a stopped engine must not leave candidates that can still be sent.
   pendingCandidates.value = []
   for (const dispose of teardown.splice(0)) dispose()

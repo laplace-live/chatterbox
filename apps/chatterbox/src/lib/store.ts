@@ -75,6 +75,8 @@ export const danmakuDirectConfirm = gmSignal('danmakuDirectConfirm', false)
 export const danmakuDirectAlwaysShow = gmSignal('danmakuDirectAlwaysShow', false)
 /** 允许 LAPLACE Chat 控制台发送弹幕; synced so the dashboard bridge and every room tab agree. */
 export const laplaceChatRelayEnabled = gmSignal('laplaceChatRelayEnabled', false, { syncTabs: true })
+/** Record paid events for the 礼物 tab, in every room; synced because all room tabs write to one database. */
+export const liveEventRecordingEnabled = gmSignal('liveEventRecordingEnabled', true, { syncTabs: true })
 // Audio-only mode (`lib/audio-only.ts`): stops the native HLS pull and plays an `only_audio=1` FLV stream (~180 vs ~1700 kbps).
 /** 'off' = 视频, 'on' = 仅音频, 'auto' = 自适应音频 (audio-only just while the tab is hidden). */
 export type AudioOnlyMode = 'off' | 'on' | 'auto'
@@ -206,6 +208,15 @@ const LLM_DEFAULT_API_BASE = 'https://api.openai.com/v1'
 export const llmProviders = gmSignal<LlmProviderProfile[]>('llmProviders', [])
 export const llmActiveProviderId = gmSignal('llmActiveProviderId', '')
 
+/** A model on one saved provider. */
+export interface LlmModelRef {
+  providerId: string
+  model: string
+}
+
+/** Backup models, tried in order when the main model fails; empty = no fallback. */
+export const llmFallbackModels = gmSignal<LlmModelRef[]>('llmFallbackModels', [])
+
 /** Active provider profile; falls back to the first when the stored id is stale (e.g. hand-edited import), null when none exist. */
 export const activeLlmProvider = computed<LlmProviderProfile | null>(() => {
   const list = llmProviders.value
@@ -226,10 +237,11 @@ export function addLlmProvider(): void {
   llmActiveProviderId.value = profile.id
 }
 
-/** Remove a provider profile; if it was active, the first remaining becomes active. */
+/** Remove a provider profile and its backup models; if it was active, the first remaining becomes active. */
 export function removeLlmProvider(id: string): void {
   const rest = llmProviders.value.filter(p => p.id !== id)
   llmProviders.value = rest
+  llmFallbackModels.value = llmFallbackModels.value.filter(ref => ref.providerId !== id)
   if (llmActiveProviderId.value === id || rest.length === 0) {
     llmActiveProviderId.value = rest[0]?.id ?? ''
   }
@@ -358,6 +370,11 @@ export const openaiSttModel = gmSignal('openaiSttModel', OPENAI_STT_DEFAULT_MODE
 export const openaiSttLanguage = gmSignal('openaiSttLanguage', 'zh')
 export const openaiSttApi = gmSignal<SttTranslationApi>('openaiSttApi', 'openai')
 export const openaiSttTranslationEnabled = gmSignal('openaiSttTranslationEnabled', false)
+
+// --- TinyASR, on-device (provider-specific) ---
+// '' = Hugging Face directly; otherwise a mirror root, for networks that can't reach it.
+export const tinyAsrBaseUrl = gmSignal('tinyAsrBaseUrl', '')
+export const tinyAsrLanguage = gmSignal('tinyAsrLanguage', 'zh-Hans')
 
 // --- Shared output / capture (every provider) ---
 export const sttAutoSend = gmSignal('sttAutoSend', true)

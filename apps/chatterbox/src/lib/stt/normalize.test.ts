@@ -11,8 +11,9 @@ import {
   parseGeminiTranslationMessage,
   parseGladiaResult,
   parseSonioxMessage,
+  parseTinyAsrEvents,
   reduceChunks,
-  tidyGeminiText,
+  tidySpacing,
 } from './normalize'
 
 // Pure mappers: the seam that lets one STT consumer handle all providers.
@@ -161,28 +162,92 @@ describe('parseGladiaResult', () => {
   })
 })
 
-describe('tidyGeminiText', () => {
+describe('parseTinyAsrEvents', () => {
+  const word = (text: string, join = false) => ({ text, start: 0, end: 0.1, ...(join ? { join } : {}) })
+
+  test('spaces words unless they join the one before', () => {
+    expect(
+      parseTinyAsrEvents([
+        {
+          type: 'partial',
+          open: [word('你'), word('们', true), word('觉', true), word('得', true)],
+          tail: [word('OK')],
+        },
+      ])
+    ).toEqual({ chunks: [{ text: '你们觉得 OK', isFinal: false, kind: 'original' }], endpoint: false })
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('Good'), word('evening.')] }]).chunks[0].text).toBe(
+      ' Good evening.'
+    )
+  })
+
+  test('a commit is a finished sentence and drops the partial before it', () => {
+    expect(
+      parseTinyAsrEvents([
+        { type: 'partial', open: [word('晚上')], tail: [] },
+        { type: 'eou', at: 3.1, p: 0.93 },
+        { type: 'commit', words: [word('晚上好。')] },
+        { type: 'partial', open: [], tail: [] },
+      ])
+    ).toEqual({
+      chunks: [
+        { text: '晚上好。', isFinal: true, kind: 'original' },
+        { text: '', isFinal: false, kind: 'original' },
+      ],
+      endpoint: true,
+    })
+    expect(
+      parseTinyAsrEvents([
+        { type: 'partial', open: [word('晚上')], tail: [] },
+        { type: 'commit', words: [word('晚上好。')] },
+      ])
+    ).toEqual({
+      chunks: [{ text: '晚上好。', isFinal: true, kind: 'original' }],
+      endpoint: true,
+    })
+  })
+
+  // Verbatim output of the ja and yue models.
+  test('drops the full stop the Japanese and Cantonese models add after their own', () => {
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('皆さんこんばんは。.')] }]).chunks[0].text).toBe(
+      '皆さんこんばんは。'
+    )
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('有咩問題可以問我？.')] }]).chunks[0].text).toBe(
+      '有咩問題可以問我？'
+    )
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [word('version'), word('3.5')] }]).chunks[0].text).toBe(
+      ' version 3.5'
+    )
+  })
+
+  test('ignores batches without text', () => {
+    expect(parseTinyAsrEvents([])).toEqual({ chunks: [], endpoint: false })
+    expect(parseTinyAsrEvents([{ type: 'eou', at: 1, p: 0.2 }])).toEqual({ chunks: [], endpoint: false })
+    expect(parseTinyAsrEvents([{ type: 'commit', words: [] }])).toEqual({ chunks: [], endpoint: false })
+  })
+})
+
+describe('tidySpacing', () => {
   // Spaced-out strings below are verbatim gemini-3.5-transcribe-live output.
   test('removes spaces between Chinese/Japanese characters and punctuation', () => {
-    expect(tidyGeminiText('今 天 我 们 来 玩 一 个 新 游 戏 。')).toBe('今天我们来玩一个新游戏。')
-    expect(tidyGeminiText('感谢老板 送的')).toBe('感谢老板送的')
-    expect(tidyGeminiText('今日は 良い 天気 です')).toBe('今日は良い天気です')
+    expect(tidySpacing('今 天 我 们 来 玩 一 个 新 游 戏 。')).toBe('今天我们来玩一个新游戏。')
+    expect(tidySpacing('感谢老板 送的')).toBe('感谢老板送的')
+    expect(tidySpacing('今日は 良い 天気 です')).toBe('今日は良い天気です')
   })
 
   test('keeps spaces next to Latin text and between Korean words', () => {
-    expect(tidyGeminiText('我觉得 OK 的')).toBe('我觉得 OK 的')
-    expect(tidyGeminiText('안녕하세요 여러분')).toBe(' 안녕하세요 여러분')
+    expect(tidySpacing('我觉得 OK 的')).toBe('我觉得 OK 的')
+    expect(tidySpacing('안녕하세요 여러분')).toBe(' 안녕하세요 여러분')
   })
 
   test('leads Latin and Hangul text with a space so consecutive finals stay apart', () => {
-    expect(tidyGeminiText('Hello everyone, welcome to the stream.')).toBe(' Hello everyone, welcome to the stream.')
-    expect(tidyGeminiText('3 个人')).toBe(' 3 个人')
-    expect(tidyGeminiText('欢迎')).toBe('欢迎')
-    expect(tidyGeminiText('')).toBe('')
+    expect(tidySpacing('Hello everyone, welcome to the stream.')).toBe(' Hello everyone, welcome to the stream.')
+    expect(tidySpacing('3 个人')).toBe(' 3 个人')
+    expect(tidySpacing('欢迎')).toBe('欢迎')
+    expect(tidySpacing('')).toBe('')
     // Finals are appended as-is by the tab, so check the joined result.
-    expect(['안녕하세요', '여러분'].map(tidyGeminiText).join('')).toBe(' 안녕하세요 여러분')
-    expect(['Hello there.', 'How are you?'].map(tidyGeminiText).join('')).toBe(' Hello there. How are you?')
-    expect(['大家好。', '今天玩游戏。'].map(tidyGeminiText).join('')).toBe('大家好。今天玩游戏。')
+    expect(['안녕하세요', '여러분'].map(tidySpacing).join('')).toBe(' 안녕하세요 여러분')
+    expect(['Hello there.', 'How are you?'].map(tidySpacing).join('')).toBe(' Hello there. How are you?')
+    expect(['大家好。', '今天玩游戏。'].map(tidySpacing).join('')).toBe('大家好。今天玩游戏。')
   })
 })
 

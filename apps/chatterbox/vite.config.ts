@@ -54,9 +54,7 @@ export default defineConfig({
         downloadURL: `${DOWNLOAD_BASE}/laplace-chatterbox.user.js`,
         updateURL: `${DOWNLOAD_BASE}/laplace-chatterbox.meta.js`,
       },
-      build: {
-        metaFileName: true,
-      },
+      metaFile: true,
     }),
   ],
 })

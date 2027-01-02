@@ -10,8 +10,10 @@ import {
   LIVE_EVENT_KIND,
   type LiveEventKind,
   type LiveEventScope,
+  type StoredDraw,
   type StoredLiveEvent,
   type StoredSuperChat,
+  winnersOf,
 } from '../lib/live-event-db'
 import { type LiveEventRow, toRows } from '../lib/live-event-rows'
 import { compileLiveEventSearch } from '../lib/live-event-search'
@@ -38,6 +40,7 @@ import {
   giftTabHideRead,
   giftTabSortByPrice,
   giftTabSortReverse,
+  liveEventRecordingEnabled,
   optimizeLayout,
 } from '../lib/store'
 import { errorMessage } from '../lib/utils'
@@ -46,8 +49,8 @@ import { Button } from './ui/button'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
+  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
 } from './ui/dropdown-menu'
@@ -58,6 +61,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover'
 import { ScrollArea } from './ui/scroll-area'
 import { Tooltip } from './ui/tooltip'
 import { ViewportList } from './ui/viewport-list'
+import { type MenuUser, UserMenu } from './user-menu'
 
 const nf = new Intl.NumberFormat('zh-CN')
 const DAY_MS = 86_400_000
@@ -73,7 +77,26 @@ const KINDS: readonly { id: LiveEventKind; label: string }[] = [
 /** Drives the relative times; ticks only while the list is on screen. */
 const now = signal(Date.now())
 /** The result whose winners are showing, and the button they hang from. */
-const openWinners = signal<{ draw: Draw; anchor: HTMLElement } | null>(null)
+const openWinners = signal<{ draw: StoredDraw; anchor: HTMLElement } | null>(null)
+/** The user whose menu is showing, when their event was sent, and the name it hangs from. */
+const openUser = signal<{ user: MenuUser; at?: number; anchor: HTMLElement } | null>(null)
+/** Whether a press begun while the user menu was open is still down. */
+const pressing = signal(false)
+
+/** Sets {@link pressing} until the press has clicked, or for 1 s if its mouseup never comes, as after a drag. */
+function trackPress(): void {
+  pressing.value = true
+  const release = () => {
+    clearTimeout(timer)
+    window.removeEventListener('mouseup', release, true)
+    // The click follows its mouseup.
+    setTimeout(() => {
+      pressing.value = false
+    })
+  }
+  const timer = setTimeout(release, 1000)
+  window.addEventListener('mouseup', release, true)
+}
 
 // Kept for the page's life; the kind filter is what persists.
 const query = signal('')
@@ -228,20 +251,36 @@ function describe(event: Exclude<StoredLiveEvent, StoredSuperChat>): Described {
   }
 }
 
-/** A sender's name, opening their B站 space; anonymous rooms mask senders as negative uids, and 0 means unknown. */
-function Sender({ uid, name }: { uid: number; name: string }) {
-  const label = name || '匿名'
-  if (uid <= 0) return <>{label}</>
+/** A sender's or winner's name, opening their {@link UserMenu}; uid 0 means unknown, so it has none. */
+function UserName({ user, at }: { user: MenuUser; at?: number }) {
+  const ref = useRef<HTMLButtonElement>(null)
+  const label = user.name || '匿名'
+  if (user.uid === 0) return <>{label}</>
+  const open = openUser.value?.anchor === ref.current
   return (
-    <a
-      href={`https://space.bilibili.com/${uid}`}
-      target='_blank'
-      rel='noopener'
-      class='text-inherit no-underline transition-colors hover:text-brand'
+    <button
+      ref={ref}
+      type='button'
+      aria-haspopup='menu'
+      aria-expanded={open}
+      class={cn(
+        'block max-w-full cursor-pointer truncate border-none bg-transparent p-0 text-left text-inherit',
+        'transition-colors hover:text-brand',
+        open && 'text-brand'
+      )}
+      onClick={e => {
+        openUser.value = open ? null : { user, at, anchor: e.currentTarget }
+      }}
     >
       {label}
-    </a>
+    </button>
   )
+}
+
+/** The sender of a row's event. */
+function Sender({ event }: { event: StoredLiveEvent }) {
+  const { uid, username: name, timestampNormalized: at } = event
+  return <UserName user={{ uid, name, avatar: 'avatar' in event ? event.avatar : undefined }} at={at} />
 }
 
 function Price({ value }: { value: number }) {
@@ -273,11 +312,14 @@ function Row({
   )
 }
 
-/** How long ago, as LAPLACE Chat lists it; hovering shows the exact time. */
-function Time({ at }: { at: number }) {
+/** How long ago, as LAPLACE Chat lists it, after the date if `dated`; hovering shows the exact time. */
+function Time({ at, dated = false }: { at: number; dated?: boolean }) {
   return (
-    <Tooltip content={<TimeDetails at={at} />} align='end'>
-      <time class='shrink-0 text-[11px] text-ga5 tabular-nums'>{timeFromNow(at, now.value)}</time>
+    <Tooltip content={<TimeDetails at={at} />} align={dated ? 'start' : 'end'}>
+      <time class='shrink-0 text-[11px] text-ga5 tabular-nums'>
+        {dated && `${formatDateTime(at, { year: 'numeric', month: '2-digit', day: '2-digit' })} · `}
+        {timeFromNow(at, now.value)}
+      </time>
     </Tooltip>
   )
 }
@@ -298,16 +340,7 @@ function TimeDetails({ at }: { at: number }) {
   )
 }
 
-type Draw = Extract<StoredLiveEvent, { type: 'red-envelope-result' | 'lottery-result' }>
-
-/** Who won, as uid and name: 红包 sends `[uid, name, …]` tuples. */
-function winnersOf(draw: Draw): { uid: number; name: string }[] {
-  return draw.type === 'lottery-result'
-    ? draw.list.map(winner => ({ uid: winner.uid, name: winner.uname }))
-    : draw.list.map(winner => ({ uid: winner[0], name: winner[1] }))
-}
-
-function WinnersButton({ event }: { event: Draw }) {
+function WinnersButton({ event }: { event: StoredDraw }) {
   const count = event.list.length
   if (count === 0) return <span class='shrink-0'>无人中奖</span>
   const open = openWinners.value?.draw.id === event.id
@@ -331,9 +364,10 @@ function WinnersButton({ event }: { event: Draw }) {
   )
 }
 
-/** The winners of {@link openWinners}, outside the list so its fade, and a read row's dimming, leave them alone. */
-function WinnersPopover() {
+/** What {@link openWinners} and {@link openUser} show, outside the list so its fade and read rows' dimming skip it. */
+function RowPopovers() {
   const target = openWinners.value
+  const menu = openUser.value
   return (
     <Popover
       className='absolute'
@@ -344,12 +378,24 @@ function WinnersPopover() {
       anchor={target?.anchor ?? null}
     >
       <PopoverContent className='flex max-w-60 min-w-32 flex-col p-1 text-[13px]'>
-        {(target ? winnersOf(target.draw) : []).map(({ uid, name }, i) => (
-          <div key={`${uid}:${i}`} class='truncate rounded px-1.5 py-0.5 hover:bg-ga1s'>
-            <Sender uid={uid} name={name} />
+        {(target ? winnersOf(target.draw) : []).map((user, i) => (
+          <div key={`${user.uid}:${i}`} class='truncate rounded px-1.5 py-0.5 hover:bg-ga1s'>
+            <UserName user={user} />
           </div>
         ))}
       </PopoverContent>
+      {/* In here because a winner's menu hangs from the winners. */}
+      <UserMenu
+        target={menu}
+        time={menu?.at && <Time at={menu.at} dated />}
+        onFilter={uid => {
+          query.value = `uid:${uid}`
+          openWinners.value = null
+        }}
+        onClose={() => {
+          openUser.value = null
+        }}
+      />
     </Popover>
   )
 }
@@ -359,9 +405,7 @@ function EventRow({ event }: { event: Exclude<StoredLiveEvent, StoredSuperChat> 
   return (
     <Row event={event} hint={hint} className='flex items-center gap-1.5'>
       <Price value={priceOf(event)} />
-      <span class={cn('max-w-[40%] shrink-0 truncate', label && 'text-ga6')}>
-        {label ?? <Sender uid={event.uid} name={event.username} />}
-      </span>
+      <span class={cn('max-w-[40%] shrink-0 truncate', label && 'text-ga6')}>{label ?? <Sender event={event} />}</span>
       <span class='flex min-w-0 flex-1 items-center gap-1 overflow-hidden whitespace-nowrap'>{what}</span>
       <Time at={event.timestampNormalized} />
     </Row>
@@ -382,7 +426,7 @@ function SuperChatRow({ sc, sending }: { sc: StoredSuperChat; sending: boolean }
       <div class='flex items-center gap-1.5'>
         <Price value={sc.priceNormalized} />
         <span class='min-w-0 flex-1 truncate'>
-          <Sender uid={sc.uid} name={sc.username} />
+          <Sender event={sc} />
         </span>
         {sc.deleted && <span class='shrink-0 text-[11px] text-danger'>已被删除</span>}
         {sc.sentAt !== null && (
@@ -682,13 +726,33 @@ function SettingCheckbox({ setting, children }: { setting: Signal<boolean>; chil
   )
 }
 
+/** Shown while recording is off in 设置, since events sent meanwhile can't be recovered later. */
+function PausedNotice() {
+  return (
+    <div class='flex items-center gap-1.5 rounded bg-ga1 px-1.5 py-1 text-[11px] text-ga6'>
+      <span class='min-w-0 flex-1'>已暂停记录，新的付费事件不会保存</span>
+      <Button
+        size='sm'
+        variant='outline'
+        className='shrink-0'
+        title='所有直播间恢复记录，也可在「设置」中切换'
+        onClick={() => {
+          liveEventRecordingEnabled.value = true
+        }}
+      >
+        恢复记录
+      </Button>
+    </div>
+  )
+}
+
 function ListMessage({ children }: { children: string }) {
   return <div class='py-6 text-center text-ga5'>{children}</div>
 }
 
-/** Delegated so rows stay handler-free; buttons and links keep their own double clicks. */
+/** Delegated so rows stay handler-free; buttons keep their own double clicks. */
 function rowIdOf(target: EventTarget | null): string | null {
-  if (!(target instanceof Element) || target.closest('button, a')) return null
+  if (!(target instanceof Element) || target.closest('button')) return null
   const row = target.closest('[data-event-id]')
   return row instanceof HTMLElement ? (row.dataset.eventId ?? null) : null
 }
@@ -696,7 +760,7 @@ function rowIdOf(target: EventTarget | null): string | null {
 /** 礼物 tab: this room's paid events kept in IndexedDB, with filters, search, read marks, cleanup and 【】 relay. */
 export function GiftTab() {
   const viewportRef = useRef<HTMLDivElement>(null)
-  const lastShown = useRef<readonly LiveEventRow[]>([])
+  const lastShown = useRef<{ list: readonly LiveEventRow[]; key: string }>({ list: [], key: '' })
   // The list polls layout and every capture rebuilds the rows, so while hidden it pauses on the rows last shown;
   // staying mounted keeps its scroll position for when it shows again.
   const visible = dialogOpen.value && activeTab.value === 'gift'
@@ -706,8 +770,13 @@ export function GiftTab() {
     if (visible) void viewportRef.current?.scrollTop
     resumed.value = visible
   }, [visible])
-  if (visible && resumed.value) lastShown.current = shown.value
-  const list = lastShown.current
+  // An open user menu also holds the list, so arrivals can't move its row, or scroll it out and close the menu; so
+  // does the press that closes it, or the rows would shift from under its click.
+  const menuOpen = openUser.value !== null
+  if (visible && resumed.value && !menuOpen && !pressing.value) {
+    lastShown.current = { list: shown.value, key: listKey.value }
+  }
+  const { list, key } = lastShown.current
   const unread = list.filter(row => !row.event.read)
   const totalPrice = list.reduce((sum, row) => sum + priceOf(row.event), 0)
   const sortByPrice = giftTabSortByPrice.value
@@ -724,6 +793,14 @@ export function GiftTab() {
   const sending = superChatsSending.value
   const optimized = optimizeLayout.value
   const storageError = liveEventStorageError.value
+  const recording = liveEventRecordingEnabled.value
+
+  useEffect(() => {
+    if (!menuOpen) return
+    // Capture, to run before the popover's own mousedown listener closes the menu.
+    window.addEventListener('mousedown', trackPress, true)
+    return () => window.removeEventListener('mousedown', trackPress, true)
+  }, [menuOpen])
 
   useEffect(() => {
     if (!visible) return
@@ -771,7 +848,7 @@ export function GiftTab() {
           >
             <SettingCheckbox setting={giftTabHideRead}>隐藏已读</SettingCheckbox>
             <SettingCheckbox setting={giftTabSortReverse}>倒序</SettingCheckbox>
-            <DropdownMenuRadioGroup label='事件排序'>
+            <DropdownMenuGroup label='事件排序'>
               <DropdownMenuRadioItem
                 checked={!sortByPrice}
                 onSelect={() => {
@@ -788,7 +865,7 @@ export function GiftTab() {
               >
                 按价格排序
               </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
+            </DropdownMenuGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem
               disabled={unread.length === 0}
@@ -810,6 +887,8 @@ export function GiftTab() {
       </div>
 
       {visible && <KindFilter />}
+
+      {!recording && <PausedNotice />}
 
       {storageError !== null && (
         <div class='text-[11px] text-danger'>无法写入浏览器数据库（{storageError}），记录只保留到刷新页面</div>
@@ -836,16 +915,18 @@ export function GiftTab() {
           <ListMessage>加载中…</ListMessage>
         ) : list.length === 0 ? (
           <ListMessage>
-            {!hasRecords.value
-              ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
-              : filtering
-                ? '没有符合条件的记录'
-                : '都已读'}
+            {!hasRecords.value && !recording
+              ? '本直播间还没有记录'
+              : !hasRecords.value
+                ? '本直播间的醒目留言、礼物、大航海、红包和天选会记录在这里，双击可标为已读'
+                : filtering
+                  ? '没有符合条件的记录'
+                  : '都已读'}
           </ListMessage>
         ) : (
           <ViewportList
             // A new filter or a re-read list makes cached row heights stale, which can blank the view; start fresh.
-            key={listKey.value}
+            key={key}
             items={list}
             viewportRef={viewportRef}
             overscan={4}
@@ -869,7 +950,7 @@ export function GiftTab() {
         </div>
       )}
 
-      <WinnersPopover />
+      <RowPopovers />
     </div>
   )
 }
