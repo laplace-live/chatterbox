@@ -1,12 +1,11 @@
 import { unsafeWindow } from '$'
-import { onLiveMessage } from './live-messages'
+import { createEngineHook } from './danmaku-engine'
 import { selfDanmakuBorder } from './store'
 import { isRecord, readPath } from './utils'
 
-// B站 page globals; narrowed where read.
+// B站 page global; narrowed where read.
 declare global {
   interface Window {
-    LiveDanmakuEngine?: unknown
     BilibiliLive?: unknown
   }
 }
@@ -14,10 +13,8 @@ declare global {
 /** B站's box color for danmaku sent from its own input box (`#66FFFF`). */
 const SELF_BORDER_COLOR = 0x66ffff
 
-const patchedPrototypes = new WeakSet<object>()
 const boxingLayers = new WeakSet<object>()
-const stats = { patched: false, boxed: 0 }
-let engineIncompatible = false
+let boxed = 0
 /** Set by the latest own echo whose danmaku layer had no `add` to box. */
 let layerIncompatible = false
 /** True while the engine handles an own echo, so the layer's `add` boxes what it gets. */
@@ -35,7 +32,8 @@ export interface SelfDanmakuBorderStats {
 
 /** Hook status for the settings 调试 section. */
 export function getSelfDanmakuBorderStats(): SelfDanmakuBorderStats {
-  return { enabled: selfDanmakuBorder.value, ...stats, incompatible: engineIncompatible || layerIncompatible }
+  const { patched, incompatible } = hook.status
+  return { enabled: selfDanmakuBorder.value, patched, incompatible: incompatible || layerIncompatible, boxed }
 }
 
 function idString(value: unknown): string | undefined {
@@ -65,7 +63,7 @@ function isOwnEcho(opts: Record<string, unknown>, msg: unknown): boolean {
 /** The engine's danmaku layer when `msg` should be boxed. Never throws, so B站's handler always runs. */
 function boxTarget(engine: unknown, msg: unknown): Record<string, unknown> | undefined {
   try {
-    if (!selfDanmakuBorder.value || !isRecord(engine) || !isRecord(engine.opts)) return undefined
+    if (!isRecord(engine) || !isRecord(engine.opts)) return undefined
     return isRecord(engine.danmaku) && isOwnEcho(engine.opts, msg) ? engine.danmaku : undefined
   } catch {
     return undefined
@@ -86,7 +84,7 @@ function interceptAdds(layer: Record<string, unknown>): boolean {
     if (!boxing || !isRecord(item)) return Reflect.apply(add, this, args)
     item.border = true
     item.borderColor = SELF_BORDER_COLOR
-    stats.boxed++
+    boxed++
     // Render at once like B站's own sends; the render queue drops its oldest items under heavy traffic.
     args[1] = true
     return Reflect.apply(add, this, args)
@@ -94,35 +92,20 @@ function interceptAdds(layer: Record<string, unknown>): boolean {
   return true
 }
 
-/** Wrap `handleSocketMessage` so the items it adds for an own echo carry B站's self box. */
-function patchEngine(engineNamespace: unknown): void {
-  if (engineNamespace === undefined) return
-  const engineClass = readPath(engineNamespace, 'default')
-  const proto: unknown = typeof engineClass === 'function' ? engineClass.prototype : undefined
-  const handleSocketMessage = readPath(proto, 'handleSocketMessage')
-  engineIncompatible = typeof handleSocketMessage !== 'function'
-  if (!isRecord(proto) || typeof handleSocketMessage !== 'function' || patchedPrototypes.has(proto)) return
-  patchedPrototypes.add(proto)
-  stats.patched = true
-  proto.handleSocketMessage = function (this: unknown, ...args: unknown[]) {
-    const layer = boxTarget(this, args[0])
-    if (layer) layerIncompatible = !interceptAdds(layer)
-    if (!layer || layerIncompatible) return Reflect.apply(handleSocketMessage, this, args)
-    boxing = true
-    try {
-      return Reflect.apply(handleSocketMessage, this, args)
-    } finally {
-      boxing = false
-    }
+/** Makes the items the engine adds for an own echo carry B站's self box. */
+const hook = createEngineHook(selfDanmakuBorder, (engine, msg, handle) => {
+  const layer = boxTarget(engine, msg)
+  if (layer) layerIncompatible = !interceptAdds(layer)
+  if (!layer || layerIncompatible) return handle()
+  boxing = true
+  try {
+    return handle()
+  } finally {
+    boxing = false
   }
-}
+})
 
-/**
- * Box this viewer's danmaku on the video the way B站 boxes its own sends, drawn when the echo arrives. The engine loads late,
- * so it's patched while a DANMU_MSG is parsed, right before the engine handles that message.
- */
+/** Box this viewer's danmaku on the video the way B站 boxes its own sends, drawn when the echo arrives. */
 export function installSelfDanmakuBorder(): void {
-  onLiveMessage('DANMU_MSG', () => {
-    if (selfDanmakuBorder.value) patchEngine(unsafeWindow.LiveDanmakuEngine)
-  })
+  hook.install()
 }

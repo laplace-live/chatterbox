@@ -1,5 +1,6 @@
 /**
- * Prod check for 为自己发送的弹幕显示边框: feeds B站's engine own, other and native test danmaku while logged out; nothing posts.
+ * Prod check for 为自己发送的弹幕显示边框 and 在视频弹幕上显示用户名: feeds B站's engine own, other and native test danmaku while
+ * logged out; nothing posts.
  * Usage: bun run check:self-danmaku-border [--room <id>] [--dist <path|url>] [--chrome <path>] [--out <dir>] [--headful]
  */
 import { existsSync } from 'node:fs'
@@ -13,6 +14,9 @@ import { isHttpUrl, isRecord, readPath } from '../src/lib/utils'
 const APP_ROOT = join(import.meta.dir, '..')
 const UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36'
+/** How the default format names the test sender, a 舰长 with a level 21 medal. */
+const SENDER_NAME = 'LCB观众'
+const SENDER_LABEL = `21 ${SENDER_NAME}: `
 /** Stands in for the logged-in viewer's uid on B站's engine. */
 const FAKE_UID = 900_000_000_115
 const ROOM_TIMEOUT_MS = 60_000
@@ -106,7 +110,7 @@ function pageAgent(): void {
     }
   }
 
-  const inject = (nonce: string, fakeUid: number) => {
+  const inject = (nonce: string, fakeUid: number, senderName: string) => {
     const current = engine
     const opts = current?.opts
     if (!current || !isObject(opts) || template === undefined)
@@ -126,10 +130,15 @@ function pageAgent(): void {
       msg.cmd = 'DANMU_MSG'
       info[1] = text
       sender[0] = uid
+      sender[1] = senderName
       meta[1] = 1
       meta[5] = Number(opts.rnd) + 1
       meta[12] = 0
       modeInfo.mode = 0
+      modeInfo.user = {
+        base: { name: senderName, name_color_str: '#00D1F1' },
+        medal: { name: '测试', level: 21, v2_medal_color_level: '#3FB4F6E6' },
+      }
       let extra: unknown
       try {
         extra = JSON.parse(String(modeInfo.extra))
@@ -161,17 +170,19 @@ function pageAgent(): void {
     const root = document.querySelector('#live-player') ?? document.body
     const nodes = Array.from(root.querySelectorAll<HTMLElement>('*'))
     return texts.map(text => {
-      const deepest = nodes.filter(node => node.textContent === text).at(-1)
-      if (!deepest) return { found: false, boxed: false, border: '', right: 0 }
+      const deepest = nodes.filter(node => node.textContent?.includes(text)).at(-1)
+      if (!deepest) return { found: false, boxed: false, border: '', right: 0, shown: '' }
+      // With an icon beside it, the text sits in its own wrapper amid template whitespace.
+      const shown = (deepest.closest('.bili-danmaku-x-dm') ?? deepest).textContent?.replace(/\s+/g, ' ').trim() ?? ''
       const right = deepest.getBoundingClientRect().right
       // The box may sit on a wrapper of the text node.
       for (let el: HTMLElement | null = deepest; el && el !== root; el = el.parentElement) {
         const style = getComputedStyle(el)
         if (style.borderTopStyle === 'none' || Number.parseFloat(style.borderTopWidth) === 0) continue
         const border = `${style.borderTopWidth} ${style.borderTopStyle} ${style.borderTopColor}`
-        return { found: true, boxed: true, border, right }
+        return { found: true, boxed: true, border, right, shown }
       }
-      return { found: true, boxed: false, border: '', right }
+      return { found: true, boxed: false, border: '', right, shown }
     })
   }
 
@@ -370,7 +381,7 @@ async function loadDist(source: string): Promise<{ code: string; version: string
     if (!existsSync(path)) throw new Error(`No build at ${path}; run \`bun run build\` first`)
     code = await readFile(path, 'utf8')
   }
-  if (!code.includes('selfDanmakuBorder')) throw new Error(`${source} predates 为自己发送的弹幕显示边框`)
+  if (!code.includes('danmakuUsernameEnabled')) throw new Error(`${source} predates 在视频弹幕上显示用户名`)
   return { code, version: /^\/\/ @version\s+(\S+)/m.exec(code)?.[1] ?? 'unknown' }
 }
 
@@ -455,7 +466,9 @@ async function checkRoom(cdp: Cdp, room: Room, sources: string[], outDir: string
     }
 
     const nonce = Date.now().toString(36)
-    const injected = await evaluate(`window.__chatterboxProdCheck.inject(${JSON.stringify(nonce)}, ${FAKE_UID})`)
+    const injected = await evaluate(
+      `window.__chatterboxProdCheck.inject(${JSON.stringify(nonce)}, ${FAKE_UID}, ${JSON.stringify(SENDER_NAME)})`
+    )
     const texts = ['own', 'other', 'native'].map(kind => String(readPath(injected, 'texts', kind)))
     if (!flag(injected, 'delivered')) {
       return done('fail', `✗ couldn't build test danmaku from a live one: ${JSON.stringify(injected)}`)
@@ -503,6 +516,11 @@ async function checkRoom(cdp: Cdp, room: Room, sources: string[], outDir: string
       return done('fail', `✗ this viewer's box (${border(ownBox)}) differs from B站's own; update SELF_BORDER_COLOR`)
     }
     lines.push(`✓ this viewer's echo has the same box: ${border(ownBox)}`)
+    for (const [i, box] of [ownBox, otherBox].entries()) {
+      const shown = String(readPath(box, 'shown'))
+      if (shown !== SENDER_LABEL + texts[i]) return done('fail', `✗ a danmaku lacks its username: ${shown}`)
+    }
+    lines.push(`✓ danmaku name their sender: ${SENDER_LABEL}…`)
     return done('pass', 'PASS')
   } finally {
     await cdp.send('Target.closeTarget', { targetId }).catch(() => {})

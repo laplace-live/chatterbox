@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
 
 import { type DanmakuEvent, danmakuFromMessage, getDanmakuStreamStats } from '../lib/danmaku-stream'
+import { getDanmakuUsernameStats } from '../lib/danmaku-username'
 import { getLiveMessageStats, onLiveMessage } from '../lib/live-messages'
 import { getSelfDanmakuBorderStats } from '../lib/self-danmaku-border'
 
@@ -21,6 +22,18 @@ function describeDanmaku(ev: DanmakuEvent): string {
   const text = ev.isReply && ev.replyUname ? `@${ev.replyUname} ${ev.text}` : ev.text
   const emote = ev.isEmote ? ` [表情 ${ev.emoticonUnique ?? '无 ID'}]` : ''
   return `${ev.uname ?? '?'}：${text}${emote}`
+}
+
+/** Status of a feature that wraps B站's danmaku engine; `action` is what it did to `count` danmaku. */
+function describeEngineHook(
+  hook: { enabled: boolean; patched: boolean; incompatible: boolean },
+  action: string,
+  count: number
+): string {
+  if (!hook.enabled) return '未开启'
+  if (hook.incompatible) return `B站 弹幕引擎已变化，无法${action}`
+  if (hook.patched) return `已接管弹幕引擎，已${action} ${count} 条`
+  return '等待 B站 弹幕引擎'
 }
 
 /** Live readout of the JSON.parse tap and the danmaku stream, refreshed every second while shown. */
@@ -57,12 +70,8 @@ export function LiveMessageDebug() {
   else if (stream.socketDanmaku > 0) source = 'WebSocket'
   else source = '等待数据'
 
+  const username = getDanmakuUsernameStats()
   const border = getSelfDanmakuBorderStats()
-  let borderStatus: string
-  if (!border.enabled) borderStatus = '未开启'
-  else if (border.incompatible) borderStatus = 'B站 弹幕引擎已变化，无法加框'
-  else if (border.patched) borderStatus = `已接管弹幕引擎，已加框 ${border.boxed} 条`
-  else borderStatus = '等待 B站 弹幕引擎'
 
   return (
     <div class='flex flex-col gap-2'>
@@ -81,7 +90,8 @@ export function LiveMessageDebug() {
           功能弹幕来源：{source}
           {stream.running && `；聊天行 ${stream.rowsFromSocket} 条匹配连接，${stream.rowsFromDom} 条读自页面`}
         </div>
-        <div class='text-ga6'>自己弹幕边框：{borderStatus}</div>
+        <div class='text-ga6'>视频弹幕用户名：{describeEngineHook(username, '显示', username.labelled)}</div>
+        <div class='text-ga6'>自己弹幕边框：{describeEngineHook(border, '加框', border.boxed)}</div>
       </div>
 
       <div>
