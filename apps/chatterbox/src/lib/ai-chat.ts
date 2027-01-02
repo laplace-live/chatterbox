@@ -170,6 +170,8 @@ let startCount = 0
 let session = 0
 
 const cpmTracker = createCpmTracker()
+/** Same as the input's maximum; an import can store more. */
+const STT_COOLDOWN_MAX_SEC = 300
 const STT_AUTO_COOLDOWN_BOUNDS = { floorSec: 10, ceilingSec: 60, stealthK: 300 }
 /** Newest speech one round answers (about 45 s of talking), so a long cooldown doesn't bring up old topics. */
 const TRANSCRIPT_MAX_CHARS = 200
@@ -313,7 +315,7 @@ function viewerWindow(): number {
 export function getAiChatSttCooldownSec(now = Date.now()): number {
   return aiChatSttCooldownAuto.value
     ? calcAutoCooldownSec(cpmTracker.getCpm(now), STT_AUTO_COOLDOWN_BOUNDS)
-    : aiChatSttCooldownSec.value
+    : Math.min(STT_COOLDOWN_MAX_SEC, aiChatSttCooldownSec.value)
 }
 
 /**

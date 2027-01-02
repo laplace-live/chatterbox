@@ -1471,6 +1471,18 @@ describe('AI 融入 STT cooldown', () => {
     expect(h.engine.getAiChatSttCooldownSec()).toBe(10)
   })
 
+  test('an imported cooldown above the input range pauses for at most 300 s, and a negative one not at all', async () => {
+    for (const [stored, until] of [
+      [86_400, 310_000],
+      [-5, 0],
+    ]) {
+      const h = await createHarness()
+      h.settings.aiChatSttCooldownSec.value = stored
+      await h.say('大家好。')
+      expect(h.engine.aiChatSttCooldownUntil.value).toBe(until)
+    }
+  })
+
   test('disabling cooldown lifts an active pause immediately', async () => {
     const h = await createHarness()
     h.settings.aiChatAutoSend.value = true
