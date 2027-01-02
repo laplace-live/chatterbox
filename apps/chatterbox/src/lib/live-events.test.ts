@@ -786,8 +786,9 @@ describe('across tabs', () => {
 describe('pausing recording', () => {
   test('drops every kind of paid event while off, and records again once back on', async () => {
     const store = newStore()
-    const recording = signal(false)
+    const recording = signal(true)
     const tab = await openTab({ store, recording })
+    recording.value = false
     const paid = [
       scMessage(1),
       giftMessage(),
