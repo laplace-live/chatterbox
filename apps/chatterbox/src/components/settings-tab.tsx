@@ -1,8 +1,10 @@
 import { type Signal, useSignal } from '@preact/signals'
+import { IconChevronDown, IconChevronUp } from '@tabler/icons-preact'
 import { cn } from 'cn'
 import type { ComponentChildren } from 'preact'
 import { useEffect, useRef } from 'preact/hooks'
 
+import type { LlmModel } from '../lib/llm'
 import type { RemoteKeywords, ReplacementRule } from '../lib/store'
 
 import { ensureRoomId, getCsrfToken, sendDanmaku } from '../lib/api'
@@ -10,6 +12,7 @@ import { BUFFER_LOW_WINDOW_MS, IDLE_SLOW_RATE, isIdleRate, MIN_STABLE_THRESHOLD 
 import { BASE_URL, DEFAULT_INVISIBLE_CHAR, INVISIBLE_CHAR_CUSTOM, INVISIBLE_CHAR_PRESETS } from '../lib/const'
 import { forceCstTime, formatDateTime } from '../lib/display-time'
 import { fetchLlmModels, formatLlmPricing } from '../lib/llm'
+import { describeLlmBackupGap, LLM_FALLBACK_TIMEOUT_MS } from '../lib/llm-tasks'
 import { appendLog, maxLogLines } from '../lib/log'
 import { isRegexEntry, validateRegexEntry } from '../lib/message-blacklist'
 import { applySettingsFile, exportSettings, parseSettingsFile } from '../lib/settings-io'
@@ -50,6 +53,7 @@ import {
   llmActivePromptKanchi,
   llmActivePromptNormalSend,
   llmActiveProviderId,
+  llmFallbackModels,
   llmPromptsAiChat,
   llmPromptsAutoBlend,
   llmPromptsAutoSend,
@@ -656,6 +660,46 @@ function AutoSeekMetrics() {
   )
 }
 
+/** Combobox option for a model; its price and modality tags are searchable, so typing 图片 lists the vision-capable ones. */
+function modelOption(model: LlmModel, providerName?: string) {
+  const priceStr = formatLlmPricing(model.pricing)
+  const tags = MODALITY_TAGS.filter(t => model.inputModalities?.includes(t.modality)).map(t => t.label)
+  return {
+    value: model.id,
+    // Use the id, not `model.name`: friendly names are longer and push pricing off-row.
+    label: model.id,
+    searchText: [model.id, model.name, priceStr, ...tags, providerName].filter(Boolean).join(' '),
+    priceStr,
+    tags,
+    providerName,
+  }
+}
+
+function ModelOptionRow({
+  option: { label, priceStr, tags, providerName },
+  selected,
+}: {
+  option: ReturnType<typeof modelOption>
+  selected?: boolean
+}) {
+  return (
+    <div class='flex flex-col gap-0.5'>
+      <span class={cn('break-all', selected && 'font-bold')}>{label}</span>
+      {(providerName || priceStr || tags.length > 0) && (
+        <span class='flex flex-wrap items-center gap-1 text-ga6'>
+          {providerName && <span class='break-all'>{providerName}</span>}
+          {priceStr && <span>{priceStr}</span>}
+          {tags.map(tag => (
+            <span key={tag} class='rounded border border-solid border-ga3 px-1 text-[11px] leading-tight'>
+              {tag}
+            </span>
+          ))}
+        </span>
+      )}
+    </div>
+  )
+}
+
 /** "LLM 设置" sub-section: multiple stored provider profiles, one active; fields edit the active profile. */
 function LlmProviderSettings() {
   const keyVisible = useSignal(false)
@@ -729,7 +773,7 @@ function LlmProviderSettings() {
       <div class={HEADING_CLASS}>LLM 设置</div>
       <div class={HINT_CLASS}>
         配置兼容 OpenAI API 的大语言模型，用于 AI 集成。可保存多个服务商配置（各自记住 API Key
-        与模型），同一时间只有选中的一个生效。模型列表通过 <code>GET {'{API 地址}'}/models</code> 获取。首次连接新的 API
+        与模型），选中的一个作为主模型。模型列表通过 <code>GET {'{API 地址}'}/models</code> 获取。首次连接新的 API
         地址时，脚本管理器可能会请求跨域访问权限，请选择「总是允许」，否则每次请求都会再次询问
       </div>
       <div class={ROW_CLASS}>
@@ -806,20 +850,7 @@ function LlmProviderSettings() {
               className='min-w-37.5 flex-1'
               value={provider.model}
               // Built inline: the cached list only changes on 刷新, and the Combobox handles identity changes.
-              options={provider.models.map(m => {
-                const priceStr = formatLlmPricing(m.pricing)
-                const tags = MODALITY_TAGS.filter(t => m.inputModalities?.includes(t.modality)).map(t => t.label)
-                return {
-                  value: m.id,
-                  // Use the id, not `m.name`: friendly names are longer and push pricing off-row.
-                  label: m.id,
-                  // Tags are searchable, so typing 图片 lists the vision-capable models.
-                  searchText: [m.id, m.name, priceStr, ...tags].filter(Boolean).join(' '),
-                  model: m,
-                  priceStr,
-                  tags,
-                }
-              })}
+              options={provider.models.map(m => modelOption(m))}
               onChange={v => updateLlmProvider(provider.id, { model: v })}
               placeholder='选择模型'
               searchPlaceholder='输入关键词过滤模型…'
@@ -827,21 +858,7 @@ function LlmProviderSettings() {
               unloadedText='请点击「刷新」获取模型列表'
               // Surface a saved-but-missing id so the user sees it instead of a silent placeholder.
               missingLabel={v => `${v}（已保存，不在当前列表中）`}
-              renderItem={opt => (
-                <div class='flex flex-col gap-0.5'>
-                  <span class={cn('break-all', opt.value === provider.model && 'font-bold')}>{opt.value}</span>
-                  {(opt.priceStr || opt.tags.length > 0) && (
-                    <span class='flex flex-wrap items-center gap-1 text-ga6'>
-                      {opt.priceStr && <span>{opt.priceStr}</span>}
-                      {opt.tags.map(tag => (
-                        <span key={tag} class='rounded border border-solid border-ga3 px-1 text-[11px] leading-tight'>
-                          {tag}
-                        </span>
-                      ))}
-                    </span>
-                  )}
-                </div>
-              )}
+              renderItem={opt => <ModelOptionRow option={opt} selected={opt.value === provider.model} />}
             />
             <Button
               variant='outline'
@@ -857,6 +874,105 @@ function LlmProviderSettings() {
       ) : (
         <div class={EMPTY_CLASS}>暂无服务商，点击「添加」创建配置</div>
       )}
+    </div>
+  )
+}
+
+/** "备用模型" sub-section: ordered models, from any saved provider, that take over when the main model fails. */
+function LlmFallbackSettings() {
+  const refs = llmFallbackModels.value
+  const providers = llmProviders.value
+  const main = activeLlmProvider.value
+  if (!main) return null
+
+  const options = providers.flatMap(p => {
+    const current = p.model.trim()
+    // The chosen model may be missing from a provider's list, or the list never fetched.
+    const unlisted = current && !p.models.some(m => m.id === current) ? [{ id: current }] : []
+    return [...unlisted, ...p.models]
+      .filter(m => p.id !== main.id || m.id !== current)
+      .filter(m => !refs.some(r => r.providerId === p.id && r.model === m.id))
+      .map(m => ({
+        ...modelOption(m, p.name || '未命名'),
+        value: `${p.id}:${m.id}`,
+        ref: { providerId: p.id, model: m.id },
+      }))
+  })
+
+  const swap = (i: number, j: number) => {
+    const next = [...refs]
+    next[i] = refs[j]
+    next[j] = refs[i]
+    llmFallbackModels.value = next
+  }
+
+  return (
+    <div class={SUB_SECTION_CLASS}>
+      <div class={HEADING_CLASS}>备用模型</div>
+      <div class={HINT_CLASS}>
+        每次请求都先使用上方的主模型；若失败（额度用尽、限流、服务出错，或超过 {LLM_FALLBACK_TIMEOUT_MS / 1000}{' '}
+        秒未回复），再按顺序尝试下列模型。适用于所有 LLM
+        功能，「画面识别」的描述模型与「自动融入」的决策模型除外。留空则不启用
+      </div>
+      {refs.length > 0 && (
+        <div class='mb-2'>
+          {refs.map((ref, i) => {
+            const gap = describeLlmBackupGap(ref, main)
+            const name = providers.find(p => p.id === ref.providerId)?.name || '未命名'
+            return (
+              <ListRow
+                key={`${ref.providerId}:${ref.model}`}
+                action='移除'
+                onAction={() => {
+                  llmFallbackModels.value = refs.filter(r => r !== ref)
+                }}
+              >
+                <span class='min-w-0 flex-1 break-all'>
+                  {i + 1}. {name} / {ref.model}
+                  {gap && <span class='text-ga6'>（{gap}，将跳过）</span>}
+                </span>
+                <span class='flex shrink-0'>
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    title='上移'
+                    aria-label={`上移 ${ref.model}`}
+                    disabled={i === 0}
+                    onClick={() => swap(i, i - 1)}
+                  >
+                    <IconChevronUp size={14} aria-hidden='true' />
+                  </Button>
+                  <Button
+                    variant='ghost'
+                    size='sm'
+                    title='下移'
+                    aria-label={`下移 ${ref.model}`}
+                    disabled={i === refs.length - 1}
+                    onClick={() => swap(i, i + 1)}
+                  >
+                    <IconChevronDown size={14} aria-hidden='true' />
+                  </Button>
+                </span>
+              </ListRow>
+            )
+          })}
+        </div>
+      )}
+      <Combobox
+        id='llmFallbackAdd'
+        className='w-full'
+        value=''
+        options={options}
+        onChange={value => {
+          const option = options.find(o => o.value === value)
+          if (option) llmFallbackModels.value = [...refs, option.ref]
+        }}
+        placeholder='添加备用模型…'
+        searchPlaceholder='输入关键词过滤模型或服务商…'
+        emptyText='未找到匹配模型'
+        unloadedText='没有可添加的模型，请先在上方添加服务商并「刷新」模型列表'
+        renderItem={opt => <ModelOptionRow option={opt} />}
+      />
     </div>
   )
 }
@@ -1336,6 +1452,8 @@ export function SettingsTab() {
         'LLM 大语言模型',
         <>
           <LlmProviderSettings />
+
+          <LlmFallbackSettings />
 
           <Separator />
 

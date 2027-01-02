@@ -198,6 +198,8 @@ export interface ChatCompletionOptions {
   responseFormat?: ChatCompletionResponseFormat
   /** Abort signal to cancel in-flight requests. */
   signal?: AbortSignal
+  /** Give up after this many ms; defaults to `CHAT_TIMEOUT_MS`. */
+  timeout?: number
   /** Receives `usage.prompt_tokens` when the response reports it. */
   onPromptTokens?: (tokens: number) => void
 }
@@ -234,7 +236,7 @@ export async function chatCompletion(opts: ChatCompletionOptions): Promise<strin
   const json = await requestJson(base, '/chat/completions', opts.apiKey, {
     body,
     signal: opts.signal,
-    timeout: CHAT_TIMEOUT_MS,
+    timeout: opts.timeout ?? CHAT_TIMEOUT_MS,
   })
 
   const promptTokens = readPath(json, 'usage', 'prompt_tokens')

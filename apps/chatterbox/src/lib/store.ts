@@ -208,6 +208,15 @@ const LLM_DEFAULT_API_BASE = 'https://api.openai.com/v1'
 export const llmProviders = gmSignal<LlmProviderProfile[]>('llmProviders', [])
 export const llmActiveProviderId = gmSignal('llmActiveProviderId', '')
 
+/** A model on one saved provider. */
+export interface LlmModelRef {
+  providerId: string
+  model: string
+}
+
+/** Backup models, tried in order when the main model fails; empty = no fallback. */
+export const llmFallbackModels = gmSignal<LlmModelRef[]>('llmFallbackModels', [])
+
 /** Active provider profile; falls back to the first when the stored id is stale (e.g. hand-edited import), null when none exist. */
 export const activeLlmProvider = computed<LlmProviderProfile | null>(() => {
   const list = llmProviders.value
@@ -228,10 +237,11 @@ export function addLlmProvider(): void {
   llmActiveProviderId.value = profile.id
 }
 
-/** Remove a provider profile; if it was active, the first remaining becomes active. */
+/** Remove a provider profile and its backup models; if it was active, the first remaining becomes active. */
 export function removeLlmProvider(id: string): void {
   const rest = llmProviders.value.filter(p => p.id !== id)
   llmProviders.value = rest
+  llmFallbackModels.value = llmFallbackModels.value.filter(ref => ref.providerId !== id)
   if (llmActiveProviderId.value === id || rest.length === 0) {
     llmActiveProviderId.value = rest[0]?.id ?? ''
   }
