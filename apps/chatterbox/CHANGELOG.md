@@ -1,5 +1,15 @@
 # laplace-chatterbox
 
+## 5.7.0
+
+### Minor Changes
+
+- c17e48f: Add 语音冷却 to AI 融入高级设置, to keep AI 融入 from answering nearly every sentence while the streamer keeps talking. After it answers something the streamer said (or proposes a candidate for it), it waits that many seconds before the next answer (0, the default, turns this off). 自动冷却（按弹幕速率） picks 10 to 60 seconds from how fast chat is moving instead, shorter in busier rooms. What the streamer says during the cooldown is kept (the newest 200 characters) and answered when it ends. 每 N 条弹幕触发 waits as well while such speech is pending, but runs as usual if the streamer is quiet; 立即生成 never waits. The status line counts the cooldown down.
+  
+  AI 融入 also no longer misses what the streamer says while an answer is being generated if they then go quiet.
+- 30c5a16: Add 备用模型 to 设置 → LLM 大语言模型: an ordered list of backup models, picked from any of your saved 服务商. When the main model fails (out of quota, rate limited, a server or network error, or no reply within 25 seconds), the request moves on to the next model in the list. Every request starts with the main model again, so it takes over as soon as it recovers. This covers AI 润色, +1, 自动融入, 独轮车, 感知忍術 and AI 融入; the 画面识别 caption model and the 自动融入 decision model keep their own settings. 感知忍術 drops a copy that runs about 10 seconds late, so there a backup only helps when the main model fails quickly. The list is empty by default, which leaves fallback off.
+- 01f64c0: 设置 → 功能切换 has a new switch for recording paid events (醒目留言, 礼物, 大航海, 红包 and 天选) in the 礼物 tab. It's on by default and applies to every room and open tab. While it's off, nothing new is saved, but existing records can still be searched, marked, sent and cleaned up. The 礼物 tab shows a notice with a 恢复记录 button so a pause isn't forgotten.
+
 ## 5.6.0
 
 ### Minor Changes
