@@ -404,8 +404,7 @@ describe('AI chat status', () => {
     h.settings.sttTranscriptBuffer.value = '大家好。'
     await h.fire(500)
     h.settings.sttEndpointReached.value = true
-    expect(h.engine.aiChatStatus.value).toBe('waiting')
-    await h.fire(500)
+    expect(h.pendingDelays()).toEqual([])
     expect(h.chatCompletion).toHaveBeenCalledTimes(1)
     expect(h.engine.aiChatStatus.value).toBe('idle')
   })
@@ -1526,6 +1525,28 @@ describe('AI 融入 STT cooldown', () => {
       expect(h.pendingDelays()).toEqual([])
       h.message('观众二')
       expect(h.pendingDelays()).toEqual([3_000])
+    }
+  })
+
+  test('an end-of-speech marker for answered speech does not cut the next utterance short', async () => {
+    for (const cooldown of [0, 30]) {
+      for (const when of ['during the round', 'after the round']) {
+        const h = await createHarness()
+        h.settings.aiChatSttCooldownSec.value = cooldown
+        h.chatCompletion.mockImplementationOnce(async () => {
+          if (when === 'during the round') h.settings.sttEndpointReached.value = true
+          return reply()
+        })
+        h.settings.sttTranscriptBuffer.value = '大家好。'
+        await h.fire(500)
+        if (when === 'after the round') h.settings.sttEndpointReached.value = true
+
+        h.advance(60_000)
+        h.settings.sttTranscriptBuffer.value = '今天我们'
+        expect({ cooldown, when, delays: h.pendingDelays() }).toEqual({ cooldown, when, delays: [8_000] })
+        h.settings.sttEndpointReached.value = true
+        expect(h.pendingDelays()).toEqual([500])
+      }
     }
   })
 

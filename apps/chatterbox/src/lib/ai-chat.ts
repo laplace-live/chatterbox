@@ -916,8 +916,12 @@ function scheduleSpeech(minDelay = 0): void {
   const speech = sttTranscriptBuffer.value.trim()
   const endpoint = sttEndpointReached.value
   const wait = Math.max(minDelay, aiChatSttCooldownUntil.value - Date.now())
-  // A lone endpoint only needs a round to clear it, so it never occupies a wait.
-  if (inflight || !(speech || (endpoint && wait <= 0))) return
+  if (inflight) return
+  if (!speech) {
+    // This endpoint's speech was already taken; left set, it would cut the next utterance short.
+    sttEndpointReached.value = false
+    return
+  }
   const ready = endpoint || SENTENCE_END_REGEX.test(speech) || speech.length > READY_BUFFER_LEN
   scheduleGeneration(Math.max(wait, ready ? DEBOUNCE_READY_MS : DEBOUNCE_FALLBACK_MS), 'transcript')
 }
