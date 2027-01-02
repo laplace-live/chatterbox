@@ -36,15 +36,23 @@ export function getDanmakuUsernameStats(): DanmakuUsernameStats {
   return { enabled: danmakuUsernameEnabled.value, ...stats, incompatible }
 }
 
+/** Matches each run of `token` with the space before it, or after it where it opens the text or a bracket; replace with `$1`. */
+function spacedToken(token: string): RegExp {
+  return new RegExp(`(^|[[(【（])(?:(?:${token})\\s*)+|(?:\\s*(?:${token}))+`, 'g')
+}
+
+const EMPTY_BRACKETS = spacedToken('\\[\\s*\\]|\\(\\s*\\)|【\\s*】|（\\s*）')
+
 /**
- * The parts of `format` before and after `{content}`. A field the sender lacks goes along with the space next to it and
- * any brackets left empty; without `{content}`, everything goes before it.
+ * The parts of `format` before and after `{content}`. A field the sender lacks goes along with the space on one side of it
+ * and any brackets left empty; without `{content}`, everything goes before it.
  */
 export function splitDanmakuFormat(format: string, sender: DanmakuSender): [before: string, after: string] {
   let layout = format.trim() || DEFAULT_DANMAKU_USERNAME_FORMAT
   const missing = FIELDS.filter(field => !sender[field])
-  for (const field of missing) layout = layout.replace(new RegExp(`\\s+\\{${field}\\}|\\{${field}\\}\\s*`, 'g'), '')
-  if (missing.length > 0) layout = layout.replace(/(?:\[\s*\]|\(\s*\)|【\s*】|（\s*）)\s*/g, '')
+  if (missing.length > 0) {
+    layout = layout.replace(spacedToken(`\\{(?:${missing.join('|')})\\}`), '$1').replace(EMPTY_BRACKETS, '$1')
+  }
   const [before, ...after] = layout.split('{content}')
   return [before, after.join('')]
 }

@@ -173,6 +173,24 @@ describe('splitDanmakuFormat', async () => {
     }
   })
 
+  test('keeps the separator after a field or brackets the sender lacks', () => {
+    for (const format of [
+      '{username}{level} {content}',
+      '{username}[{level}] {content}',
+      '{username} [{medal}] {content}',
+    ]) {
+      expect(splitDanmakuFormat(format, noMedal)).toEqual(['{username} ', ''])
+    }
+    for (const format of [
+      '{username}: {medal}{level} {content}',
+      '{username} [{medal}{level}]: {content}',
+      '[{medal}] [{level}] {username}: {content}',
+    ]) {
+      expect(splitDanmakuFormat(format, noMedal)).toEqual(['{username}: ', ''])
+    }
+    expect(splitDanmakuFormat('{content}（{medal} {level} {username}）', noMedal)).toEqual(['', '（{username}）'])
+  })
+
   test('falls back to the default when blank, and keeps unknown fields as typed', () => {
     expect(splitDanmakuFormat('  ', full)).toEqual(['{level} {username}: ', ''])
     expect(splitDanmakuFormat('{uid} {username}: {content}', full)).toEqual(['{uid} {username}: ', ''])
